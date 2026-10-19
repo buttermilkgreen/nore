@@ -15,7 +15,8 @@ WORKDIR /app
 RUN groupadd --gid 1000 shipsy \
     && useradd --uid 1000 --gid shipsy --shell /bin/sh --create-home shipsy \
     && mkdir -p /data \
-    && chown -R shipsy:shipsy /data /app
+    && chown -R shipsy:shipsy /data /app \
+    && chmod 777 /data
 
 COPY requirements.txt .
 RUN pip install --upgrade pip \
