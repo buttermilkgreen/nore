@@ -1,0 +1,715 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Shipsy — Debug &amp; Time Simulator</title>
+  <style>
+    :root {
+      --bg-base: #0b1120;
+      --bg-card: #111827;
+      --bg-input: #0f172a;
+      --border: #1e293b;
+      --border-subtle: #334155;
+      --text-primary: #f8fafc;
+      --text-secondary: #94a3b8;
+      --text-muted: #64748b;
+      --accent-cyan: #38bdf8;
+      --accent-emerald: #10b981;
+      --accent-amber: #f59e0b;
+      --accent-purple: #a855f7;
+      --accent-rose: #f43f5e;
+      --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Helvetica, Arial, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      background-color: var(--bg-base);
+      background-image:
+        radial-gradient(at 0% 0%, rgba(168, 85, 247, 0.08) 0px, transparent 50%),
+        radial-gradient(at 100% 0%, rgba(56, 189, 248, 0.07) 0px, transparent 50%);
+      color: var(--text-primary);
+      font-family: var(--font-sans);
+      line-height: 1.5;
+      min-height: 100vh;
+      padding-bottom: 3rem;
+    }
+
+    header {
+      background: rgba(15, 23, 42, 0.9);
+      backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border);
+      padding: 0.9rem 1.5rem;
+      position: sticky;
+      top: 0;
+      z-index: 20;
+    }
+
+    .header-inner {
+      max-width: 1300px;
+      margin: 0 auto;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1rem;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+    }
+
+    .brand-badge {
+      background: rgba(168, 85, 247, 0.15);
+      border: 1px solid rgba(168, 85, 247, 0.4);
+      color: #d8b4fe;
+      padding: 0.2rem 0.6rem;
+      border-radius: 999px;
+      font-size: 0.75rem;
+      font-weight: 600;
+      font-family: var(--font-mono);
+    }
+
+    .nav-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+      background: rgba(56, 189, 248, 0.12);
+      color: var(--accent-cyan);
+      border: 1px solid rgba(56, 189, 248, 0.35);
+      padding: 0.45rem 0.9rem;
+      border-radius: 8px;
+      text-decoration: none;
+      font-size: 0.85rem;
+      font-weight: 600;
+      transition: all 0.15s ease;
+    }
+
+    .nav-btn:hover {
+      background: rgba(56, 189, 248, 0.22);
+    }
+
+    main {
+      max-width: 1300px;
+      margin: 1.5rem auto 0;
+      padding: 0 1.5rem;
+      display: flex;
+      flex-direction: column;
+      gap: 1.25rem;
+    }
+
+    /* Toast / Feedback Bar */
+    #toast-bar {
+      display: none;
+      padding: 0.75rem 1.1rem;
+      border-radius: 10px;
+      background: rgba(16, 185, 129, 0.14);
+      border: 1px solid rgba(16, 185, 129, 0.4);
+      color: #6ee7b7;
+      font-size: 0.88rem;
+      font-weight: 500;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    /* Live Mini Counter Strip */
+    .mini-stats {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+      gap: 0.85rem;
+    }
+
+    .mini-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 0.85rem 1rem;
+    }
+
+    .mini-label {
+      font-size: 0.7rem;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--text-secondary);
+      font-weight: 600;
+    }
+
+    .mini-val {
+      font-size: 1.55rem;
+      font-weight: 700;
+      font-family: var(--font-mono);
+      margin-top: 0.2rem;
+      color: var(--text-primary);
+    }
+
+    .mini-val.cyan { color: var(--accent-cyan); }
+
+    .grid-2col {
+      display: grid;
+      grid-template-columns: 1.15fr 1fr;
+      gap: 1.25rem;
+    }
+
+    @media (max-width: 900px) {
+      .grid-2col { grid-template-columns: 1fr; }
+    }
+
+    .panel {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 1.25rem;
+      display: flex;
+      flex-direction: column;
+      gap: 1rem;
+    }
+
+    .panel-title {
+      font-size: 1rem;
+      font-weight: 600;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 0.75rem;
+    }
+
+    .panel-subtitle {
+      font-size: 0.8rem;
+      color: var(--text-secondary);
+    }
+
+    /* Action Buttons Grid */
+    .actions-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 0.75rem;
+    }
+
+    button {
+      cursor: pointer;
+      font-family: var(--font-sans);
+      border: 1px solid var(--border-subtle);
+      background: #1e293b;
+      color: var(--text-primary);
+      padding: 0.65rem 0.9rem;
+      border-radius: 8px;
+      font-size: 0.84rem;
+      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 0.45rem;
+      transition: all 0.15s ease;
+    }
+
+    button:hover {
+      background: #334155;
+      transform: translateY(-1px);
+    }
+
+    button:active {
+      transform: translateY(0);
+    }
+
+    .btn-cyan {
+      background: rgba(56, 189, 248, 0.14);
+      border-color: rgba(56, 189, 248, 0.4);
+      color: #7dd3fc;
+    }
+    .btn-cyan:hover { background: rgba(56, 189, 248, 0.24); }
+
+    .btn-emerald {
+      background: rgba(16, 185, 129, 0.14);
+      border-color: rgba(16, 185, 129, 0.4);
+      color: #6ee7b7;
+    }
+    .btn-emerald:hover { background: rgba(16, 185, 129, 0.24); }
+
+    .btn-amber {
+      background: rgba(245, 158, 11, 0.14);
+      border-color: rgba(245, 158, 11, 0.4);
+      color: #fcd34d;
+    }
+    .btn-amber:hover { background: rgba(245, 158, 11, 0.24); }
+
+    .btn-purple {
+      background: rgba(168, 85, 247, 0.14);
+      border-color: rgba(168, 85, 247, 0.4);
+      color: #d8b4fe;
+    }
+    .btn-purple:hover { background: rgba(168, 85, 247, 0.24); }
+
+    .btn-danger {
+      background: rgba(244, 63, 94, 0.15);
+      border-color: rgba(244, 63, 94, 0.45);
+      color: #fda4af;
+    }
+    .btn-danger:hover { background: rgba(244, 63, 94, 0.28); }
+
+    .btn-sm {
+      padding: 0.3rem 0.55rem;
+      font-size: 0.75rem;
+      border-radius: 6px;
+    }
+
+    /* Form Controls */
+    .form-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 0.75rem;
+    }
+
+    .form-field {
+      display: flex;
+      flex-direction: column;
+      gap: 0.3rem;
+    }
+
+    .form-field label {
+      font-size: 0.74rem;
+      color: var(--text-secondary);
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+
+    .form-field input,
+    .form-field select {
+      background: var(--bg-input);
+      border: 1px solid var(--border-subtle);
+      color: var(--text-primary);
+      padding: 0.5rem 0.65rem;
+      border-radius: 6px;
+      font-size: 0.85rem;
+      font-family: var(--font-mono);
+    }
+
+    .coord-presets {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.45rem;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.83rem;
+    }
+
+    th {
+      text-align: left;
+      padding: 0.6rem 0.75rem;
+      color: var(--text-secondary);
+      font-size: 0.72rem;
+      text-transform: uppercase;
+      border-bottom: 1px solid var(--border);
+    }
+
+    td {
+      padding: 0.65rem 0.75rem;
+      border-bottom: 1px solid rgba(30, 41, 59, 0.6);
+    }
+
+    .mono { font-family: var(--font-mono); }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="header-inner">
+      <div class="brand">
+        <span style="font-size: 1.4rem;">🛠️</span>
+        <div>
+          <h1 style="font-size: 1.15rem; font-weight: 700;">
+            Shipsy Debug &amp; Time Simulator
+            <span class="brand-badge">ENABLE_DEBUG=true</span>
+          </h1>
+          <div style="font-size: 0.78rem; color: var(--text-secondary);">
+            Active Geofence: <strong class="mono">{{ geofence.label }}</strong>
+          </div>
+        </div>
+      </div>
+
+      <a href="/" class="nav-btn">⬅️ Back to Live Dashboard</a>
+    </div>
+  </header>
+
+  <main>
+    <div id="toast-bar">
+      <span id="toast-text">Action completed.</span>
+      <span class="mono" style="font-size: 0.75rem; opacity: 0.8;">Live metrics updated</span>
+    </div>
+
+    <!-- Live Mini Counter Strip -->
+    <section class="mini-stats">
+      <div class="mini-card">
+        <div class="mini-label">Currently in View</div>
+        <div class="mini-val cyan" id="stat-live">0</div>
+      </div>
+      <div class="mini-card">
+        <div class="mini-label">Peak Simultaneous</div>
+        <div class="mini-val" id="stat-peak">0</div>
+      </div>
+      <div class="mini-card">
+        <div class="mini-label">Completed Today</div>
+        <div class="mini-val" id="stat-today">0</div>
+      </div>
+      <div class="mini-card">
+        <div class="mini-label">This Week</div>
+        <div class="mini-val" id="stat-week">0</div>
+      </div>
+      <div class="mini-card">
+        <div class="mini-label">This Month</div>
+        <div class="mini-val" id="stat-month">0</div>
+      </div>
+      <div class="mini-card">
+        <div class="mini-label">All-Time DB Rows</div>
+        <div class="mini-val" id="stat-alltime">0</div>
+      </div>
+    </section>
+
+    <div class="grid-2col">
+      <!-- Left Column: One-Click Scenario & Time Controls -->
+      <div class="panel">
+        <div class="panel-title">
+          <span>⚡ 1. One-Click Scenario &amp; Time Controls</span>
+        </div>
+        <p class="panel-subtitle">
+          Quickly spawn vessels inside your configured geofence, fast-forward time to see durations &amp; moored timers grow, or flush completed transits into SQLite to populate the leaderboards.
+        </p>
+
+        <div class="actions-grid">
+          <button class="btn-cyan" onclick="runDebugAction({action: 'spawn', preset: 'random', unique_mmsi: true})">
+            🚢 Spawn Random Ship
+          </button>
+          <button class="btn-amber" onclick="runDebugAction({action: 'spawn', preset: 'moored', unique_mmsi: true})">
+            ⚓ Spawn Moored Ship (+15m)
+          </button>
+          <button class="btn-purple" onclick="runDebugAction({action: 'spawn', preset: 'fast', unique_mmsi: true})">
+            ⚡ Spawn High-Speed Craft
+          </button>
+          <button class="btn-cyan" onclick="runDebugAction({action: 'spawn', preset: 'burst', count: 5})">
+            🌊 Rush Hour (Spawn 5 Ships)
+          </button>
+        </div>
+
+        <div class="panel-title" style="margin-top: 0.5rem;">
+          <span>⏩ 2. Time-Warp &amp; Database Lifecycle</span>
+        </div>
+
+        <div class="actions-grid">
+          <button onclick="runDebugAction({action: 'fast_forward', minutes: 5})">
+            ⏩ Fast-Forward Active (+5m)
+          </button>
+          <button onclick="runDebugAction({action: 'fast_forward', minutes: 15})">
+            ⏩ Fast-Forward Active (+15m)
+          </button>
+          <button class="btn-emerald" onclick="runDebugAction({action: 'flush_active'})">
+            🏁 Flush Active Ships to DB Now
+          </button>
+          <button class="btn-purple" onclick="runDebugAction({action: 'seed_history'})">
+            🗓️ Seed 25 Past Transits (Today/Week/Month)
+          </button>
+        </div>
+
+        <div class="panel-title" style="margin-top: 0.5rem; border-color: rgba(244, 63, 94, 0.25);">
+          <span style="color: #fda4af;">🧨 3. Danger Zone</span>
+        </div>
+        <div>
+          <button class="btn-danger" style="width: 100%;" onclick="confirmPurge()">
+            💥 Purge All Data (Wipe In-Memory Sessions &amp; SQLite Database)
+          </button>
+        </div>
+      </div>
+
+      <!-- Right Column: Custom Ship Packet Builder -->
+      <div class="panel">
+        <div class="panel-title">
+          <span>🎛️ Custom AIS Packet Sender</span>
+          <button class="btn-sm btn-cyan" onclick="randomizeForm()">🎲 Randomize Ship</button>
+        </div>
+
+        <div class="coord-presets">
+          <button class="btn-sm" onclick="setCoordPreset('inside')">📍 Place Inside Geofence</button>
+          <button class="btn-sm" onclick="setCoordPreset('home')">🎯 Place at Home Centre (0.0 km CPA)</button>
+          <button class="btn-sm btn-amber" onclick="setCoordPreset('outside')">🚫 Place Outside Geofence (Test Drop/Exit)</button>
+        </div>
+
+        <div class="form-grid">
+          <div class="form-field">
+            <label>MMSI (9 Digits)</label>
+            <input type="number" id="f-mmsi" value="235081100" />
+          </div>
+          <div class="form-field">
+            <label>Vessel Name</label>
+            <input type="text" id="f-name" value="SEVERN SPIRIT" />
+          </div>
+          <div class="form-field">
+            <label>Ship Type</label>
+            <select id="f-type">
+              <option value="70">70 - Cargo Ship</option>
+              <option value="80">80 - Tanker</option>
+              <option value="60" selected>60 - Passenger Ship</option>
+              <option value="52">52 - Tug</option>
+              <option value="50">50 - Pilot Vessel</option>
+              <option value="40">40 - High-Speed Craft</option>
+              <option value="30">30 - Fishing</option>
+              <option value="37">37 - Pleasure Craft (Class B)</option>
+            </select>
+          </div>
+          <div class="form-field">
+            <label>Nav Status</label>
+            <select id="f-status">
+              <option value="0" selected>0 - Under way using engine</option>
+              <option value="5">5 - Moored</option>
+              <option value="1">1 - At anchor</option>
+              <option value="7">7 - Engaged in fishing</option>
+              <option value="8">8 - Under way sailing</option>
+            </select>
+          </div>
+          <div class="form-field">
+            <label>Latitude</label>
+            <input type="number" step="0.000001" id="f-lat" value="{{ default_lat }}" />
+          </div>
+          <div class="form-field">
+            <label>Longitude</label>
+            <input type="number" step="0.000001" id="f-lon" value="{{ default_lon }}" />
+          </div>
+          <div class="form-field">
+            <label>Speed (SOG Knots)</label>
+            <input type="number" step="0.1" id="f-sog" value="14.2" />
+          </div>
+          <div class="form-field">
+            <label>Course (COG °)</label>
+            <input type="number" step="1" id="f-cog" value="85" />
+          </div>
+        </div>
+
+        <button class="btn-emerald" style="width: 100%; margin-top: 0.25rem;" onclick="sendCustomPacket()">
+          📡 Send Custom AIS Ping to /api/ingest
+        </button>
+      </div>
+    </div>
+
+    <!-- Active Vessels Interactive Control Table -->
+    <section class="panel">
+      <div class="panel-title">
+        <span>🔭 Active Vessels in Memory (Interactive Per-Ship Controls)</span>
+        <span class="mono" style="font-size: 0.78rem; color: var(--text-secondary);" id="active-count-label">0 active</span>
+      </div>
+      <div style="overflow-x: auto;">
+        <table>
+          <thead>
+            <tr>
+              <th>Vessel</th>
+              <th>Type</th>
+              <th>Position</th>
+              <th>Speed / Max</th>
+              <th>CPA Distance</th>
+              <th>Moored Time</th>
+              <th>Time in Zone</th>
+              <th>Simulate Update for This Ship</th>
+            </tr>
+          </thead>
+          <tbody id="debug-active-body">
+            <tr>
+              <td colspan="8" style="text-align: center; padding: 1.5rem; color: var(--text-muted);">
+                No active ships in memory. Click "🚢 Spawn Random Ship" above to add one!
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    const SAMPLE_NAMES = [
+      { name: "SEVERN SPIRIT", type: 60, sog: 14.5 },
+      { name: "AVONMOUTH TRADER", type: 70, sog: 12.1 },
+      { name: "SVITZER BRISTOL", type: 52, sog: 8.8 },
+      { name: "CELTIC PIONEER", type: 80, sog: 13.4 },
+      { name: "BRISTOL PILOT", type: 50, sog: 22.0 },
+      { name: "ATLANTIC EXPRESS", type: 40, sog: 34.2 },
+      { name: "WESTERN STAR", type: 30, sog: 6.5 },
+      { name: "BLUE HORIZON", type: 37, sog: 7.4 }
+    ];
+
+    let cachedCoords = null;
+
+    function showToast(msg) {
+      const bar = document.getElementById("toast-bar");
+      document.getElementById("toast-text").textContent = msg;
+      bar.style.display = "flex";
+    }
+
+    function formatDuration(seconds) {
+      const s = Math.max(0, Math.round(Number(seconds) || 0));
+      if (s < 60) return `${s}s`;
+      const mins = Math.floor(s / 60);
+      const remSec = s % 60;
+      if (mins < 60) return `${mins}m ${remSec}s`;
+      const hrs = Math.floor(mins / 60);
+      const remMin = mins % 60;
+      return `${hrs}h ${remMin}m`;
+    }
+
+    async function fetchCoords() {
+      const res = await fetch("/api/debug/coords");
+      if (res.ok) {
+        cachedCoords = await res.json();
+      }
+      return cachedCoords;
+    }
+
+    async function setCoordPreset(mode) {
+      const coords = await fetchCoords();
+      if (!coords || !coords[mode]) return;
+      document.getElementById("f-lat").value = coords[mode].lat;
+      document.getElementById("f-lon").value = coords[mode].lon;
+      showToast(`Coordinates set to '${mode.toUpperCase()}': (${coords[mode].lat}, ${coords[mode].lon})`);
+    }
+
+    async function randomizeForm() {
+      const pick = SAMPLE_NAMES[Math.floor(Math.random() * SAMPLE_NAMES.length)];
+      const randMmsi = Math.floor(235100000 + Math.random() * 899999);
+      document.getElementById("f-mmsi").value = randMmsi;
+      document.getElementById("f-name").value = `${pick.name} ${Math.floor(10 + Math.random() * 89)}`;
+      document.getElementById("f-type").value = String(pick.type);
+      document.getElementById("f-sog").value = (pick.sog * (0.85 + Math.random() * 0.3)).toFixed(1);
+      document.getElementById("f-cog").value = Math.floor(Math.random() * 360);
+      document.getElementById("f-status").value = "0";
+      await setCoordPreset("inside");
+    }
+
+    async function sendCustomPacket() {
+      const payload = {
+        mmsi: Number(document.getElementById("f-mmsi").value),
+        shipname: document.getElementById("f-name").value,
+        shiptype: Number(document.getElementById("f-type").value),
+        status: Number(document.getElementById("f-status").value),
+        lat: Number(document.getElementById("f-lat").value),
+        lon: Number(document.getElementById("f-lon").value),
+        speed: Number(document.getElementById("f-sog").value),
+        course: Number(document.getElementById("f-cog").value)
+      };
+
+      const res = await fetch("/api/ingest", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+      showToast(`Sent packet for ${payload.shipname} (MMSI ${payload.mmsi}) — Active ships in zone: ${data.active_vessels}`);
+      await refreshStats();
+    }
+
+    async function runDebugAction(body) {
+      const res = await fetch("/api/debug/action", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body)
+      });
+      const data = await res.json();
+      if (data.message) showToast(data.message);
+      await refreshStats();
+    }
+
+    async function confirmPurge() {
+      if (!confirm("Purge ALL active sessions and wipe the entire SQLite database?")) return;
+      await runDebugAction({ action: "purge" });
+    }
+
+    async function shipQuickUpdate(mmsi, name, mode) {
+      const coords = await fetchCoords();
+      let payload = { mmsi: Number(mmsi), shipname: name };
+
+      if (mode === "cpa") {
+        payload.lat = coords.home.lat;
+        payload.lon = coords.home.lon;
+        payload.speed = 12.0;
+        payload.status = 0;
+      } else if (mode === "moor") {
+        payload.lat = coords.inside.lat;
+        payload.lon = coords.inside.lon;
+        payload.speed = 0.1;
+        payload.status = 5;
+      } else if (mode === "speed") {
+        payload.lat = coords.inside.lat;
+        payload.lon = coords.inside.lon;
+        payload.speed = 29.5;
+        payload.status = 0;
+      } else if (mode === "exit") {
+        payload.lat = coords.outside.lat;
+        payload.lon = coords.outside.lon;
+        payload.speed = 15.0;
+        payload.status = 0;
+      }
+
+      await fetch("/api/ingest", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      });
+      showToast(`Updated ${name} (${mmsi}): ${mode.toUpperCase()}`);
+      await refreshStats();
+    }
+
+    async function refreshStats() {
+      const [liveRes, countsRes, lbRes] = await Promise.all([
+        fetch("/api/live"),
+        fetch("/api/stats/counts"),
+        fetch("/api/stats/leaderboards")
+      ]);
+      const live = await liveRes.json();
+      const counts = await countsRes.json();
+      const lb = await lbRes.json();
+
+      document.getElementById("stat-live").textContent = live.count ?? 0;
+      document.getElementById("stat-peak").textContent = lb.peak_concurrency?.all_time_peak ?? 0;
+      document.getElementById("stat-today").textContent = counts.today ?? 0;
+      document.getElementById("stat-week").textContent = counts.this_week ?? 0;
+      document.getElementById("stat-month").textContent = counts.this_month ?? 0;
+      document.getElementById("stat-alltime").textContent = counts.all_time ?? 0;
+      document.getElementById("active-count-label").textContent = `${live.count ?? 0} active`;
+
+      const tbody = document.getElementById("debug-active-body");
+      const vessels = live.vessels || [];
+      if (!vessels.length) {
+        tbody.innerHTML = `<tr><td colspan="8" style="text-align: center; padding: 1.5rem; color: var(--text-muted);">No active ships in memory. Click "🚢 Spawn Random Ship" above to add one!</td></tr>`;
+        return;
+      }
+
+      tbody.innerHTML = vessels.map(v => `
+        <tr>
+          <td>
+            <strong>${v.vessel_name}</strong>
+            <div class="mono" style="font-size: 0.74rem; color: var(--text-muted);">MMSI ${v.mmsi}</div>
+          </td>
+          <td>${v.vessel_type}</td>
+          <td class="mono" style="font-size: 0.78rem;">${v.latitude}, ${v.longitude}</td>
+          <td class="mono">${v.sog ?? 0} kn <span style="color: var(--text-muted);">(max ${v.max_sog_knots} kn)</span></td>
+          <td class="mono">${v.min_distance_km} km</td>
+          <td class="mono">${formatDuration(v.moored_seconds)}</td>
+          <td class="mono">${formatDuration(v.duration_seconds)}</td>
+          <td>
+            <div style="display: flex; gap: 0.35rem; flex-wrap: wrap;">
+              <button class="btn-sm btn-cyan" onclick="shipQuickUpdate(${v.mmsi}, '${v.vessel_name.replace(/'/g, "")}', 'cpa')">🎯 0km CPA</button>
+              <button class="btn-sm btn-amber" onclick="shipQuickUpdate(${v.mmsi}, '${v.vessel_name.replace(/'/g, "")}', 'moor')">⚓ Moor</button>
+              <button class="btn-sm btn-purple" onclick="shipQuickUpdate(${v.mmsi}, '${v.vessel_name.replace(/'/g, "")}', 'speed')">⚡ 29.5kn</button>
+              <button class="btn-sm btn-emerald" onclick="shipQuickUpdate(${v.mmsi}, '${v.vessel_name.replace(/'/g, "")}', 'exit')">🚪 Exit &amp; Flush</button>
+            </div>
+          </td>
+        </tr>
+      `).join("");
+    }
+
+    refreshStats();
+    setInterval(refreshStats, 4000);
+  </script>
+</body>
+</html>

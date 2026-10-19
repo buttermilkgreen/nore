@@ -1,0 +1,653 @@
+"""FastAPI application and HTTP/WebSocket routes for Shipsy."""
+from __future__ import annotations
+
+import asyncio
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
+import json
+import logging
+from pathlib import Path
+import random
+from typing import Any
+
+from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
+from fastapi.templating import Jinja2Templates
+
+from . import __version__
+from .config import Settings
+from .database import Database
+from .geofence import Geofence
+from .ingestor import IngestionManager
+from .photos import PhotoManager
+from .tracker import TransitTracker
+
+_LOGGER = logging.getLogger("shipsy.main")
+
+TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
+templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
+
+# Curated realistic vessel fleet for the Debug Simulator (with varied lengths & IMOs for Daily Report testing)
+_SAMPLE_FLEET: list[dict[str, Any]] = [
+    {"mmsi": 235081100, "imo": "9460887", "name": "SEVERN SPIRIT", "shiptype": 60, "type": "Passenger Ship", "length": 213, "dest": "BRISTOL", "sog": 14.2},
+    {"mmsi": 235092211, "imo": "9811012", "name": "AVONMOUTH TRADER", "shiptype": 70, "type": "Cargo Ship", "length": 294, "dest": "AVONMOUTH", "sog": 11.8},
+    {"mmsi": 235014455, "imo": "9324510", "name": "SVITZER BRISTOL", "shiptype": 52, "type": "Tug", "length": 32, "dest": "PORTBURY", "sog": 8.5},
+    {"mmsi": 235067788, "imo": "9743108", "name": "CELTIC PIONEER", "shiptype": 80, "type": "Tanker", "length": 336, "dest": "MILFORD HAVEN", "sog": 12.6},
+    {"mmsi": 235033399, "imo": "9102245", "name": "BRISTOL PILOT", "shiptype": 50, "type": "Pilot Vessel", "length": 19, "dest": "CHANNEL OPS", "sog": 21.4},
+    {"mmsi": 235055512, "imo": "9650014", "name": "ATLANTIC EXPRESS", "shiptype": 40, "type": "High-Speed Craft", "length": 118, "dest": "CARDIFF", "sog": 32.5},
+    {"mmsi": 235044401, "imo": "9214802", "name": "WESTERN STAR", "shiptype": 30, "type": "Fishing", "length": 44, "dest": "FISHING GROUNDS", "sog": 6.4},
+    {"mmsi": 235078890, "imo": "9001123", "name": "BLUE HORIZON", "shiptype": 37, "type": "Pleasure Craft", "length": 26, "dest": "PORTISHEAD", "sog": 7.2},
+    {"mmsi": 211456780, "imo": "9892341", "name": "NORDIC CARRIER", "shiptype": 70, "type": "Cargo Ship", "length": 366, "dest": "ANTWERP", "sog": 15.1},
+    {"mmsi": 244890123, "imo": "9518204", "name": "DUTCH DREDGER", "shiptype": 33, "type": "Dredging", "length": 148, "dest": "ESTUARY OPS", "sog": 4.8},
+    {"mmsi": 257610000, "imo": "9784522", "name": "SCANDIC VOYAGER", "shiptype": 70, "type": "Cargo Ship", "length": 245, "dest": "ROTTERDAM", "sog": 16.4},
+    {"mmsi": 228394000, "imo": "9612098", "name": "ARMORIQUE EXPRESS", "shiptype": 60, "type": "Passenger Ship", "length": 185, "dest": "ROSSLARE", "sog": 19.2},
+]
+
+
+def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data/photos") -> FastAPI:
+    """Create and configure the Shipsy FastAPI application."""
+    settings = custom_settings or Settings()
+    logging.basicConfig(
+        level=getattr(logging, settings.log_level.upper(), logging.INFO),
+        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+    )
+
+    database = Database(settings.db_path)
+    geofence = Geofence(settings)
+    photo_manager = PhotoManager(database, photos_dir=photos_dir)
+    tracker = TransitTracker(settings, database, geofence, photo_manager=photo_manager)
+    ingestor = IngestionManager(settings, tracker)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        """Manage startup and graceful shutdown of DB, ingestor, and session sweeper."""
+        await database.connect()
+        await ingestor.start()
+
+        stop_sweeper = asyncio.Event()
+
+        async def _sweeper_loop() -> None:
+            while not stop_sweeper.is_set():
+                try:
+                    await asyncio.wait_for(stop_sweeper.wait(), timeout=30.0)
+                except asyncio.TimeoutError:
+                    try:
+                        await tracker.sweep_expired_sessions()
+                    except Exception as err:  # noqa: BLE001
+                        _LOGGER.error("Error sweeping expired sessions: %s", err)
+
+        sweeper_task = asyncio.create_task(_sweeper_loop(), name="shipsy_session_sweeper")
+        _LOGGER.info(
+            "🚀 Shipsy v%s started (Mode: %s | Geofence: %s | Timeout: %sm | Debug: %s)",
+            __version__,
+            settings.ingest_mode,
+            geofence.describe()["label"],
+            settings.session_timeout_minutes,
+            "ENABLED" if settings.enable_debug else "DISABLED",
+        )
+
+        try:
+            yield
+        finally:
+            stop_sweeper.set()
+            sweeper_task.cancel()
+            await asyncio.gather(sweeper_task, return_exceptions=True)
+            await ingestor.stop()
+            flushed = await tracker.flush_all_active(reason="shutdown")
+            if flushed:
+                _LOGGER.info("Flushed %d active transit session(s) on shutdown.", flushed)
+            await database.close()
+
+    app = FastAPI(
+        title="Shipsy",
+        description="Lightweight AIS Vessel Transit Tracker & Analytics Engine",
+        version=__version__,
+        lifespan=lifespan,
+    )
+
+    # Expose components on app.state for routes and tests
+    app.state.settings = settings
+    app.state.db = database
+    app.state.geofence = geofence
+    app.state.photos = photo_manager
+    app.state.tracker = tracker
+    app.state.ingestor = ingestor
+
+    def _require_debug() -> None:
+        if not settings.enable_debug:
+            raise HTTPException(
+                status_code=404,
+                detail="Debug mode is disabled. Set ENABLE_DEBUG=true in .env to enable.",
+            )
+
+    @app.get("/", response_class=HTMLResponse)
+    async def index(request: Request) -> HTMLResponse:
+        """Render the dark-mode single-page maritime dashboard."""
+        ui_settings = await database.get_ui_settings()
+        return templates.TemplateResponse(
+            request=request,
+            name="index.html",
+            context={
+                "version": __version__,
+                "geofence": geofence.describe(),
+                "session_timeout_minutes": settings.session_timeout_minutes,
+                "enable_debug": settings.enable_debug,
+                "ui_settings": ui_settings,
+            },
+        )
+
+    @app.get("/settings", response_class=HTMLResponse)
+    async def settings_page(request: Request) -> HTMLResponse:
+        """Render the combined Settings, Image Library, System Info, and Debug Simulator page."""
+        inside_lat, inside_lon = geofence.sample_point(inside=True)
+        ui_settings = await database.get_ui_settings()
+        photo_stats = photo_manager.get_library_stats()
+        return templates.TemplateResponse(
+            request=request,
+            name="settings.html",
+            context={
+                "version": __version__,
+                "geofence": geofence.describe(),
+                "session_timeout_minutes": settings.session_timeout_minutes,
+                "moored_sog_threshold_knots": settings.moored_sog_threshold_knots,
+                "include_class_b": settings.include_class_b,
+                "ingest_mode": settings.ingest_mode.upper(),
+                "enable_debug": settings.enable_debug,
+                "default_lat": inside_lat,
+                "default_lon": inside_lon,
+                "ui_settings": ui_settings,
+                "photo_stats": photo_stats,
+            },
+        )
+
+    @app.get("/debug")
+    async def debug_redirect() -> RedirectResponse:
+        """Redirect legacy /debug route to the combined /settings page."""
+        return RedirectResponse(url="/settings#debug-simulator", status_code=302)
+
+    @app.get("/api/live")
+    async def get_live() -> dict[str, Any]:
+        """Return vessels currently inside the geofence and live session metrics."""
+        snapshot = tracker.get_live_snapshot()
+        for v in snapshot.get("vessels", []):
+            v["photo_urls"] = photo_manager.get_photo_urls(int(v["mmsi"]))
+        return snapshot
+
+    @app.get("/api/stats/counts")
+    async def get_stats_counts() -> dict[str, Any]:
+        """Return transit counts for today, rolling 7 days, this month, all time, and 24h story preview."""
+        counts = await database.get_counts()
+        has_live = len(tracker.active_transits) > 0
+        counts["currently_in_view"] = len(tracker.active_transits)
+
+        preview_mmsi = None
+        if has_live:
+            first_active = next(iter(tracker.active_transits.values()))
+            preview_mmsi = int(first_active.mmsi)
+        elif counts.get("story_preview", {}).get("preview_mmsi"):
+            preview_mmsi = counts["story_preview"]["preview_mmsi"]
+
+        preview_photo_url = None
+        if preview_mmsi:
+            p_urls = photo_manager.get_photo_urls(preview_mmsi)
+            preview_photo_url = p_urls[0] if p_urls else None
+
+        if "story_preview" not in counts:
+            counts["story_preview"] = {}
+        counts["story_preview"]["has_live"] = has_live
+        counts["story_preview"]["preview_photo_url"] = preview_photo_url
+        counts["story_preview_photo"] = preview_photo_url
+        return counts
+
+    @app.get("/api/stats/leaderboards")
+    async def get_stats_leaderboards(
+        limit: int = Query(default=10, ge=1, le=50),
+    ) -> dict[str, Any]:
+        """Return leaderboards for most frequent, fastest, longest moored, and peak concurrency."""
+        return await database.get_leaderboards(
+            limit=limit, current_live_count=len(tracker.active_transits)
+        )
+
+    @app.get("/api/transits/recent")
+    async def get_recent_transits(
+        limit: int = Query(default=20, ge=1, le=100),
+    ) -> dict[str, Any]:
+        """Return the most recently completed transits from SQLite."""
+        rows = await database.get_recent_transits(limit=limit)
+        for r in rows:
+            r["photo_urls"] = photo_manager.get_photo_urls(int(r["mmsi"]))
+        return {"count": len(rows), "transits": rows}
+
+    # -------------------------------------------------------------------------
+    # Daily Ship Report ("Wrapped" Style) & Photo Library Routes
+    # -------------------------------------------------------------------------
+
+    @app.get("/api/report/daily")
+    async def get_daily_ship_report(
+        date: str | None = Query(default=None, description="Target UTC date YYYY-MM-DD"),
+        limit: int | None = Query(default=None, ge=1, le=50, description="Override number of ships included"),
+    ) -> dict[str, Any]:
+        """Return the Daily Ship Report: top N ships from the 7 largest vessels of the day, ordered chronologically."""
+        active_list = [
+            s.to_live_dict() for s in tracker.active_transits.values()
+        ]
+        report = await database.get_daily_report(
+            active_sessions=active_list,
+            ship_count=limit,
+            target_date=date,
+        )
+
+        # Ensure stored photos exist for every featured vessel in the report
+        for ship in report.get("ships", []):
+            mmsi = int(ship["mmsi"])
+            is_dbg = photo_manager.is_debug_vessel(mmsi, ship.get("vessel_name"))
+            if not photo_manager.has_resolved_photos(mmsi, is_debug=is_dbg):
+                await photo_manager.ensure_photos_for_vessel(
+                    mmsi=mmsi,
+                    imo_number=ship.get("imo_number"),
+                    vessel_name=ship.get("vessel_name"),
+                    vessel_type=ship.get("vessel_type"),
+                    ship_length=ship.get("ship_length"),
+                    is_debug=is_dbg,
+                )
+            ship["photo_urls"] = photo_manager.get_photo_urls(mmsi)
+
+        return report
+
+    @app.get("/api/photos/{mmsi}/{index}")
+    async def get_vessel_photo(mmsi: int, index: int) -> FileResponse:
+        """Serve one of the 3 locally cached images for a vessel (/data/photos/<mmsi>/<index>)."""
+        idx = max(1, min(3, int(index)))
+        is_dbg = photo_manager.is_debug_vessel(mmsi)
+        file_path = photo_manager.find_photo_file(mmsi, idx, is_debug=is_dbg)
+        if file_path is None:
+            # Look up metadata from active session or DB and generate/fetch immediately
+            meta: dict[str, Any] = {}
+            if mmsi in tracker.active_transits:
+                s = tracker.active_transits[mmsi]
+                meta = {
+                    "imo_number": s.imo_number,
+                    "vessel_name": s.vessel_name,
+                    "vessel_type": s.vessel_type,
+                    "ship_length": s.ship_length,
+                }
+            else:
+                meta = await database.lookup_vessel_metadata(mmsi)
+            is_dbg = photo_manager.is_debug_vessel(mmsi, meta.get("vessel_name"))
+            await photo_manager.ensure_photos_for_vessel(
+                mmsi=mmsi,
+                imo_number=meta.get("imo_number"),
+                vessel_name=meta.get("vessel_name"),
+                vessel_type=meta.get("vessel_type"),
+                ship_length=meta.get("ship_length"),
+                is_debug=is_dbg,
+            )
+            file_path = photo_manager.find_photo_file(mmsi, idx, is_debug=is_dbg)
+
+        if file_path is None or not file_path.exists():
+            raise HTTPException(status_code=404, detail="Photo not found")
+
+        media_map = {
+            ".jpg": "image/jpeg",
+            ".jpeg": "image/jpeg",
+            ".png": "image/png",
+            ".webp": "image/webp",
+            ".svg": "image/svg+xml",
+        }
+        media_type = media_map.get(file_path.suffix.lower(), "application/octet-stream")
+        return FileResponse(path=str(file_path), media_type=media_type)
+
+    @app.get("/api/settings")
+    async def get_settings_api() -> dict[str, Any]:
+        """Return frontend settings, image library statistics, and system configuration."""
+        ui_settings = await database.get_ui_settings()
+        return {
+            "ui_settings": ui_settings,
+            "photo_library": photo_manager.get_library_stats(),
+            "system": {
+                "version": __version__,
+                "geofence": geofence.describe(),
+                "session_timeout_minutes": settings.session_timeout_minutes,
+                "moored_sog_threshold_knots": settings.moored_sog_threshold_knots,
+                "include_class_b": settings.include_class_b,
+                "ingest_mode": settings.ingest_mode.upper(),
+                "enable_debug": settings.enable_debug,
+            },
+        }
+
+    @app.post("/api/settings")
+    async def update_settings_api(request: Request) -> dict[str, Any]:
+        """Update configurable frontend settings (e.g. Daily Ship Report ship count)."""
+        payload = await request.json()
+        updates: dict[str, Any] = {}
+        if "daily_report_ship_count" in payload:
+            updates["daily_report_ship_count"] = max(
+                1, min(50, int(payload["daily_report_ship_count"]))
+            )
+        if "daily_report_largest_pool" in payload:
+            updates["daily_report_largest_pool"] = max(
+                1, min(50, int(payload["daily_report_largest_pool"]))
+            )
+        ui_settings = await database.update_ui_settings(updates)
+        return {
+            "status": "ok",
+            "ui_settings": ui_settings,
+            "photo_library": photo_manager.get_library_stats(),
+        }
+
+    @app.post("/api/photos/backfill")
+    async def backfill_photos_api() -> dict[str, Any]:
+        """Ensure 3 photos are saved on disk for all active and recent vessels."""
+        vessels_seen: dict[int, dict[str, Any]] = {}
+        for mmsi, s in tracker.active_transits.items():
+            vessels_seen[int(mmsi)] = {
+                "imo_number": s.imo_number,
+                "vessel_name": s.vessel_name,
+                "vessel_type": s.vessel_type,
+                "ship_length": s.ship_length,
+            }
+        recent = await database.get_recent_transits(limit=50)
+        for r in recent:
+            mmsi = int(r["mmsi"])
+            if mmsi not in vessels_seen:
+                vessels_seen[mmsi] = {
+                    "imo_number": r.get("imo_number"),
+                    "vessel_name": r.get("vessel_name"),
+                    "vessel_type": r.get("vessel_type"),
+                    "ship_length": r.get("ship_length"),
+                }
+
+        processed = 0
+        for mmsi, meta in vessels_seen.items():
+            is_dbg = photo_manager.is_debug_vessel(mmsi, meta.get("vessel_name"))
+            await photo_manager.ensure_photos_for_vessel(
+                mmsi=mmsi,
+                imo_number=meta.get("imo_number"),
+                vessel_name=meta.get("vessel_name"),
+                vessel_type=meta.get("vessel_type"),
+                ship_length=meta.get("ship_length"),
+                is_debug=is_dbg,
+            )
+            processed += 1
+
+        stats = photo_manager.get_library_stats()
+        return {
+            "status": "ok",
+            "vessels_processed": processed,
+            "photo_library": stats,
+            "message": f"Ensured 3 photos for {processed} vessel(s). Library now holds {stats['total_images']} images ({stats['total_size_human']}).",
+        }
+
+    @app.post("/api/photos/purge")
+    async def purge_photos_api() -> dict[str, Any]:
+        """Delete all cached vessel photos from disk and reset vessel_photos table."""
+        deleted = await photo_manager.purge_all_photos()
+        stats = photo_manager.get_library_stats()
+        return {
+            "status": "ok",
+            "deleted_files": deleted,
+            "photo_library": stats,
+            "message": f"Purged {deleted} image file(s) from the photo library.",
+        }
+
+    @app.post("/api/ingest")
+    async def post_ingest(request: Request) -> dict[str, Any]:
+        """Accept raw AIS-catcher JSON payloads directly over HTTP POST (AIS-catcher -H)."""
+        body = await request.body()
+        processed = await ingestor.ingest_raw_payload(body, source="HTTP")
+        return {
+            "status": "ok",
+            "messages_processed": processed,
+            "active_vessels": len(tracker.active_transits),
+        }
+
+    # -------------------------------------------------------------------------
+    # Debug & Time-Simulator API Routes (Guarded by ENABLE_DEBUG=true)
+    # -------------------------------------------------------------------------
+
+    @app.get("/api/debug/coords")
+    async def debug_sample_coords() -> dict[str, Any]:
+        """Return sample coordinates inside, at home centre, and outside the active geofence."""
+        _require_debug()
+        in_lat, in_lon = geofence.sample_point(inside=True)
+        out_lat, out_lon = geofence.sample_point(inside=False)
+        return {
+            "inside": {"lat": in_lat, "lon": in_lon},
+            "outside": {"lat": out_lat, "lon": out_lon},
+            "home": {"lat": round(geofence.home_lat, 6), "lon": round(geofence.home_lon, 6)},
+        }
+
+    @app.post("/api/debug/action")
+    async def debug_execute_action(request: Request) -> dict[str, Any]:
+        """Execute a debug simulator action (spawn, burst, fast_forward, flush, seed_history, purge)."""
+        _require_debug()
+        payload = await request.json()
+        action = str(payload.get("action", "")).strip().lower()
+
+        if action == "spawn":
+            preset = str(payload.get("preset", "random")).lower()
+            count = max(1, min(15, int(payload.get("count", 1))))
+            spawned: list[str] = []
+
+            for _ in range(count):
+                template = random.choice(_SAMPLE_FLEET)
+                # Generate either a known fleet MMSI or a fresh random 9-digit MMSI
+                if payload.get("unique_mmsi") or count > 1 or preset == "burst":
+                    mmsi = random.randint(235100000, 235999999)
+                    suffix = random.randint(10, 99)
+                    name = f"{template['name']} {suffix}"
+                    imo = str(random.randint(9100000, 9989999))
+                else:
+                    mmsi = int(template["mmsi"])
+                    name = str(template["name"])
+                    imo = str(template["imo"])
+
+                lat, lon = geofence.sample_point(inside=True)
+                sog = round(float(template["sog"]) * random.uniform(0.85, 1.2), 1)
+                status = 0
+                shiptype = int(template["shiptype"])
+                length = max(12, int(float(template["length"]) * random.uniform(0.9, 1.1)))
+
+                if preset == "moored":
+                    sog = round(random.uniform(0.0, 0.3), 1)
+                    status = 5
+                elif preset == "fast":
+                    sog = round(random.uniform(28.0, 41.5), 1)
+                    shiptype = 40
+                    name = f"HSC {name}"
+
+                packet = {
+                    "mmsi": mmsi,
+                    "imo": imo,
+                    "shipname": name,
+                    "shiptype": shiptype,
+                    "length": length,
+                    "lat": lat,
+                    "lon": lon,
+                    "speed": sog,
+                    "course": round(random.uniform(0.0, 359.0), 1),
+                    "heading": int(random.uniform(0, 359)),
+                    "status": status,
+                    "destination": template["dest"],
+                }
+                await ingestor.ingest_raw_payload(json.dumps(packet), source="DEBUG")
+                photo_manager.mark_debug_vessel(mmsi)
+                # Guarantee 3 images are immediately available in low/debug environments
+                await photo_manager.ensure_photos_for_vessel(
+                    mmsi=mmsi,
+                    imo_number=imo,
+                    vessel_name=name,
+                    vessel_type=template["type"],
+                    ship_length=length,
+                    allow_network=False,
+                    is_debug=True,
+                )
+                if preset == "moored" and mmsi in tracker.active_transits:
+                    # Pre-accumulate 15 minutes of moored time so it shows up immediately
+                    tracker.active_transits[mmsi].first_seen -= timedelta(minutes=15)
+                    tracker.active_transits[mmsi].moored_seconds += 900.0
+                    tracker.active_transits[mmsi].was_moored = True
+                spawned.append(f"{name} ({mmsi}, {length}m)")
+
+            return {
+                "status": "ok",
+                "message": f"Spawned {len(spawned)} vessel(s) with 3 photos each: {', '.join(spawned)}",
+                "active_vessels": len(tracker.active_transits),
+                "photo_library": photo_manager.get_library_stats(),
+            }
+
+        if action == "fast_forward":
+            minutes = float(payload.get("minutes", 5.0))
+            updated = await tracker.fast_forward_active(minutes=minutes)
+            return {
+                "status": "ok",
+                "message": f"Fast-forwarded {updated} active vessel(s) by +{int(minutes)} minutes.",
+                "active_vessels": updated,
+            }
+
+        if action == "flush_active":
+            flushed = await tracker.flush_all_active(reason="debug_manual_flush")
+            return {
+                "status": "ok",
+                "message": f"Flushed {flushed} active vessel transit(s) to SQLite database.",
+                "flushed": flushed,
+            }
+
+        if action == "seed_history":
+            now = datetime.now(timezone.utc)
+            inserted = 0
+            # Create 25 historical transits across today, this week, and this month
+            offsets_hours = [
+                0.5, 1.2, 2.0, 2.8, 3.5, 4.2, 5.0, 6.0, 7.2, 8.5,  # Today (10 transits across varied ship sizes)
+                26, 36, 48, 60, 72, 96, 120,                       # This Week
+                180, 220, 260, 310, 360, 400, 450, 520,            # This Month
+            ]
+            seeded_mmsis: set[int] = set()
+            for idx, h_ago in enumerate(offsets_hours):
+                vessel = _SAMPLE_FLEET[idx % len(_SAMPLE_FLEET)]
+                end_dt = now - timedelta(hours=h_ago, minutes=random.randint(1, 25))
+                dur_sec = random.randint(420, 5400)
+                start_dt = end_dt - timedelta(seconds=dur_sec)
+                is_moored = (idx % 3 == 0)
+                moored_sec = int(dur_sec * random.uniform(0.4, 0.85)) if is_moored else 0
+                max_sog = round(float(vessel["sog"]) * random.uniform(0.9, 1.35), 1)
+                cpa_km = round(random.uniform(0.12, 3.80), 2)
+
+                await database.insert_transit(
+                    {
+                        "mmsi": vessel["mmsi"],
+                        "vessel_name": vessel["name"],
+                        "vessel_type": vessel["type"],
+                        "vessel_class": "Class B" if vessel["shiptype"] == 37 else "Class A",
+                        "imo_number": vessel["imo"],
+                        "ship_length": vessel["length"],
+                        "destination": vessel["dest"],
+                        "start_time": start_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                        "end_time": end_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                        "duration_seconds": dur_sec,
+                        "max_sog_knots": max_sog,
+                        "min_distance_km": cpa_km,
+                        "was_moored": is_moored,
+                        "moored_duration_seconds": moored_sec,
+                    }
+                )
+                await database.record_concurrency_peak(
+                    random.randint(2, 7), timestamp=end_dt
+                )
+                if int(vessel["mmsi"]) not in seeded_mmsis:
+                    seeded_mmsis.add(int(vessel["mmsi"]))
+                    photo_manager.mark_debug_vessel(int(vessel["mmsi"]))
+                    await photo_manager.ensure_photos_for_vessel(
+                        mmsi=int(vessel["mmsi"]),
+                        imo_number=vessel["imo"],
+                        vessel_name=vessel["name"],
+                        vessel_type=vessel["type"],
+                        ship_length=vessel["length"],
+                        allow_network=False,
+                        is_debug=True,
+                    )
+                inserted += 1
+
+            return {
+                "status": "ok",
+                "message": f"Seeded {inserted} historical transits + generated 3 photos for {len(seeded_mmsis)} vessels!",
+                "inserted": inserted,
+                "photo_library": photo_manager.get_library_stats(),
+            }
+
+        if action == "purge":
+            await tracker.purge_all_memory()
+            await database.purge_all()
+            deleted_photos = await photo_manager.purge_all_photos()
+            return {
+                "status": "ok",
+                "message": f"Purged all in-memory sessions, wiped SQLite database tables, and removed {deleted_photos} cached photo(s).",
+                "photo_library": photo_manager.get_library_stats(),
+            }
+
+        raise HTTPException(status_code=400, detail=f"Unknown debug action: {action}")
+
+    @app.get("/api/ha/state")
+    async def get_home_assistant_state() -> dict[str, Any]:
+        """Return consolidated state formatted for the Home Assistant ais_ship_tracker integration."""
+        counts = await database.get_counts()
+        leaderboards = await database.get_leaderboards(
+            limit=5, current_live_count=len(tracker.active_transits)
+        )
+        active_vessels = {
+            str(mmsi): session.to_ha_vessel_dict()
+            for mmsi, session in tracker.active_transits.items()
+        }
+        return {
+            "status": "Connected",
+            "version": __version__,
+            "vessels_tracked": len(active_vessels),
+            "packets_received": tracker.total_messages_received,
+            "last_packet_received": (
+                tracker.last_message_time.strftime("%Y-%m-%d %H:%M:%S")
+                if tracker.last_message_time
+                else "Never"
+            ),
+            "last_passing_ship": tracker.last_passing_ship,
+            "active_vessels": active_vessels,
+            "counts": counts,
+            "leaderboards": leaderboards,
+            "geofence": geofence.describe(),
+        }
+
+    @app.get("/api/health")
+    async def get_health() -> dict[str, Any]:
+        """Healthcheck endpoint for Docker and Portainer."""
+        return {
+            "status": "ok",
+            "version": __version__,
+            "ingestor_status": tracker.ingestor_status,
+            "active_vessels": len(tracker.active_transits),
+            "total_messages_received": tracker.total_messages_received,
+        }
+
+    @app.websocket("/ws/live")
+    async def websocket_live(ws: WebSocket) -> None:
+        """Stream live vessel entry, update, and transit completion events over WebSocket."""
+        await ws.accept()
+        q = tracker.subscribe_ws()
+        try:
+            await ws.send_json(
+                {
+                    "event": "snapshot",
+                    "data": tracker.get_live_snapshot(),
+                }
+            )
+            while True:
+                event = await q.get()
+                await ws.send_json(event)
+        except WebSocketDisconnect:
+            pass
+        finally:
+            tracker.unsubscribe_ws(q)
+
+    return app
+
+
+app = create_app()
+

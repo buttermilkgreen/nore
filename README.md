@@ -1,0 +1,158 @@
+# 🚢 Shipsy — Lightweight AIS Vessel Transit Tracker
+
+**Shipsy** is a self-contained Python 3.12 application that ingests real-time AIS streams from **AIS-catcher** (via MQTT, raw UDP/TCP JSON streams, or HTTP POST), filters vessels against a configurable geographic geofence (radial distance or bounding box), manages active vessel transit sessions in memory to eliminate database thrashing, and flushes completed transits to a persistent SQLite database (`/data/ais_records.db`).
+
+It includes a responsive dark-mode web dashboard, REST/WebSocket APIs, and built-in compatibility with the Home Assistant `ais_ship_tracker` custom integration.
+
+---
+
+## ✨ Features
+
+- **Zero-Friction Multi-Transport Ingestion (`INGEST_MODE=AUTO`)**:
+  - **MQTT**: Subscribes to AIS-catcher JSON topics (`ais/#, aiscatcher/#`). When `MQTT_HOST=auto`, Shipsy automatically probes your local network for Home Assistant's Mosquitto broker (`homeassistant.local`, `homeassistant`, `mosquitto`).
+  - **Standalone UDP / TCP / HTTP (No Home Assistant or MQTT Broker Required)**: Listens simultaneously on UDP `:5001`, TCP `:5001`, and `POST /api/ingest` (`:8000`) so standalone AIS-catcher users can point AIS-catcher directly at Shipsy.
+- **Geofencing & Closest Point of Approach (CPA)**:
+  - Filter incoming pings using either a **Centre-Coordinate Radius** (`HOME_LAT`, `HOME_LON`, `RADIUS_KM`) or a **Bounding Box** (`LAT_MIN`, `LAT_MAX`, `LON_MIN`, `LON_MAX`).
+  - Automatically calculates Haversine distance (`min_distance_km`) to your home coordinates on every ping.
+- **In-Memory Stateful Transit Tracker**:
+  - Tracks `first_seen`, `last_seen`, `max_sog` (knots), `min_distance_km` (CPA), `moored_seconds` (accumulated whenever `sog < 0.5` knots), and peak simultaneous vessels in the zone.
+  - Correlates asynchronous AIS Type 5 / Type 24 static broadcasts (`shipname`, `shiptype`, `destination`, `callsign`, `imo`, `length`) with position reports in memory.
+  - Flushes a single completed transit row to SQLite (`/data/ais_records.db` in WAL mode) once a vessel exits the geofence or goes silent for `SESSION_TIMEOUT_MINUTES` (default: 15 minutes).
+- **Dark-Mode Dashboard & FastAPI Backend**:
+  - `GET /` — Real-time dark-mode web UI (Currently in View, Today/Week/Month/All-Time counters, and Leaderboards).
+  - `GET /api/live` — Active vessels currently inside the geofence.
+  - `GET /api/stats/counts` — Transit and unique vessel totals for Today, This Week, This Month, and All-Time.
+  - `GET /api/stats/leaderboards` — Most Frequent Vessels, Fastest Transits, Longest Moored Vessels, and Peak Simultaneous Concurrency.
+  - `GET /api/ha/state` & `WS /ws/live` — Companion endpoints for Home Assistant integration.
+
+---
+
+## 📦 1. Building & Pushing the Image (GHCR or Docker Hub)
+
+### Option A: GitHub Container Registry (`ghcr.io`)
+
+1. **Authenticate with GitHub Packages:**
+   ```bash
+   echo $CR_PAT | docker login ghcr.io -u YOUR_GITHUB_USERNAME --password-stdin
+   ```
+
+2. **Build and push (single-arch or multi-arch for Raspberry Pi / x86_64):**
+   ```bash
+   # Standard local architecture build & push
+   docker build -t ghcr.io/YOUR_GITHUB_USERNAME/shipsy:latest .
+   docker push ghcr.io/YOUR_GITHUB_USERNAME/shipsy:latest
+
+   # Or multi-arch (linux/amd64 + linux/arm64 for Raspberry Pi / Home Server)
+   docker buildx create --use --name shipsy-builder || true
+   docker buildx build \
+     --platform linux/amd64,linux/arm64 \
+     -t ghcr.io/YOUR_GITHUB_USERNAME/shipsy:latest \
+     --push .
+   ```
+
+### Option B: Docker Hub
+
+```bash
+docker login
+docker build -t YOUR_DOCKERHUB_USER/shipsy:latest .
+docker push YOUR_DOCKERHUB_USER/shipsy:latest
+```
+
+---
+
+## 🐳 2. Deploying via Portainer (Compose Stack)
+
+1. Open **Portainer** and navigate to **Stacks** → **+ Add stack**.
+2. Name the stack `shipsy`.
+3. Under **Build method**, select **Web editor** (or **Repository** if pulling directly from GitHub) and paste the following Compose configuration:
+
+```yaml
+services:
+  shipsy:
+    image: ghcr.io/YOUR_GITHUB_USERNAME/shipsy:latest
+    container_name: shipsy
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+      - "5001:5001/udp"
+      - "5001:5001/tcp"
+    volumes:
+      - shipsy_data:/data
+    environment:
+      INGEST_MODE: ${INGEST_MODE:-AUTO}
+      MQTT_HOST: ${MQTT_HOST:-auto}
+      MQTT_PORT: ${MQTT_PORT:-1883}
+      MQTT_USERNAME: ${MQTT_USERNAME:-}
+      MQTT_PASSWORD: ${MQTT_PASSWORD:-}
+      MQTT_TOPIC: ${MQTT_TOPIC:-ais/#, aiscatcher/#}
+      STREAM_PORT: ${STREAM_PORT:-5001}
+      GEOFENCE_MODE: ${GEOFENCE_MODE:-RADIUS}
+      HOME_LAT: ${HOME_LAT:-51.0500}
+      HOME_LON: ${HOME_LON:-1.5000}
+      RADIUS_KM: ${RADIUS_KM:-15.0}
+      LAT_MIN: ${LAT_MIN:-}
+      LAT_MAX: ${LAT_MAX:-}
+      LON_MIN: ${LON_MIN:-}
+      LON_MAX: ${LON_MAX:-}
+      SESSION_TIMEOUT_MINUTES: ${SESSION_TIMEOUT_MINUTES:-15}
+      MOORED_SOG_THRESHOLD_KNOTS: ${MOORED_SOG_THRESHOLD_KNOTS:-0.5}
+      INCLUDE_CLASS_B: ${INCLUDE_CLASS_B:-true}
+      DB_PATH: /data/ais_records.db
+
+volumes:
+  shipsy_data:
+```
+
+4. Scroll down to **Environment variables** in Portainer (or click **Load variables from .env file** using `.env.example`) and set your coordinates:
+   - **For Radial Geofence:** Set `GEOFENCE_MODE=RADIUS`, `HOME_LAT`, `HOME_LON`, and `RADIUS_KM`.
+   - **For Bounding Box Geofence:** Set `GEOFENCE_MODE=BBOX`, `LAT_MIN`, `LAT_MAX`, `LON_MIN`, `LON_MAX` (plus optional `HOME_LAT`/`HOME_LON` for closest-approach distance calculation).
+5. Click **Deploy the stack**.
+6. Open `http://<YOUR_SERVER_IP>:8000` to view the live Shipsy dashboard!
+
+---
+
+## 📡 3. Configuring AIS-catcher to Feed Shipsy
+
+Shipsy works both **with Home Assistant (Mosquitto MQTT)** and **completely standalone (direct UDP, TCP, or HTTP from AIS-catcher)**.
+
+### Method A: Standalone AIS-catcher via UDP (Simplest — No MQTT Broker Needed)
+Point AIS-catcher directly at your Shipsy server IP on UDP port `5001` with JSON output enabled:
+
+```bash
+AIS-catcher -u <SHIPSY_HOST_IP> 5001 -o 5
+```
+*(In `AIS-catcher` config file or Docker arguments, add `-u <SHIPSY_HOST_IP> 5001` — Shipsy's default `INGEST_MODE=AUTO` or `INGEST_MODE=UDP` listens on UDP 5001 out of the box).*
+
+### Method B: Standalone AIS-catcher via TCP
+Push newline-delimited JSON over TCP to Shipsy port `5001`:
+
+```bash
+AIS-catcher -P <SHIPSY_HOST_IP> 5001
+```
+
+### Method C: Standalone AIS-catcher via HTTP POST
+Send JSON payloads directly to Shipsy's web port (`8000`):
+
+```bash
+AIS-catcher -H http://<SHIPSY_HOST_IP>:8000/api/ingest
+```
+
+### Method D: Via MQTT (Home Assistant Mosquitto or Standalone Broker)
+If AIS-catcher is already publishing to your Home Assistant Mosquitto broker (or any MQTT broker):
+
+```bash
+AIS-catcher -M mqtt://<MOSQUITTO_IP>:1883 -O topic=ais/rx
+```
+In Shipsy:
+- Leave `INGEST_MODE=AUTO` (or set `INGEST_MODE=MQTT`).
+- Leave `MQTT_HOST=auto` (to auto-detect `homeassistant.local:1883`) or set `MQTT_HOST=<MOSQUITTO_IP>`.
+- Set `MQTT_USERNAME` and `MQTT_PASSWORD` if your Mosquitto broker requires authentication.
+- Default subscribed topics are `ais/#, aiscatcher/#`.
+
+---
+
+## 🏠 4. Home Assistant Integration
+
+Shipsy exposes `/api/ha/state` and `/ws/live` with 100% attribute parity (`name`, `mmsi`, `spotted_time`, `latitude`, `longitude`, `sog`, `cog`, `heading`, `nav_status_string`, `vessel_class`, `icon`, `destination`, `eta`, `ship_length`, `imo_number`, `call_sign`, `vessel_type`) for the `ais_ship_tracker` integration, plus live `counts` and `leaderboards`.
+
+You can also embed Shipsy's dark-mode dashboard directly into any Home Assistant Lovelace view using a **Webpage (`iframe`) Card** pointing to `http://<SHIPSY_HOST_IP>:8000`.

@@ -1,0 +1,739 @@
+"""Vessel photo fetcher and persistent 3-image library manager (/data/photos)."""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import html
+import json
+import logging
+import os
+from pathlib import Path
+import re
+import shutil
+import ssl
+from typing import Any
+import urllib.error
+import urllib.parse
+import urllib.request
+
+from .database import Database
+
+_LOGGER = logging.getLogger("shipsy.photos")
+
+PHOTOS_PER_VESSEL = 3
+USER_AGENT = (
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
+)
+
+# Category search queries for Wikimedia Commons fallback
+_CATEGORY_QUERIES: dict[str, list[str]] = {
+    "Cargo Ship": ["container ship underway sea", "cargo vessel ocean", "bulk carrier ship"],
+    "Tanker": ["oil tanker ship sea", "chemical tanker vessel", "LNG carrier ship"],
+    "Passenger Ship": ["passenger ferry ship sea", "cruise ship ocean", "ro-ro passenger ferry"],
+    "Tug": ["harbour tugboat", "tugboat ship", "svitzer tugboat"],
+    "Pilot Vessel": ["pilot boat vessel", "harbour pilot launch", "maritime pilot boat"],
+    "High-Speed Craft": ["high speed catamaran ferry", "fast patrol boat", "hsc catamaran"],
+    "Fishing": ["fishing trawler vessel", "commercial fishing boat", "trawler sea"],
+    "Pleasure Craft": ["motor yacht sea", "sailing yacht ocean", "superyacht underway"],
+    "Dredging": ["hopper dredger ship", "dredging vessel", " trailing suction hopper dredger"],
+}
+
+
+class PhotoManager:
+    """Manages fetching, storing, and serving up to 3 photos per vessel in /data/photos."""
+
+    def __init__(
+        self,
+        database: Database,
+        base_dir: str | None = None,
+        photos_dir: str | None = None,
+    ) -> None:
+        """Initialize the photo manager."""
+        self.db = database
+        default_root = Path(self.db.db_path).resolve().parent / "photos"
+        chosen_dir = photos_dir or base_dir
+        self.photos_dir = self._resolve_writable_dir(
+            Path(chosen_dir) if chosen_dir else default_root
+        )
+        self.debug_mmsis: set[int] = set()
+        self._in_flight: set[int] = set()
+        self._attempted_mmsis: set[int] = set()
+        self._tasks: set[asyncio.Task[Any]] = set()
+
+    def mark_debug_vessel(self, mmsi: int) -> None:
+        """Register a synthetic simulator MMSI so it is provided with generated card graphics."""
+        self.debug_mmsis.add(int(mmsi))
+
+    def is_debug_vessel(self, mmsi: int, vessel_name: str | None = None) -> bool:
+        """Return True only if this vessel is a simulated/debug vessel."""
+        mmsi_int = int(mmsi)
+        if mmsi_int in self.debug_mmsis:
+            return True
+        if vessel_name and str(vessel_name).upper().startswith("DEBUG"):
+            return True
+        return False
+
+    @staticmethod
+    def _resolve_writable_dir(target: Path) -> Path:
+        """Ensure the photos directory exists and is writable."""
+        try:
+            target.mkdir(parents=True, exist_ok=True)
+            if os.access(target, os.W_OK):
+                return target
+        except OSError:
+            pass
+
+        fallback = Path.cwd() / "data" / "photos"
+        fallback.mkdir(parents=True, exist_ok=True)
+        return fallback
+
+    def schedule_ensure_photos(
+        self,
+        mmsi: int,
+        imo_number: str | None = None,
+        vessel_name: str | None = None,
+        vessel_type: str | None = None,
+        ship_length: int | None = None,
+        is_debug: bool = False,
+    ) -> None:
+        """Schedule a non-blocking background task to ensure 3 photos exist for `mmsi`."""
+        mmsi_int = int(mmsi)
+        if mmsi_int in self._in_flight:
+            return
+        task = asyncio.create_task(
+            self.ensure_photos_for_vessel(
+                mmsi=mmsi_int,
+                imo_number=imo_number,
+                vessel_name=vessel_name,
+                vessel_type=vessel_type,
+                ship_length=ship_length,
+                is_debug=is_debug,
+            )
+        )
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    async def stop(self) -> None:
+        """Cancel any in-flight background photo download tasks."""
+        for t in list(self._tasks):
+            if not t.done():
+                t.cancel()
+        if self._tasks:
+            await asyncio.gather(*self._tasks, return_exceptions=True)
+        self._tasks.clear()
+
+    def _deduplicate_and_reindex_vessel(self, mmsi: int, allow_svg: bool = True) -> list[Path]:
+        """Inspect stored files for `mmsi`, remove identical duplicates, and ensure indices 1..N are contiguous."""
+        vessel_dir = self.photos_dir / str(int(mmsi))
+        if not vessel_dir.is_dir():
+            return []
+        extensions = (
+            (".jpg", ".jpeg", ".png", ".webp", ".svg")
+            if allow_svg
+            else (".jpg", ".jpeg", ".png", ".webp")
+        )
+        unique_files: list[Path] = []
+        seen_hashes: set[str] = set()
+
+        for idx in range(1, PHOTOS_PER_VESSEL + 1):
+            for ext in extensions:
+                candidate = vessel_dir / f"{idx}{ext}"
+                if candidate.is_file() and candidate.stat().st_size > 0:
+                    try:
+                        content_hash = hashlib.md5(candidate.read_bytes()).hexdigest()
+                        if content_hash in seen_hashes:
+                            try:
+                                candidate.unlink()
+                            except OSError:
+                                pass
+                            break
+                        seen_hashes.add(content_hash)
+                        unique_files.append(candidate)
+                    except OSError:
+                        pass
+                    break
+
+        # Reindex remaining files to contiguous 1..N if needed
+        cleaned: list[Path] = []
+        for target_idx, fpath in enumerate(unique_files, start=1):
+            expected_name = f"{target_idx}{fpath.suffix.lower()}"
+            if fpath.name != expected_name:
+                target_path = vessel_dir / expected_name
+                try:
+                    fpath.rename(target_path)
+                    cleaned.append(target_path)
+                except OSError:
+                    cleaned.append(fpath)
+            else:
+                cleaned.append(fpath)
+
+        return cleaned
+
+    def get_existing_files(self, mmsi: int, allow_svg: bool = True) -> list[Path]:
+        """Return existing unique local image files for `mmsi` sorted by index (1..3)."""
+        return self._deduplicate_and_reindex_vessel(mmsi, allow_svg=allow_svg)
+
+    def has_resolved_photos(self, mmsi: int, is_debug: bool | None = None) -> bool:
+        """Return True if photos exist or have already been resolved/attempted for `mmsi`."""
+        mmsi_int = int(mmsi)
+        dbg = is_debug if is_debug is not None else self.is_debug_vessel(mmsi_int)
+        if len(self.get_existing_files(mmsi_int, allow_svg=dbg)) > 0:
+            return True
+        return mmsi_int in self._attempted_mmsis
+
+    def has_complete_photo_set(self, mmsi: int, is_debug: bool | None = None) -> bool:
+        """Return True if at least one photo exists on disk for `mmsi`."""
+        dbg = is_debug if is_debug is not None else self.is_debug_vessel(mmsi)
+        return len(self.get_existing_files(mmsi, allow_svg=dbg)) > 0
+
+    def get_photo_file_for_index(
+        self, mmsi: int, index: int, is_debug: bool | None = None
+    ) -> Path | None:
+        """Return the file path for a specific photo index (1..3) if it exists on disk."""
+        dbg = is_debug if is_debug is not None else self.is_debug_vessel(mmsi)
+        vessel_dir = self.photos_dir / str(int(mmsi))
+        if not vessel_dir.is_dir():
+            return None
+        # Prefer genuine raster photos (.jpg, .jpeg, .png, .webp)
+        for ext in (".jpg", ".jpeg", ".png", ".webp"):
+            candidate = vessel_dir / f"{int(index)}{ext}"
+            if candidate.is_file() and candidate.stat().st_size > 0:
+                return candidate
+        # Only allow .svg for simulated/debug vessels
+        if dbg:
+            candidate = vessel_dir / f"{int(index)}.svg"
+            if candidate.is_file() and candidate.stat().st_size > 0:
+                return candidate
+        return None
+
+    def find_photo_file(
+        self, mmsi: int, index: int, is_debug: bool | None = None
+    ) -> Path | None:
+        """Alias for get_photo_file_for_index."""
+        return self.get_photo_file_for_index(mmsi, index, is_debug=is_debug)
+
+    def get_vessel_photo_urls(self, mmsi: int) -> list[str]:
+        """Return the list of existing unique local API image URLs for `mmsi`."""
+        mmsi_int = int(mmsi)
+        dbg = self.is_debug_vessel(mmsi_int)
+        existing = self.get_existing_files(mmsi_int, allow_svg=dbg)
+        return [
+            f"/api/photos/{mmsi_int}/{int(p.stem)}"
+            for p in existing
+            if p.stem.isdigit()
+        ]
+
+    def get_photo_urls(self, mmsi: int) -> list[str]:
+        """Alias for get_vessel_photo_urls."""
+        return self.get_vessel_photo_urls(mmsi)
+
+    async def ensure_photos_for_vessel(
+        self,
+        mmsi: int,
+        imo_number: str | None = None,
+        vessel_name: str | None = None,
+        vessel_type: str | None = None,
+        ship_length: int | None = None,
+        allow_network: bool = True,
+        is_debug: bool | None = None,
+    ) -> list[str]:
+        """Ensure unique images are stored locally for `mmsi` in /data/photos/<mmsi>/."""
+        mmsi_int = int(mmsi)
+        debug_flag = (
+            is_debug
+            if is_debug is not None
+            else self.is_debug_vessel(mmsi_int, vessel_name)
+        )
+        if debug_flag:
+            self.mark_debug_vessel(mmsi_int)
+
+        vessel_dir = self.photos_dir / str(mmsi_int)
+        vessel_dir.mkdir(parents=True, exist_ok=True)
+
+        # For genuine ships, remove any stale placeholder SVG cards from previous runs
+        if not debug_flag:
+            for old_svg in vessel_dir.glob("*.svg"):
+                try:
+                    old_svg.unlink()
+                except OSError:
+                    pass
+
+        existing = self.get_existing_files(mmsi_int, allow_svg=debug_flag)
+        if len(existing) > 0:
+            return self.get_vessel_photo_urls(mmsi_int)
+
+        if mmsi_int in self._in_flight:
+            return self.get_vessel_photo_urls(mmsi_int)
+
+        self._in_flight.add(mmsi_int)
+        try:
+            # Genuine ships attempt online photo scraping (VesselFinder, Wikimedia Commons, ShipSpotting)
+            downloaded_blobs: list[tuple[bytes, str, str]] = []
+            if allow_network and not debug_flag:
+                downloaded_blobs = await asyncio.to_thread(
+                    self._fetch_online_images_sync,
+                    mmsi_int,
+                    imo_number,
+                    vessel_name,
+                    vessel_type,
+                )
+
+            if downloaded_blobs:
+                # Clear out any old files in vessel_dir before writing newly resolved unique photos
+                for old_f in vessel_dir.glob("*.*"):
+                    try:
+                        old_f.unlink()
+                    except OSError:
+                        pass
+                for idx, (blob, ext, source) in enumerate(
+                    downloaded_blobs[:PHOTOS_PER_VESSEL], start=1
+                ):
+                    target_path = vessel_dir / f"{idx}{ext}"
+                    target_path.write_bytes(blob)
+                    await self.db.record_vessel_photo(
+                        mmsi=mmsi_int,
+                        photo_index=idx,
+                        file_path=str(target_path),
+                        file_size_bytes=len(blob),
+                        source=source,
+                    )
+            elif debug_flag:
+                # Debug/simulated vessels get the high-resolution vector cards
+                for idx in range(1, PHOTOS_PER_VESSEL + 1):
+                    svg_bytes = self._generate_vessel_photo_svg(
+                        mmsi=mmsi_int,
+                        photo_index=idx,
+                        vessel_name=vessel_name or f"VESSEL {mmsi_int}",
+                        vessel_type=vessel_type or "Vessel",
+                        imo_number=imo_number,
+                        ship_length=ship_length,
+                    )
+                    target_path = vessel_dir / f"{idx}.svg"
+                    target_path.write_bytes(svg_bytes)
+                    await self.db.record_vessel_photo(
+                        mmsi=mmsi_int,
+                        photo_index=idx,
+                        file_path=str(target_path),
+                        file_size_bytes=len(svg_bytes),
+                        source="debug_card",
+                    )
+            else:
+                _LOGGER.info(
+                    "📷 Real vessel MMSI %s (%s) has no online photos available yet; avoiding placeholder SVG.",
+                    mmsi_int,
+                    vessel_name or "Unknown",
+                )
+
+            return self.get_vessel_photo_urls(mmsi_int)
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.debug("Photo ensure error for MMSI %s: %s", mmsi_int, err)
+            return self.get_vessel_photo_urls(mmsi_int)
+        finally:
+            self._attempted_mmsis.add(mmsi_int)
+            self._in_flight.discard(mmsi_int)
+
+    def _fetch_online_images_sync(
+        self,
+        mmsi: int,
+        imo_number: str | None,
+        vessel_name: str | None,
+        vessel_type: str | None,
+    ) -> list[tuple[bytes, str, str]]:
+        """Fetch real vessel photographs from VesselFinder, Wikimedia Commons, and ShipSpotting."""
+        results: list[tuple[bytes, str, str]] = []
+        seen_hashes: set[str] = set()
+
+        def add_blob(blob_bytes: bytes, ext: str, src: str) -> bool:
+            if not blob_bytes or len(blob_bytes) <= 2048:
+                return False
+            bh = hashlib.sha256(blob_bytes).hexdigest()
+            if bh in seen_hashes:
+                return False
+            seen_hashes.add(bh)
+            results.append((blob_bytes, ext, src))
+            return True
+
+        # 1. Tier 1: VesselFinder (best coverage for commercial ships by IMO or MMSI)
+        vf_urls = self._scrape_vesselfinder_urls(imo_number, mmsi, vessel_name)
+        for url in vf_urls:
+            if len(results) >= PHOTOS_PER_VESSEL:
+                break
+            blob = self._download_url_bytes(url)
+            add_blob(blob, ".jpg", "vesselfinder")
+
+        # 2. Tier 2: Wikimedia Commons API (by IMO or exact vessel name)
+        if len(results) < PHOTOS_PER_VESSEL:
+            queries: list[str] = []
+            if imo_number and str(imo_number).strip().isdigit() and len(str(imo_number).strip()) == 7:
+                queries.append(f"{str(imo_number).strip()}")
+            if vessel_name and vessel_name.upper() not in (
+                "UNKNOWN",
+                "UNKNOWN VESSEL",
+                "UNKNOWN SHIP NAME",
+            ):
+                clean_name = re.sub(r"\s+\d+$", "", vessel_name).strip()
+                if len(clean_name) >= 3:
+                    queries.append(f'"{clean_name}" ship')
+
+            for q in queries:
+                if len(results) >= PHOTOS_PER_VESSEL:
+                    break
+                wiki_urls = self._search_wikimedia_image_urls(
+                    q, limit=PHOTOS_PER_VESSEL - len(results)
+                )
+                for w_url in wiki_urls:
+                    if len(results) >= PHOTOS_PER_VESSEL:
+                        break
+                    blob = self._download_url_bytes(w_url)
+                    add_blob(blob, ".jpg", "wikimedia")
+
+        # 3. Tier 3: ShipSpotting gallery (by IMO or MMSI)
+        if len(results) < PHOTOS_PER_VESSEL:
+            candidate_urls = self._scrape_shipspotting_urls(imo_number, mmsi, vessel_name)
+            for url in candidate_urls:
+                if len(results) >= PHOTOS_PER_VESSEL:
+                    break
+                blob = self._download_url_bytes(url)
+                add_blob(blob, ".jpg", "shipspotting")
+
+        # 4. Fallback for unlisted real vessels: category vessel photography
+        if not results and vessel_type:
+            cat_candidates = _CATEGORY_QUERIES.get(vessel_type, [])
+            for cat_q in cat_candidates:
+                if results:
+                    break
+                wiki_urls = self._search_wikimedia_image_urls(cat_q, limit=1)
+                for w_url in wiki_urls:
+                    blob = self._download_url_bytes(w_url)
+                    if add_blob(blob, ".jpg", "wikimedia_category"):
+                        break
+
+        return results
+
+    def _scrape_vesselfinder_urls(
+        self,
+        imo_number: str | None,
+        mmsi: int | None,
+        vessel_name: str | None,
+    ) -> list[str]:
+        """Scrape high-resolution ship photo URLs from VesselFinder."""
+        search_urls: list[str] = []
+        if imo_number and str(imo_number).strip().isdigit() and len(str(imo_number).strip()) == 7:
+            search_urls.append(
+                f"https://www.vesselfinder.com/vessels/details/{str(imo_number).strip()}"
+            )
+
+        if mmsi and int(mmsi) > 0:
+            search_page = f"https://www.vesselfinder.com/vessels?name={int(mmsi)}"
+            html_bytes = self._download_url_bytes(search_page, timeout=4.5)
+            if html_bytes:
+                text = html_bytes.decode("utf-8", errors="ignore")
+                matches = re.findall(
+                    r'href=["\'](/vessels/details/[^"\'\s>]+)["\']', text
+                )
+                for m in matches:
+                    full = f"https://www.vesselfinder.com{m}"
+                    if full not in search_urls:
+                        search_urls.append(full)
+
+        found_urls: list[str] = []
+        pattern = re.compile(
+            r'https://static\.vesselfinder\.net/ship-photo/[^\s"\'<>]+',
+            re.IGNORECASE,
+        )
+        for page_url in search_urls[:3]:
+            html_bytes = self._download_url_bytes(page_url, timeout=5.0)
+            if not html_bytes:
+                continue
+            text = html_bytes.decode("utf-8", errors="ignore")
+            for m in pattern.findall(text):
+                if m not in found_urls:
+                    found_urls.append(m)
+                if len(found_urls) >= PHOTOS_PER_VESSEL:
+                    return found_urls
+        return found_urls
+
+    def _scrape_shipspotting_urls(
+        self, imo_number: str | None, mmsi: int, vessel_name: str | None
+    ) -> list[str]:
+        """Attempt to extract up to 3 photo URLs from ShipSpotting gallery HTML."""
+        search_urls: list[str] = []
+        if imo_number and str(imo_number).isdigit():
+            search_urls.append(
+                f"https://www.shipspotting.com/photos/gallery?imo={imo_number}&sortBy=newest"
+            )
+        if mmsi:
+            search_urls.append(
+                f"https://www.shipspotting.com/photos/gallery?mmsi={mmsi}&sortBy=newest"
+            )
+
+        found_urls: list[str] = []
+        pattern = re.compile(
+            r"https://www\.shipspotting\.com/photos/(?:middle|big|small)/\d/\d/\d/\d+\.jpg",
+            re.IGNORECASE,
+        )
+
+        for page_url in search_urls:
+            html_bytes = self._download_url_bytes(page_url, timeout=3.5)
+            if not html_bytes:
+                continue
+            text = html_bytes.decode("utf-8", errors="ignore")
+            for match in pattern.findall(text):
+                # Prefer middle/big resolution
+                normalized = match.replace("/small/", "/middle/")
+                if normalized not in found_urls:
+                    found_urls.append(normalized)
+                if len(found_urls) >= PHOTOS_PER_VESSEL:
+                    return found_urls
+        return found_urls
+
+    def _search_wikimedia_image_urls(self, query: str, limit: int = 3) -> list[str]:
+        """Search Wikimedia Commons open API for ship photos matching `query`."""
+        params = urllib.parse.urlencode(
+            {
+                "action": "query",
+                "generator": "search",
+                "gsrsearch": f"filetype:bitmap {query}",
+                "gsrnamespace": "6",
+                "gsrlimit": str(max(limit + 2, 5)),
+                "prop": "imageinfo",
+                "iiprop": "url",
+                "iiurlwidth": "960",
+                "format": "json",
+            }
+        )
+        api_url = f"https://commons.wikimedia.org/w/api.php?{params}"
+        wiki_headers = {
+            "User-Agent": "ShipsyAIS/1.0 (https://github.com/shipsy; contact: admin@shipsy.local)"
+        }
+        raw = self._download_url_bytes(api_url, timeout=5.0, headers=wiki_headers)
+        if not raw:
+            return []
+        try:
+            data = json.loads(raw.decode("utf-8", errors="ignore"))
+            pages = data.get("query", {}).get("pages", {})
+            urls: list[str] = []
+            for page in pages.values():
+                info_list = page.get("imageinfo") or []
+                if info_list:
+                    thumb = info_list[0].get("thumburl") or info_list[0].get("url")
+                    if thumb:
+                        url_path = urllib.parse.urlsplit(thumb).path.lower()
+                        if url_path.endswith((".jpg", ".jpeg", ".png", ".webp")):
+                            if thumb not in urls:
+                                urls.append(thumb)
+                if len(urls) >= limit:
+                    break
+            return urls
+        except Exception:  # noqa: BLE001
+            return []
+
+    @staticmethod
+    def _download_url_bytes(
+        url: str,
+        timeout: float = 6.0,
+        headers: dict[str, str] | None = None,
+    ) -> bytes | None:
+        """Download raw bytes from `url` with robust SSL certificate handling and fallback."""
+        req_headers = {
+            "User-Agent": USER_AGENT,
+            "Accept": "text/html,application/xhtml+xml,image/avif,image/webp,image/apng,*/*;q=0.8",
+        }
+        if headers:
+            req_headers.update(headers)
+        req = urllib.request.Request(url, headers=req_headers)
+
+        try:
+            ctx = ssl.create_default_context()
+            with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
+                if resp.status == 200:
+                    return resp.read(3 * 1024 * 1024)
+        except (ssl.SSLCertVerificationError, urllib.error.URLError):
+            try:
+                ctx_unv = ssl._create_unverified_context()
+                with urllib.request.urlopen(req, timeout=timeout, context=ctx_unv) as resp:
+                    if resp.status == 200:
+                        return resp.read(3 * 1024 * 1024)
+            except Exception:
+                return None
+        except Exception:
+            return None
+        return None
+
+    @staticmethod
+    def _generate_vessel_photo_svg(
+        mmsi: int,
+        photo_index: int,
+        vessel_name: str,
+        vessel_type: str,
+        imo_number: str | None = None,
+        ship_length: int | None = None,
+    ) -> bytes:
+        """Synthesize a rich, high-resolution maritime photography card SVG for debug/offline ships."""
+        safe_name = html.escape(str(vessel_name).upper())
+        safe_type = html.escape(str(vessel_type))
+        imo_label = f"IMO {html.escape(str(imo_number))}" if imo_number else f"MMSI {mmsi}"
+        len_label = f"{ship_length}m LOA" if ship_length else "AIS Tracked"
+
+        # 3 distinct camera angles / lighting themes so swiping through photos 1, 2, 3 feels dynamic
+        themes = {
+            1: {
+                "angle": "CAM 01 • PORT BROADSIDE PROFILE",
+                "sky1": "#0c192c",
+                "sky2": "#1e3a5f",
+                "sea1": "#0a2540",
+                "sea2": "#061527",
+                "accent": "#38bdf8",
+                "hull": "#334155",
+                "deck": "#f59e0b",
+                "scale": "1.0",
+            },
+            2: {
+                "angle": "CAM 02 • STARBOARD QUARTER (GOLDEN HOUR)",
+                "sky1": "#1f1638",
+                "sky2": "#7c2d12",
+                "sea1": "#1e1b4b",
+                "sea2": "#090d16",
+                "accent": "#fb923c",
+                "hull": "#1e293b",
+                "deck": "#38bdf8",
+                "scale": "-0.95, 0.95",
+            },
+            3: {
+                "angle": "CAM 03 • NIGHT TELEMETRY &amp; RADAR LOCK",
+                "sky1": "#041f1e",
+                "sky2": "#0f172a",
+                "sea1": "#022c22",
+                "sea2": "#020617",
+                "accent": "#10b981",
+                "hull": "#0f172a",
+                "deck": "#10b981",
+                "scale": "1.08",
+            },
+        }
+        t = themes.get(photo_index, themes[1])
+        raw_angle = str(t["angle"]).replace("&amp;", "&")
+        safe_angle = html.escape(raw_angle, quote=True)
+        transform_op = (
+            f"translate(400, 235) scale({t['scale']}) translate(-400, -235)"
+        )
+
+        svg = f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 480" width="800" height="480">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="{t['sky1']}"/>
+      <stop offset="100%" stop-color="{t['sky2']}"/>
+    </linearGradient>
+    <linearGradient id="sea" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="{t['sea1']}"/>
+      <stop offset="100%" stop-color="{t['sea2']}"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Sky & Horizon -->
+  <rect width="800" height="300" fill="url(#sky)"/>
+  <circle cx="{620 if photo_index != 2 else 180}" cy="110" r="48" fill="{t['accent']}" opacity="0.18"/>
+  <circle cx="{620 if photo_index != 2 else 180}" cy="110" r="24" fill="{t['accent']}" opacity="0.32"/>
+
+  <!-- Radar Grid Overlay -->
+  <g stroke="{t['accent']}" stroke-opacity="0.08" stroke-width="1">
+    <line x1="0" y1="150" x2="800" y2="150"/>
+    <line x1="0" y1="300" x2="800" y2="300"/>
+    <line x1="200" y1="0" x2="200" y2="480"/>
+    <line x1="400" y1="0" x2="400" y2="480"/>
+    <line x1="600" y1="0" x2="600" y2="480"/>
+  </g>
+
+  <!-- Vessel Silhouette -->
+  <g transform="{transform_op}">
+    <!-- Superstructure / Bridge -->
+    <rect x="210" y="195" width="75" height="65" rx="4" fill="#e2e8f0"/>
+    <rect x="225" y="170" width="45" height="28" rx="3" fill="#cbd5e1"/>
+    <rect x="230" y="177" width="35" height="8" rx="2" fill="{t['accent']}"/>
+    <!-- Mast & Radar Dome -->
+    <line x1="248" y1="135" x2="248" y2="170" stroke="#94a3b8" stroke-width="4"/>
+    <circle cx="248" cy="135" r="6" fill="{t['accent']}"/>
+    <!-- Cargo / Deck Profile -->
+    <rect x="300" y="215" width="75" height="45" rx="3" fill="{t['deck']}" opacity="0.85"/>
+    <rect x="382" y="208" width="75" height="52" rx="3" fill="{t['accent']}" opacity="0.75"/>
+    <rect x="464" y="218" width="70" height="42" rx="3" fill="{t['deck']}" opacity="0.80"/>
+    <!-- Hull -->
+    <polygon points="155,255 645,255 615,305 175,305" fill="{t['hull']}" stroke="{t['accent']}" stroke-width="2" stroke-opacity="0.6"/>
+    <!-- Plimsoll / Waterline Boot Top -->
+    <polygon points="170,292 623,292 615,305 175,305" fill="#dc2626" opacity="0.85"/>
+  </g>
+
+  <!-- Sea & Wake -->
+  <rect y="300" width="800" height="180" fill="url(#sea)"/>
+  <path d="M 120 312 Q 400 322 690 310" stroke="{t['accent']}" stroke-width="2.5" stroke-opacity="0.45" fill="none"/>
+  <path d="M 180 330 Q 420 340 650 328" stroke="#f8fafc" stroke-width="1.5" stroke-opacity="0.2" fill="none"/>
+
+  <!-- Top Telemetry HUD Pill -->
+  <rect x="24" y="22" width="330" height="34" rx="8" fill="#0f172a" fill-opacity="0.78" stroke="{t['accent']}" stroke-opacity="0.4"/>
+  <text x="40" y="44" fill="{t['accent']}" font-family="monospace" font-size="13" font-weight="bold">{safe_angle}</text>
+
+  <rect x="640" y="22" width="136" height="34" rx="8" fill="#0f172a" fill-opacity="0.78" stroke="#334155"/>
+  <text x="708" y="44" text-anchor="middle" fill="#e2e8f0" font-family="monospace" font-size="13" font-weight="bold">PHOTO {photo_index} OF 3</text>
+
+  <!-- Bottom Vessel Caption Banner -->
+  <rect x="24" y="384" width="752" height="74" rx="12" fill="#0f172a" fill-opacity="0.85" stroke="#334155"/>
+  <text x="44" y="416" fill="#f8fafc" font-family="sans-serif" font-size="22" font-weight="bold">{safe_name}</text>
+  <text x="44" y="442" fill="#94a3b8" font-family="monospace" font-size="14">{safe_type} • MMSI {mmsi} • {imo_label} • {len_label}</text>
+</svg>"""
+        return svg.encode("utf-8")
+
+    def get_library_stats(self) -> dict[str, Any]:
+        """Compute total number of saved images, vessels covered, and disk size of /data/photos."""
+        total_files = 0
+        total_bytes = 0
+        vessels_with_photos = 0
+
+        if self.photos_dir.is_dir():
+            for child in self.photos_dir.iterdir():
+                if child.is_dir():
+                    vessel_files = [
+                        f
+                        for f in child.iterdir()
+                        if f.is_file()
+                        and f.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp", ".svg")
+                    ]
+                    if vessel_files:
+                        vessels_with_photos += 1
+                        total_files += len(vessel_files)
+                        for vf in vessel_files:
+                            try:
+                                total_bytes += vf.stat().st_size
+                            except OSError:
+                                pass
+
+        if total_bytes >= 1024 * 1024:
+            size_human = f"{total_bytes / (1024 * 1024):.2f} MB"
+        elif total_bytes >= 1024:
+            size_human = f"{total_bytes / 1024:.1f} KB"
+        else:
+            size_human = f"{total_bytes} B"
+
+        return {
+            "photos_dir": str(self.photos_dir),
+            "total_images": total_files,
+            "vessels_with_photos": vessels_with_photos,
+            "total_bytes": total_bytes,
+            "total_size_human": size_human,
+        }
+
+    async def purge_all_photos(self) -> int:
+        """Delete all cached vessel images from /data/photos and clear the database table."""
+        deleted_count = self.get_library_stats().get("total_images", 0)
+        if self.photos_dir.is_dir():
+            for child in self.photos_dir.iterdir():
+                if child.is_dir():
+                    shutil.rmtree(child, ignore_errors=True)
+                elif child.is_file():
+                    try:
+                        child.unlink()
+                    except OSError:
+                        pass
+        await self.db.delete_all_vessel_photos()
+        _LOGGER.warning("🧹 Purged %d vessel photo(s) from %s", deleted_count, self.photos_dir)
+        return int(deleted_count)

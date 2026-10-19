@@ -1,0 +1,2152 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Shipsy — Ship Tracker Dashboard</title>
+  <style>
+    :root {
+      --bg-base: #0b1120;
+      --bg-card: #111827;
+      --bg-card-hover: #1e293b;
+      --bg-header: rgba(15, 23, 42, 0.88);
+      --border: #1e293b;
+      --border-subtle: #334155;
+      --text-primary: #f8fafc;
+      --text-secondary: #94a3b8;
+      --text-muted: #64748b;
+      --accent-cyan: #38bdf8;
+      --accent-emerald: #10b981;
+      --accent-amber: #f59e0b;
+      --accent-purple: #a855f7;
+      --accent-rose: #f43f5e;
+      --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Helvetica, Arial, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      background-color: var(--bg-base);
+      background-image:
+        radial-gradient(at 0% 0%, rgba(56, 189, 248, 0.07) 0px, transparent 50%),
+        radial-gradient(at 100% 0%, rgba(16, 185, 129, 0.05) 0px, transparent 50%);
+      color: var(--text-primary);
+      font-family: var(--font-sans);
+      line-height: 1.5;
+      min-height: 100vh;
+      padding-bottom: 3rem;
+    }
+
+    /* Header */
+    header {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      background: var(--bg-header);
+      backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border);
+      padding: 0.9rem 1.5rem;
+    }
+
+    .header-inner {
+      max-width: 1400px;
+      margin: 0 auto;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1rem;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+    }
+
+    .brand-icon {
+      width: 38px;
+      height: 38px;
+      border-radius: 10px;
+      background: linear-gradient(135deg, rgba(56, 189, 248, 0.2), rgba(16, 185, 129, 0.2));
+      border: 1px solid rgba(56, 189, 248, 0.35);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 1.25rem;
+    }
+
+    .brand h1 {
+      font-size: 1.25rem;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+    }
+
+    .version-pill {
+      font-size: 0.7rem;
+      font-family: var(--font-mono);
+      background: rgba(56, 189, 248, 0.12);
+      color: var(--accent-cyan);
+      padding: 0.12rem 0.45rem;
+      border-radius: 999px;
+      border: 1px solid rgba(56, 189, 248, 0.25);
+    }
+
+    .brand-subtitle {
+      font-size: 0.78rem;
+      color: var(--text-secondary);
+    }
+
+    .header-meta {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.75rem;
+      font-size: 0.8rem;
+    }
+
+    .meta-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.45rem;
+      background: rgba(30, 41, 59, 0.75);
+      border: 1px solid var(--border-subtle);
+      padding: 0.35rem 0.75rem;
+      border-radius: 999px;
+      color: var(--text-secondary);
+    }
+
+    .meta-pill strong {
+      color: var(--text-primary);
+      font-weight: 600;
+    }
+
+    .ingest-status-wrapper {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      cursor: pointer;
+      user-select: none;
+      outline: none;
+    }
+
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 36px;
+      height: 36px;
+      border-radius: 999px;
+      background: rgba(30, 41, 59, 0.75);
+      border: 1px solid var(--border-subtle);
+      transition: all 0.2s ease;
+    }
+
+    .ingest-status-wrapper:hover .status-pill,
+    .ingest-status-wrapper.active .status-pill {
+      border-color: rgba(56, 189, 248, 0.45);
+      background: rgba(30, 41, 59, 0.95);
+      transform: translateY(-1px);
+    }
+
+    .status-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: #10b981;
+      display: block;
+      transition: all 0.3s ease;
+    }
+
+    .status-dot.pulse {
+      animation: status-pulse-green 1.8s infinite;
+    }
+
+    .status-dot.standby {
+      background: #f59e0b;
+      box-shadow: 0 0 8px rgba(245, 158, 11, 0.6);
+      animation: none;
+    }
+
+    @keyframes status-pulse-green {
+      0% {
+        transform: scale(0.95);
+        box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.85);
+      }
+      70% {
+        transform: scale(1.08);
+        box-shadow: 0 0 0 9px rgba(16, 185, 129, 0);
+      }
+      100% {
+        transform: scale(0.95);
+        box-shadow: 0 0 0 0 rgba(16, 185, 129, 0);
+      }
+    }
+
+    .status-popover {
+      position: absolute;
+      top: calc(100% + 8px);
+      right: 0;
+      min-width: 210px;
+      background: #0f172a;
+      border: 1px solid var(--border-subtle);
+      border-radius: 12px;
+      padding: 0.7rem 0.9rem;
+      box-shadow: 0 10px 25px rgba(0, 0, 0, 0.6), 0 0 15px rgba(56, 189, 248, 0.1);
+      z-index: 50;
+      opacity: 0;
+      visibility: hidden;
+      transform: translateY(-4px);
+      transition: opacity 0.18s ease, transform 0.18s ease, visibility 0.18s;
+      pointer-events: none;
+      white-space: nowrap;
+    }
+
+    .ingest-status-wrapper:hover .status-popover,
+    .ingest-status-wrapper.active .status-popover {
+      opacity: 1;
+      visibility: visible;
+      transform: translateY(0);
+      pointer-events: auto;
+    }
+
+    .status-popover-title {
+      font-size: 0.82rem;
+      font-weight: 700;
+      color: var(--text-primary);
+      display: flex;
+      align-items: center;
+      gap: 0.45rem;
+    }
+
+    .status-popover-meta {
+      font-size: 0.75rem;
+      color: var(--accent-cyan);
+      margin-top: 0.25rem;
+    }
+
+    .status-popover-details {
+      font-size: 0.7rem;
+      color: var(--text-muted);
+      margin-top: 0.3rem;
+      max-width: 260px;
+      white-space: normal;
+      word-break: break-word;
+    }
+
+    /* Main Container */
+    main {
+      max-width: 1400px;
+      margin: 1.5rem auto 0;
+      padding: 0 1.5rem;
+      display: flex;
+      flex-direction: column;
+      gap: 1.5rem;
+    }
+
+    /* Metric Summary Cards */
+    .metrics-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 1rem;
+    }
+
+    .metric-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 1.15rem 1.25rem;
+      position: relative;
+      overflow: hidden;
+      transition: border-color 0.2s ease;
+    }
+
+    .metric-card:hover {
+      border-color: var(--border-subtle);
+    }
+
+    .metric-card.live-highlight {
+      border-color: rgba(56, 189, 248, 0.4);
+      background: linear-gradient(180deg, rgba(56, 189, 248, 0.08) 0%, var(--bg-card) 100%);
+    }
+
+    .metric-label {
+      font-size: 0.75rem;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--text-secondary);
+      font-weight: 600;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .metric-value {
+      font-size: 2.1rem;
+      font-weight: 700;
+      font-family: var(--font-mono);
+      margin-top: 0.35rem;
+      color: var(--text-primary);
+      line-height: 1.1;
+    }
+
+    .metric-card.live-highlight .metric-value {
+      color: var(--accent-cyan);
+    }
+
+    .metric-sub {
+      margin-top: 0.45rem;
+      font-size: 0.78rem;
+      color: var(--text-muted);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .metric-sub span.highlight {
+      color: var(--text-secondary);
+      font-weight: 500;
+    }
+
+    /* Panels & Tables */
+    .panel {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      overflow: hidden;
+    }
+
+    .panel-header {
+      padding: 1rem 1.25rem;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+    }
+
+    .panel-title {
+      font-size: 1rem;
+      font-weight: 600;
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+    }
+
+    .panel-badge {
+      font-size: 0.75rem;
+      font-family: var(--font-mono);
+      padding: 0.15rem 0.55rem;
+      border-radius: 999px;
+      background: rgba(56, 189, 248, 0.12);
+      color: var(--accent-cyan);
+      border: 1px solid rgba(56, 189, 248, 0.25);
+    }
+
+    .last-spotted-banner {
+      font-size: 0.8rem;
+      color: var(--text-secondary);
+      background: rgba(16, 185, 129, 0.08);
+      border: 1px solid rgba(16, 185, 129, 0.25);
+      padding: 0.3rem 0.75rem;
+      border-radius: 8px;
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+    }
+
+    .table-wrap {
+      width: 100%;
+      overflow-x: auto;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      text-align: left;
+      font-size: 0.85rem;
+    }
+
+    th {
+      background: rgba(15, 23, 42, 0.6);
+      color: var(--text-secondary);
+      font-weight: 600;
+      font-size: 0.73rem;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      padding: 0.75rem 1rem;
+      border-bottom: 1px solid var(--border);
+      white-space: nowrap;
+    }
+
+    td {
+      padding: 0.75rem 1rem;
+      border-bottom: 1px solid rgba(30, 41, 59, 0.6);
+      color: var(--text-primary);
+      vertical-align: middle;
+    }
+
+    tr:last-child td {
+      border-bottom: none;
+    }
+
+    tbody tr:hover {
+      background: rgba(30, 41, 59, 0.4);
+    }
+
+    .mono {
+      font-family: var(--font-mono);
+    }
+
+    .vessel-primary {
+      font-weight: 600;
+      color: var(--text-primary);
+      display: flex;
+      align-items: center;
+      gap: 0.4rem;
+    }
+
+    .vessel-sub {
+      font-size: 0.75rem;
+      color: var(--text-muted);
+      font-family: var(--font-mono);
+    }
+
+    .badge {
+      display: inline-block;
+      padding: 0.15rem 0.5rem;
+      font-size: 0.72rem;
+      font-weight: 500;
+      border-radius: 6px;
+      background: rgba(148, 163, 184, 0.12);
+      color: var(--text-secondary);
+      border: 1px solid rgba(148, 163, 184, 0.2);
+      white-space: nowrap;
+    }
+
+    .badge.moored {
+      background: rgba(245, 158, 11, 0.12);
+      color: var(--accent-amber);
+      border-color: rgba(245, 158, 11, 0.3);
+    }
+
+    .badge.underway {
+      background: rgba(16, 185, 129, 0.12);
+      color: var(--accent-emerald);
+      border-color: rgba(16, 185, 129, 0.3);
+    }
+
+    .badge.class-b {
+      background: rgba(168, 85, 247, 0.12);
+      color: var(--accent-purple);
+      border-color: rgba(168, 85, 247, 0.25);
+    }
+
+    .empty-state {
+      padding: 2.25rem 1rem;
+      text-align: center;
+      color: var(--text-muted);
+      font-size: 0.88rem;
+    }
+
+    /* Leaderboards 2x2 Grid */
+    .leaderboards-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(420px, 1fr));
+      gap: 1.25rem;
+    }
+
+    @media (max-width: 600px) {
+      .leaderboards-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .rank-num {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 22px;
+      height: 22px;
+      border-radius: 6px;
+      background: rgba(56, 189, 248, 0.1);
+      color: var(--accent-cyan);
+      font-family: var(--font-mono);
+      font-size: 0.75rem;
+      font-weight: 700;
+    }
+
+    .header-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 0.45rem;
+      background: rgba(30, 41, 59, 0.85);
+      border: 1px solid var(--border-subtle);
+      padding: 0.4rem 0.85rem;
+      border-radius: 999px;
+      color: var(--text-primary);
+      font-size: 0.85rem;
+      font-weight: 600;
+      cursor: pointer;
+      text-decoration: none;
+      transition: all 0.18s ease;
+    }
+
+    .header-btn:hover {
+      border-color: var(--accent-cyan);
+      background: rgba(56, 189, 248, 0.14);
+      transform: translateY(-1px);
+    }
+
+    .header-btn.icon-only {
+      width: 36px;
+      height: 36px;
+      padding: 0;
+      font-size: 1.1rem;
+    }
+
+    /* Instagram Story Avatar & Ring in Header */
+    .story-btn-wrapper {
+      display: inline-flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      text-decoration: none;
+      background: transparent;
+      border: none;
+      padding: 0 0.35rem;
+      transition: transform 0.18s ease;
+      user-select: none;
+    }
+
+    .story-btn-wrapper:hover {
+      transform: scale(1.05);
+    }
+
+    .story-btn-wrapper:active {
+      transform: scale(0.96);
+    }
+
+    .story-ring {
+      width: 44px;
+      height: 44px;
+      border-radius: 50%;
+      padding: 2.5px;
+      /* Vibrant Instagram story sunset gradient */
+      background: linear-gradient(45deg, #f09433 0%, #e6683c 25%, #dc2743 50%, #cc2366 75%, #bc1888 100%);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      position: relative;
+      transition: all 0.3s ease;
+      box-shadow: 0 0 12px rgba(220, 39, 67, 0.35);
+    }
+
+    .story-ring.watched {
+      background: rgba(148, 163, 184, 0.38);
+      box-shadow: none;
+    }
+
+    .story-ring.live-ring {
+      background: linear-gradient(45deg, #ef4444, #f97316, #dc2626);
+      box-shadow: 0 0 16px rgba(239, 68, 68, 0.65);
+      animation: story-live-pulse 1.8s infinite;
+    }
+
+    @keyframes story-live-pulse {
+
+      0%,
+      100% {
+        transform: scale(1);
+        box-shadow: 0 0 10px rgba(239, 68, 68, 0.5);
+      }
+
+      50% {
+        transform: scale(1.06);
+        box-shadow: 0 0 20px rgba(239, 68, 68, 0.85);
+      }
+    }
+
+    .story-avatar-inner {
+      width: 100%;
+      height: 100%;
+      border-radius: 50%;
+      background: #0f172a;
+      border: 2px solid #0f172a;
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      position: relative;
+    }
+
+    .story-avatar-inner img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+      border-radius: 50%;
+    }
+
+    .story-fallback-icon {
+      font-size: 1.25rem;
+      line-height: 1;
+    }
+
+    .story-live-badge {
+      position: absolute;
+      bottom: -4px;
+      background: #ef4444;
+      color: #ffffff;
+      font-size: 0.52rem;
+      font-weight: 800;
+      font-family: var(--font-mono);
+      padding: 0.05rem 0.32rem;
+      border-radius: 4px;
+      border: 1.5px solid #0f172a;
+      letter-spacing: 0.06em;
+      line-height: 1.1;
+      text-transform: uppercase;
+      box-shadow: 0 0 8px rgba(239, 68, 68, 0.6);
+    }
+
+    .story-label {
+      font-size: 0.65rem;
+      font-weight: 600;
+      color: var(--text-secondary);
+      margin-top: 3px;
+      letter-spacing: 0.02em;
+      white-space: nowrap;
+    }
+
+    /* Live pill on ship slide */
+    .photo-order-pill.live-pill {
+      border-color: rgba(239, 68, 68, 0.8);
+      color: #fca5a5;
+      background: rgba(185, 28, 28, 0.4);
+      animation: story-live-pulse 1.8s infinite;
+    }
+
+    /* Daily Ship Report ("Wrapped" Style) Modal */
+    .wrapped-overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 100;
+      background: rgba(5, 9, 20, 0.86);
+      backdrop-filter: blur(16px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 1rem;
+      user-select: none;
+    }
+
+    .wrapped-overlay.open {
+      display: flex;
+      animation: fadeIn 0.2s ease-out;
+    }
+
+    @keyframes fadeIn {
+      from {
+        opacity: 0;
+        transform: scale(0.97);
+      }
+
+      to {
+        opacity: 1;
+        transform: scale(1);
+      }
+    }
+
+    .wrapped-deck {
+      width: 100%;
+      max-width: 470px;
+      background: linear-gradient(165deg, #0f172a 0%, #090d16 55%, #131c31 100%);
+      border: 1px solid rgba(56, 189, 248, 0.35);
+      border-radius: 24px;
+      box-shadow: 0 25px 60px rgba(0, 0, 0, 0.75), 0 0 40px rgba(56, 189, 248, 0.12);
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      position: relative;
+      max-height: 92vh;
+    }
+
+    .wrapped-top {
+      padding: 0.9rem 1.1rem 0.65rem;
+      background: rgba(15, 23, 42, 0.75);
+      border-bottom: 1px solid rgba(51, 65, 85, 0.5);
+    }
+
+    .story-bars {
+      display: flex;
+      gap: 0.35rem;
+      margin-bottom: 0.65rem;
+    }
+
+    .story-bar {
+      flex: 1;
+      height: 4px;
+      border-radius: 999px;
+      background: rgba(148, 163, 184, 0.25);
+      overflow: hidden;
+      cursor: pointer;
+    }
+
+    .story-bar-fill {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, var(--accent-cyan), var(--accent-emerald));
+      transition: width 0.25s ease;
+    }
+
+    .story-bar.done .story-bar-fill {
+      width: 100%;
+    }
+
+    .story-bar.active .story-bar-fill {
+      width: 100%;
+      box-shadow: 0 0 8px var(--accent-cyan);
+    }
+
+    .wrapped-header-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 0.78rem;
+      color: var(--text-secondary);
+    }
+
+    .wrapped-close {
+      background: rgba(30, 41, 59, 0.8);
+      border: 1px solid var(--border-subtle);
+      color: var(--text-primary);
+      width: 30px;
+      height: 30px;
+      border-radius: 50%;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 0.9rem;
+    }
+
+    .wrapped-body {
+      padding: 1.1rem 1.25rem;
+      overflow-y: auto;
+      flex: 1;
+    }
+
+    .photo-showcase {
+      position: relative;
+      border-radius: 16px;
+      overflow: hidden;
+      border: 1px solid rgba(56, 189, 248, 0.28);
+      background: #060a12;
+      aspect-ratio: 16 / 10;
+      margin-bottom: 0.65rem;
+    }
+
+    .photo-showcase img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+
+    .photo-order-pill {
+      position: absolute;
+      top: 0.65rem;
+      left: 0.65rem;
+      background: rgba(11, 17, 32, 0.85);
+      backdrop-filter: blur(8px);
+      border: 1px solid rgba(56, 189, 248, 0.45);
+      color: var(--accent-cyan);
+      font-family: var(--font-mono);
+      font-size: 0.72rem;
+      font-weight: 700;
+      padding: 0.22rem 0.6rem;
+      border-radius: 999px;
+    }
+
+    .photo-time-pill {
+      position: absolute;
+      top: 0.65rem;
+      right: 0.65rem;
+      background: rgba(11, 17, 32, 0.85);
+      backdrop-filter: blur(8px);
+      border: 1px solid rgba(16, 185, 129, 0.45);
+      color: var(--accent-emerald);
+      font-family: var(--font-mono);
+      font-size: 0.72rem;
+      font-weight: 700;
+      padding: 0.22rem 0.6rem;
+      border-radius: 999px;
+    }
+
+    .photo-thumbs {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 0.5rem;
+      margin-bottom: 1rem;
+    }
+
+    .photo-thumb {
+      border-radius: 10px;
+      overflow: hidden;
+      border: 2px solid transparent;
+      background: #060a12;
+      aspect-ratio: 16 / 10;
+      cursor: pointer;
+      opacity: 0.65;
+      transition: all 0.15s ease;
+    }
+
+    .photo-thumb.active {
+      border-color: var(--accent-cyan);
+      opacity: 1;
+      box-shadow: 0 0 10px rgba(56, 189, 248, 0.3);
+    }
+
+    .photo-thumb img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+
+    .wrapped-ship-title {
+      font-size: 1.45rem;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      color: var(--text-primary);
+      line-height: 1.2;
+    }
+
+    .wrapped-ship-sub {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.45rem;
+      margin-top: 0.35rem;
+      margin-bottom: 0.95rem;
+    }
+
+    .wrapped-stats-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 0.65rem;
+    }
+
+    .wrapped-stat-box {
+      background: rgba(17, 24, 39, 0.85);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 0.65rem 0.8rem;
+    }
+
+    .wrapped-stat-label {
+      font-size: 0.68rem;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--text-muted);
+      font-weight: 600;
+    }
+
+    .wrapped-stat-val {
+      font-size: 1.05rem;
+      font-weight: 700;
+      font-family: var(--font-mono);
+      color: var(--text-primary);
+      margin-top: 0.15rem;
+    }
+
+    .wrapped-footer {
+      padding: 0.85rem 1.25rem;
+      border-top: 1px solid rgba(51, 65, 85, 0.5);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      background: rgba(15, 23, 42, 0.8);
+    }
+
+    .wrapped-nav-btn {
+      background: rgba(30, 41, 59, 0.9);
+      border: 1px solid var(--border-subtle);
+      color: var(--text-primary);
+      padding: 0.5rem 1rem;
+      border-radius: 10px;
+      font-size: 0.82rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+
+    .wrapped-nav-btn.primary {
+      background: linear-gradient(135deg, rgba(56, 189, 248, 0.25), rgba(16, 185, 129, 0.25));
+      border-color: rgba(56, 189, 248, 0.55);
+      color: #e0f2fe;
+    }
+
+    .wrapped-nav-btn:disabled {
+      opacity: 0.35;
+      cursor: not-allowed;
+    }
+
+    .summary-toggle-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      margin-top: 0.85rem;
+      margin-bottom: 0.5rem;
+      flex-wrap: wrap;
+    }
+
+    .summary-toggle-group {
+      display: inline-flex;
+      background: rgba(15, 23, 42, 0.95);
+      border: 1px solid rgba(148, 163, 184, 0.2);
+      border-radius: 9999px;
+      padding: 3px;
+      gap: 3px;
+    }
+
+    .summary-toggle-btn {
+      background: transparent;
+      border: none;
+      color: var(--text-secondary);
+      font-size: 0.76rem;
+      font-weight: 600;
+      padding: 0.35rem 0.75rem;
+      border-radius: 9999px;
+      cursor: pointer;
+      transition: all 0.15s ease;
+      white-space: nowrap;
+    }
+
+    .summary-toggle-btn:hover:not(.active) {
+      color: var(--text-primary);
+      background: rgba(255, 255, 255, 0.06);
+    }
+
+    .summary-toggle-btn.active {
+      background: var(--accent-cyan);
+      color: #04101d;
+      font-weight: 700;
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
+    }
+
+    .story-pill {
+      background: rgba(56, 189, 248, 0.18);
+      color: var(--accent-cyan);
+      border: 1px solid rgba(56, 189, 248, 0.5);
+      font-size: 0.68rem;
+      font-weight: 700;
+      padding: 0.12rem 0.45rem;
+      border-radius: 9999px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      display: inline-flex;
+      align-items: center;
+      gap: 0.2rem;
+    }
+
+    .pass-count-pill {
+      background: rgba(245, 158, 11, 0.18);
+      color: #fbbf24;
+      border: 1px solid rgba(245, 158, 11, 0.45);
+      font-size: 0.68rem;
+      font-weight: 700;
+      padding: 0.12rem 0.45rem;
+      border-radius: 9999px;
+      display: inline-flex;
+      align-items: center;
+      gap: 0.2rem;
+    }
+
+    .summary-list {
+      display: flex;
+      flex-direction: column;
+      gap: 0.55rem;
+      margin-top: 0.4rem;
+    }
+
+    .summary-item {
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+      background: rgba(17, 24, 39, 0.85);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 0.55rem 0.7rem;
+      transition: all 0.15s ease;
+    }
+
+    .summary-item.in-story {
+      border-color: rgba(56, 189, 248, 0.38);
+      background: linear-gradient(90deg, rgba(56, 189, 248, 0.09) 0%, rgba(17, 24, 39, 0.88) 35%);
+      cursor: pointer;
+    }
+
+    .summary-item.in-story:hover {
+      border-color: var(--accent-cyan);
+      box-shadow: 0 0 14px rgba(56, 189, 248, 0.22);
+      transform: translateY(-1px);
+    }
+
+    .summary-item img {
+      width: 60px;
+      height: 40px;
+      object-fit: cover;
+      border-radius: 8px;
+      border: 1px solid rgba(56, 189, 248, 0.3);
+      flex-shrink: 0;
+    }
+  </style>
+</head>
+
+<body>
+  <header>
+    <div class="header-inner">
+      <div class="brand">
+        <div class="brand-icon">🚢</div>
+        <div>
+          <h1>Shipsy</h1>
+          <div class="brand-subtitle"></div>
+        </div>
+      </div>
+
+      <div class="header-meta">
+        <div class="story-btn-wrapper" id="header-story-btn" onclick="openDailyReport()"
+          title="Open 24-Hour Ship Story">
+          <div class="story-ring" id="header-story-ring">
+            <div class="story-avatar-inner" id="header-story-avatar">
+              <span id="header-story-fallback" class="story-fallback-icon">🚢</span>
+              <img id="header-story-img" src="" alt="Vessel Story" style="display: none;" />
+            </div>
+            <span class="story-live-badge" id="header-story-live" style="display: none;">LIVE</span>
+          </div>
+          <span class="story-label" id="header-story-label">Last 24 Hours</span>
+        </div>
+        <div class="ingest-status-wrapper" id="ingest-wrapper" tabindex="0" role="button" aria-haspopup="true" aria-expanded="false" title="Data Status">
+          <div class="status-pill" id="ingest-pill">
+            <span class="status-dot standby" id="status-dot"></span>
+          </div>
+          <div class="status-popover" id="status-popover">
+            <div class="status-popover-title" id="ingest-status-title">
+              <span>●</span> Ingestion Status
+            </div>
+            <div class="status-popover-meta mono" id="ingest-packets-text">Connecting...</div>
+            <div class="status-popover-details" id="ingest-details-text"></div>
+          </div>
+        </div>
+        <a href="/settings" class="header-btn icon-only" title="Settings &amp; Simulator" aria-label="Settings">
+          <span>⚙️</span>
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <!-- Summary Metric Cards -->
+    <section class="metrics-grid">
+      <div class="metric-card live-highlight">
+        <div class="metric-label">
+          <span>Currently in View</span>
+          <span>📡 LIVE</span>
+        </div>
+        <div class="metric-value" id="metric-live-count">0</div>
+        <div class="metric-sub">
+          <span>Peak Simultaneous</span>
+          <span class="highlight mono" id="metric-peak-concurrent">0 ships</span>
+        </div>
+      </div>
+
+      <div class="metric-card">
+        <div class="metric-label">
+          <span>Today (UTC)</span>
+          <span>📅</span>
+        </div>
+        <div class="metric-value" id="metric-today">0</div>
+        <div class="metric-sub">
+          <span>Unique Vessels</span>
+          <span class="highlight mono" id="metric-today-unique">0</span>
+        </div>
+      </div>
+
+      <div class="metric-card">
+        <div class="metric-label">
+          <span>Past 7 Days</span>
+          <span>📊</span>
+        </div>
+        <div class="metric-value" id="metric-week">0</div>
+        <div class="metric-sub">
+          <span>Unique Vessels</span>
+          <span class="highlight mono" id="metric-week-unique">0</span>
+        </div>
+      </div>
+
+      <div class="metric-card">
+        <div class="metric-label">
+          <span>This Month</span>
+          <span>🗓️</span>
+        </div>
+        <div class="metric-value" id="metric-month">0</div>
+        <div class="metric-sub">
+          <span>Unique Vessels</span>
+          <span class="highlight mono" id="metric-month-unique">0</span>
+        </div>
+      </div>
+
+      <div class="metric-card">
+        <div class="metric-label">
+          <span>All-Time Total</span>
+          <span>🏆</span>
+        </div>
+        <div class="metric-value" id="metric-alltime">0</div>
+        <div class="metric-sub">
+          <span>Unique Vessels</span>
+          <span class="highlight mono" id="metric-alltime-unique">0</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Currently in View Live Table -->
+    <section class="panel">
+      <div class="panel-header">
+        <div class="panel-title">
+          <span>🔭 Currently in View</span>
+          <span class="panel-badge" id="live-badge-count">0 active</span>
+        </div>
+        <div id="last-spotted-container" style="display: none;">
+          <span class="last-spotted-banner">
+            <span>🔔 Last Spotted:</span>
+            <strong id="last-spotted-name">-</strong>
+            <span class="mono" id="last-spotted-meta"></span>
+          </span>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Vessel</th>
+              <th>Type / Class</th>
+              <th>Speed (SOG)</th>
+              <th>Length</th>
+              <th>Distance (CPA)</th>
+              <th>Status / Moored</th>
+              <th>Time in Zone</th>
+              <th>Last Ping</th>
+            </tr>
+          </thead>
+          <tbody id="live-vessels-body">
+            <tr>
+              <td colspan="8" class="empty-state">No vessels currently inside the geofence. Waiting for AIS pings...
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Leaderboards Grid -->
+    <section class="leaderboards-grid">
+      <!-- 1. Most Frequent Vessels -->
+      <div class="panel">
+        <div class="panel-header">
+          <div class="panel-title">🔁 Most Frequent Vessels</div>
+          <span class="panel-badge">Count</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>Vessel</th>
+                <th>Transits</th>
+                <th>Total Time</th>
+                <th>Type</th>
+              </tr>
+            </thead>
+            <tbody id="lb-frequent-body">
+              <tr>
+                <td colspan="5" class="empty-state">No completed transits recorded yet.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- 2. Fastest Ships -->
+      <div class="panel">
+        <div class="panel-header">
+          <div class="panel-title">⚡ Fastest Ships</div>
+          <span class="panel-badge">Knots</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>Vessel</th>
+                <th>Max Speed</th>
+                <th>Type</th>
+                <th>CPA Dist</th>
+                <th>Date (UTC)</th>
+              </tr>
+            </thead>
+            <tbody id="lb-fastest-body">
+              <tr>
+                <td colspan="6" class="empty-state">No speed records yet.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- 3. Longest Moored Vessels -->
+      <div class="panel">
+        <div class="panel-header">
+          <div class="panel-title">⚓ Longest Moored Vessels</div>
+          <span class="panel-badge">&lt; 0.5 Knots</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>Vessel</th>
+                <th>Moored Time</th>
+                <th>Total Transit</th>
+                <th>Type</th>
+                <th>Date (UTC)</th>
+              </tr>
+            </thead>
+            <tbody id="lb-moored-body">
+              <tr>
+                <td colspan="6" class="empty-state">No moored transits recorded yet.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- 4. Peak Simultaneous Concurrency -->
+      <div class="panel">
+        <div class="panel-header">
+          <div class="panel-title">📈 Peak Ships</div>
+          <span class="panel-badge">Hourly Concurrency</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>Hour Window (UTC)</th>
+                <th>Peak Vessels</th>
+                <th>Recorded At</th>
+              </tr>
+            </thead>
+            <tbody id="lb-concurrency-body">
+              <tr>
+                <td colspan="4" class="empty-state">No concurrency records yet.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- Recent Completed Transits Log -->
+    <section class="panel">
+      <div class="panel-header">
+        <div class="panel-title">📜 Recent Passings</div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Vessel</th>
+              <th>Type</th>
+              <th>Entered (UTC)</th>
+              <th>Exited (UTC)</th>
+              <th>Duration</th>
+              <th>Max SOG</th>
+              <th>Closest CPA</th>
+              <th>Moored</th>
+            </tr>
+          </thead>
+          <tbody id="recent-transits-body">
+            <tr>
+              <td colspan="8" class="empty-state">Completed transits will appear here once a vessel leaves the zone or
+                times out.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <!-- Daily Ship Report ("Spotify Wrapped" Style) Swipeable Card Deck Modal -->
+  <div class="wrapped-overlay" id="daily-report-modal" onclick="handleOverlayClick(event)">
+    <div class="wrapped-deck" id="wrapped-deck">
+      <div class="wrapped-top">
+        <div class="story-bars" id="wrapped-story-bars"></div>
+        <div class="wrapped-header-row">
+          <div>
+            <strong style="color: var(--text-primary);">📆 Daily Ship Report</strong>
+            <span class="mono" id="wrapped-date-label" style="margin-left: 0.4rem;"></span>
+          </div>
+          <button type="button" class="wrapped-close" onclick="closeDailyReport()" title="Close (Esc)">✕</button>
+        </div>
+      </div>
+
+      <div class="wrapped-body" id="wrapped-card-body">
+        <div class="empty-state">Loading Daily Ship Report...</div>
+      </div>
+
+      <div class="wrapped-footer">
+        <button type="button" class="wrapped-nav-btn" id="wrapped-prev-btn" onclick="stepDailyReport(-1)">
+          ← Prev
+        </button>
+        <div class="mono" id="wrapped-step-indicator" style="font-size: 0.78rem; color: var(--text-secondary);">
+          Swipe or use ← →
+        </div>
+        <button type="button" class="wrapped-nav-btn primary" id="wrapped-next-btn" onclick="stepDailyReport(1)">
+          Next →
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    function escapeHtml(value) {
+      if (value === null || value === undefined) return "";
+      return String(value)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#039;");
+    }
+
+    function formatVesselType(typeStr) {
+      if (!typeStr) return "Unknown";
+      const s = String(typeStr).trim();
+      const lower = s.toLowerCase();
+      if (lower.startsWith("cargo")) return "Cargo Ship";
+      if (lower.startsWith("tanker")) return "Tanker";
+      if (lower.startsWith("passenger")) return "Passenger Ship";
+      if (lower.includes("high speed craft") || lower.includes("high-speed craft") || lower.startsWith("hsc")) return "High-Speed Craft";
+      if (lower.startsWith("fishing")) return "Fishing";
+      if (lower.startsWith("sailing")) return "Sailing";
+      if (lower.startsWith("pleasure")) return "Pleasure Craft";
+      if (lower.startsWith("tug")) return "Tug";
+      if (lower.startsWith("towing")) return "Towing";
+      if (lower.startsWith("pilot")) return "Pilot Vessel";
+      if (lower.includes("search and rescue") || lower.startsWith("sar")) return "Search and Rescue";
+      if (lower.startsWith("law enforcement")) return "Law Enforcement";
+      if (lower.startsWith("military")) return "Military Ops";
+      if (lower.startsWith("dredging")) return "Dredging";
+      if (lower.startsWith("diving")) return "Diving Ops";
+      if (lower.startsWith("port tender")) return "Port Tender";
+      if (lower.startsWith("anti-pollution")) return "Anti-pollution Equipment";
+      if (lower.includes("wing in ground") || lower.startsWith("wig")) return "Wing in ground (WIG)";
+      if (lower.startsWith("other")) return "Other";
+      if (s.includes(" - ")) return s.split(" - ")[0].trim();
+      return s;
+    }
+
+    function formatDuration(seconds) {
+      const s = Math.max(0, Math.round(Number(seconds) || 0));
+      if (s < 60) return `${s}s`;
+      const mins = Math.floor(s / 60);
+      const remSec = s % 60;
+      if (mins < 60) return `${mins}m ${remSec}s`;
+      const hrs = Math.floor(mins / 60);
+      const remMin = mins % 60;
+      return `${hrs}h ${remMin}m`;
+    }
+
+    function formatShortTime(isoStr) {
+      if (!isoStr) return "-";
+      const clean = String(isoStr).replace("T", " ").replace("Z", "");
+      return clean.slice(0, 19);
+    }
+
+    function formatClockUtc(isoStr) {
+      if (!isoStr) return "--:-- UTC";
+      const clean = String(isoStr).replace("T", " ").replace("Z", "");
+      const parts = clean.split(" ");
+      return parts.length > 1 ? `${parts[1].slice(0, 5)} UTC` : clean;
+    }
+
+    function formatRelativeTime(isoStr) {
+      if (!isoStr) return "";
+      const t = new Date(isoStr).getTime();
+      if (isNaN(t)) return "";
+      const diffMs = Date.now() - t;
+      if (diffMs < 0) return "Just now";
+      const mins = Math.floor(diffMs / 60000);
+      if (mins < 1) return "Just now";
+      if (mins < 60) return `${mins}m ago`;
+      const hrs = Math.floor(mins / 60);
+      const remMins = mins % 60;
+      return remMins > 0 ? `${hrs}h ${remMins}m ago` : `${hrs}h ago`;
+    }
+
+    function updateStoryAvatar(countsData) {
+      const ring = document.getElementById("header-story-ring");
+      const img = document.getElementById("header-story-img");
+      const fallback = document.getElementById("header-story-fallback");
+      const liveBadge = document.getElementById("header-story-live");
+      if (!ring || !img || !fallback) return;
+
+      const sp = countsData.story_preview || {};
+      const photoUrl = sp.preview_photo_url || countsData.story_preview_photo;
+      const hasLive = Boolean(sp.has_live || (countsData.currently_in_view > 0));
+      const latestTime = sp.latest_time || "";
+
+      // 1. Vessel photo in circular avatar
+      if (photoUrl) {
+        if (img.getAttribute("data-src") !== photoUrl) {
+          img.setAttribute("data-src", photoUrl);
+          img.src = photoUrl;
+        }
+        img.style.display = "block";
+        fallback.style.display = "none";
+      } else {
+        img.style.display = "none";
+        fallback.style.display = "block";
+      }
+
+      // 2. Ring appearance (Live vs Unread Gradient vs Watched Gray)
+      if (hasLive) {
+        ring.className = "story-ring live-ring";
+        if (liveBadge) liveBadge.style.display = "block";
+      } else {
+        if (liveBadge) liveBadge.style.display = "none";
+        const lastViewed = localStorage.getItem("shipsy_story_last_viewed");
+        if (lastViewed && latestTime && lastViewed >= latestTime) {
+          ring.className = "story-ring watched";
+        } else {
+          ring.className = "story-ring";
+        }
+      }
+    }
+
+    function renderLiveTable(liveData) {
+      const count = liveData.count || 0;
+      document.getElementById("metric-live-count").textContent = count;
+      document.getElementById("live-badge-count").textContent = `${count} active`;
+
+      if (liveData.ingestion) {
+        const ing = liveData.ingestion;
+        const dotEl = document.getElementById("status-dot");
+        const titleEl = document.getElementById("ingest-status-title");
+        const packetsEl = document.getElementById("ingest-packets-text");
+        const detailsEl = document.getElementById("ingest-details-text");
+
+        const msgCount = Number(ing.total_messages_received || 0);
+        const isReceiving = msgCount > 0;
+
+        if (dotEl) {
+          if (isReceiving) {
+            dotEl.className = "status-dot pulse";
+          } else {
+            dotEl.className = "status-dot standby";
+          }
+        }
+        if (titleEl) {
+          if (isReceiving) {
+            titleEl.innerHTML = `<span style="color: #10b981;">●</span> Receiving Data`;
+          } else {
+            titleEl.innerHTML = `<span style="color: #f59e0b;">●</span> ${escapeHtml(ing.status || "Listening / Standby")}`;
+          }
+        }
+        if (packetsEl) {
+          packetsEl.textContent = msgCount > 0
+            ? `${msgCount.toLocaleString()} messages received`
+            : "No messages received yet";
+        }
+        if (detailsEl) {
+          detailsEl.textContent = ing.details || "";
+        }
+      }
+
+      const lastShip = liveData.last_passing_ship;
+      const lastContainer = document.getElementById("last-spotted-container");
+      if (lastShip && lastShip.name) {
+        lastContainer.style.display = "block";
+        document.getElementById("last-spotted-name").textContent = lastShip.name;
+        const sogTxt = lastShip.sog !== null && lastShip.sog !== undefined ? `${lastShip.sog} kn` : "N/A";
+        document.getElementById("last-spotted-meta").textContent = `(MMSI ${lastShip.mmsi} • ${sogTxt})`;
+      } else {
+        lastContainer.style.display = "none";
+      }
+
+      const tbody = document.getElementById("live-vessels-body");
+      const vessels = liveData.vessels || [];
+      if (!vessels.length) {
+        tbody.innerHTML = `<tr><td colspan="8" class="empty-state">No vessels currently inside the geofence. Waiting for AIS pings...</td></tr>`;
+        return;
+      }
+
+      tbody.innerHTML = vessels.map(v => {
+        const isMoored = (v.sog !== null && v.sog < 0.5) || v.nav_status_string === "Moored";
+        const statusBadgeClass = isMoored ? "badge moored" : "badge underway";
+        const statusLabel = isMoored
+          ? `⚓ Moored (${formatDuration(v.moored_seconds)})`
+          : escapeHtml(v.nav_status_string || "Under way");
+        const classBadge = v.vessel_class === "Class B"
+          ? `<span class="badge class-b">Class B</span>`
+          : `<span class="badge">Class A</span>`;
+        const sogDisplay = v.sog !== null && v.sog !== undefined ? `${Number(v.sog).toFixed(1)} kn` : "—";
+        const maxSogDisplay = v.max_sog_knots !== null && v.max_sog_knots !== undefined ? `max ${Number(v.max_sog_knots).toFixed(1)} kn` : "";
+        const lengthDisplay = v.ship_length ? `${v.ship_length}m` : "—";
+        const destInfo = v.destination ? ` • Dest: ${escapeHtml(v.destination)}` : "";
+
+        return `
+          <tr>
+            <td>
+              <div class="vessel-primary">${escapeHtml(v.vessel_name)}</div>
+              <div class="vessel-sub">MMSI ${escapeHtml(v.mmsi)}${destInfo}</div>
+            </td>
+            <td>
+              <span class="badge">${escapeHtml(formatVesselType(v.vessel_type))}</span>
+              ${classBadge}
+            </td>
+            <td class="mono">
+              <div><strong>${sogDisplay}</strong></div>
+              <div class="vessel-sub">${maxSogDisplay}</div>
+            </td>
+            <td class="mono"><strong>${lengthDisplay}</strong></td>
+            <td class="mono">
+              <div><strong>${Number(v.current_distance_km).toFixed(2)} km</strong></div>
+              <div class="vessel-sub">CPA: ${Number(v.min_distance_km).toFixed(2)} km</div>
+            </td>
+            <td><span class="${statusBadgeClass}">${statusLabel}</span></td>
+            <td class="mono">${formatDuration(v.duration_seconds)}</td>
+            <td class="mono vessel-sub">${formatDuration(v.idle_seconds)} ago</td>
+          </tr>
+        `;
+      }).join("");
+    }
+
+    function renderCounts(countsData) {
+      document.getElementById("metric-today").textContent = countsData.today ?? 0;
+      document.getElementById("metric-week").textContent = countsData.this_week ?? 0;
+      document.getElementById("metric-month").textContent = countsData.this_month ?? 0;
+      document.getElementById("metric-alltime").textContent = countsData.all_time ?? 0;
+
+      if (countsData.breakdown) {
+        document.getElementById("metric-today-unique").textContent = countsData.breakdown.today?.unique_vessels ?? 0;
+        document.getElementById("metric-week-unique").textContent = countsData.breakdown.this_week?.unique_vessels ?? 0;
+        document.getElementById("metric-month-unique").textContent = countsData.breakdown.this_month?.unique_vessels ?? 0;
+        document.getElementById("metric-alltime-unique").textContent = countsData.breakdown.all_time?.unique_vessels ?? 0;
+      }
+
+      updateStoryAvatar(countsData);
+    }
+
+    function renderLeaderboards(lb) {
+      const peak = lb.peak_concurrency?.all_time_peak ?? 0;
+      document.getElementById("metric-peak-concurrent").textContent = `${peak} ${peak === 1 ? "ship" : "ships"}`;
+
+      // 1. Most frequent
+      const freqBody = document.getElementById("lb-frequent-body");
+      const freqRows = lb.most_frequent_vessels || [];
+      if (!freqRows.length) {
+        freqBody.innerHTML = `<tr><td colspan="5" class="empty-state">No completed transits recorded yet.</td></tr>`;
+      } else {
+        freqBody.innerHTML = freqRows.map((r, i) => `
+          <tr>
+            <td><span class="rank-num">${i + 1}</span></td>
+            <td>
+              <div class="vessel-primary">${escapeHtml(r.vessel_name)}</div>
+              <div class="vessel-sub">MMSI ${escapeHtml(r.mmsi)}</div>
+            </td>
+            <td class="mono"><strong>${r.transit_count}</strong></td>
+            <td class="mono">${formatDuration(r.total_duration_seconds)}</td>
+            <td><span class="badge">${escapeHtml(formatVesselType(r.vessel_type))}</span></td>
+          </tr>
+        `).join("");
+      }
+
+      // 2. Fastest transits
+      const fastBody = document.getElementById("lb-fastest-body");
+      const fastRows = lb.fastest_transits || [];
+      if (!fastRows.length) {
+        fastBody.innerHTML = `<tr><td colspan="6" class="empty-state">No speed records yet.</td></tr>`;
+      } else {
+        fastBody.innerHTML = fastRows.map((r, i) => `
+          <tr>
+            <td><span class="rank-num">${i + 1}</span></td>
+            <td>
+              <div class="vessel-primary">${escapeHtml(r.vessel_name)}</div>
+              <div class="vessel-sub">MMSI ${escapeHtml(r.mmsi)}</div>
+            </td>
+            <td class="mono"><strong>${Number(r.max_sog_knots).toFixed(1)} kn</strong></td>
+            <td><span class="badge">${escapeHtml(formatVesselType(r.vessel_type))}</span></td>
+            <td class="mono">${r.min_distance_km !== null ? Number(r.min_distance_km).toFixed(2) + " km" : "—"}</td>
+            <td class="mono vessel-sub">${formatShortTime(r.start_time)}</td>
+          </tr>
+        `).join("");
+      }
+
+      // 3. Longest moored
+      const mooredBody = document.getElementById("lb-moored-body");
+      const mooredRows = lb.longest_moored_vessels || [];
+      if (!mooredRows.length) {
+        mooredBody.innerHTML = `<tr><td colspan="6" class="empty-state">No moored transits recorded yet.</td></tr>`;
+      } else {
+        mooredBody.innerHTML = mooredRows.map((r, i) => `
+          <tr>
+            <td><span class="rank-num">${i + 1}</span></td>
+            <td>
+              <div class="vessel-primary">${escapeHtml(r.vessel_name)}</div>
+              <div class="vessel-sub">MMSI ${escapeHtml(r.mmsi)}</div>
+            </td>
+            <td class="mono"><span class="badge moored">${formatDuration(r.moored_duration_seconds)}</span></td>
+            <td class="mono">${formatDuration(r.duration_seconds)}</td>
+            <td><span class="badge">${escapeHtml(formatVesselType(r.vessel_type))}</span></td>
+            <td class="mono vessel-sub">${formatShortTime(r.start_time)}</td>
+          </tr>
+        `).join("");
+      }
+
+      // 4. Peak concurrency
+      const concBody = document.getElementById("lb-concurrency-body");
+      const concRows = lb.peak_concurrency?.hourly_peaks || [];
+      if (!concRows.length) {
+        concBody.innerHTML = `<tr><td colspan="4" class="empty-state">No concurrency records yet.</td></tr>`;
+      } else {
+        concBody.innerHTML = concRows.map((r, i) => `
+          <tr>
+            <td><span class="rank-num">${i + 1}</span></td>
+            <td class="mono">${formatShortTime(r.hour_start)}</td>
+            <td class="mono"><strong>${r.max_concurrent} vessels</strong></td>
+            <td class="mono vessel-sub">${formatShortTime(r.peak_timestamp)}</td>
+          </tr>
+        `).join("");
+      }
+    }
+
+    function renderRecentTransits(recentData) {
+      const tbody = document.getElementById("recent-transits-body");
+      const rows = recentData.transits || [];
+      if (!rows.length) {
+        tbody.innerHTML = `<tr><td colspan="8" class="empty-state">Completed transits will appear here once a vessel leaves the zone or times out.</td></tr>`;
+        return;
+      }
+
+      tbody.innerHTML = rows.map(r => `
+        <tr>
+          <td>
+            <div class="vessel-primary">${escapeHtml(r.vessel_name)}</div>
+            <div class="vessel-sub">MMSI ${escapeHtml(r.mmsi)}${r.ship_length ? ` • ${r.ship_length}m` : ""}</div>
+          </td>
+          <td><span class="badge">${escapeHtml(formatVesselType(r.vessel_type))}</span></td>
+          <td class="mono vessel-sub">${formatShortTime(r.start_time)}</td>
+          <td class="mono vessel-sub">${formatShortTime(r.end_time)}</td>
+          <td class="mono">${formatDuration(r.duration_seconds)}</td>
+          <td class="mono">${r.max_sog_knots !== null ? Number(r.max_sog_knots).toFixed(1) + " kn" : "—"}</td>
+          <td class="mono">${r.min_distance_km !== null ? Number(r.min_distance_km).toFixed(2) + " km" : "—"}</td>
+          <td class="mono">
+            ${r.was_moored ? `<span class="badge moored">${formatDuration(r.moored_duration_seconds)}</span>` : `<span class="vessel-sub">No</span>`}
+          </td>
+        </tr>
+      `).join("");
+    }
+
+    // -------------------------------------------------------------------------
+    // Daily Ship Report ("Wrapped" Style) Controller
+    // -------------------------------------------------------------------------
+    let dailyReportData = null;
+    let currentSlideIdx = 0;
+    let showFullRunningOrder = false;
+
+    function setSummaryRunningOrder(enableFull) {
+      showFullRunningOrder = Boolean(enableFull);
+      renderDailyReportSlide();
+    }
+
+    async function openDailyReport() {
+      showFullRunningOrder = false;
+      const modal = document.getElementById("daily-report-modal");
+      const body = document.getElementById("wrapped-card-body");
+      modal.classList.add("open");
+      body.innerHTML = `<div class="empty-state">⏳ Compiling your 24-Hour Ship Story &amp; loading vessel photos...</div>`;
+
+      try {
+        const res = await fetch("/api/report/daily");
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        dailyReportData = await res.json();
+
+        // Instagram-style story resumption:
+        // Find if there has been a new ship since looking last. If so, skip directly to that slide!
+        const lastViewedStr = localStorage.getItem("shipsy_story_last_viewed");
+        const lastViewedMs = lastViewedStr ? new Date(lastViewedStr).getTime() : 0;
+        const ships = dailyReportData.ships || [];
+
+        let resumeSlideIdx = 0;
+        if (lastViewedMs > 0 && ships.length > 0) {
+          const firstUnseenIdx = ships.findIndex((s) => {
+            const shipStartMs = s.start_time ? new Date(s.start_time).getTime() : 0;
+            const shipEndMs = s.end_time ? new Date(s.end_time).getTime() : shipStartMs;
+            return shipStartMs > lastViewedMs || (s.is_live && shipEndMs > lastViewedMs);
+          });
+          if (firstUnseenIdx > 0) {
+            resumeSlideIdx = firstUnseenIdx;
+          }
+        }
+        currentSlideIdx = resumeSlideIdx;
+
+        // Mark story as watched in localStorage up to the latest ship time
+        const latestTime = (ships.length > 0)
+          ? (ships[ships.length - 1].end_time || ships[ships.length - 1].start_time)
+          : new Date().toISOString();
+        localStorage.setItem("shipsy_story_last_viewed", latestTime || new Date().toISOString());
+
+        const ring = document.getElementById("header-story-ring");
+        if (ring && !ring.classList.contains("live-ring")) {
+          ring.classList.add("watched");
+        }
+
+        renderDailyReportSlide();
+      } catch (err) {
+        body.innerHTML = `<div class="empty-state">Failed to load 24-Hour Ship Story: ${escapeHtml(err.message)}</div>`;
+      }
+    }
+
+    function closeDailyReport() {
+      showFullRunningOrder = false;
+      document.getElementById("daily-report-modal").classList.remove("open");
+    }
+
+    function handleOverlayClick(e) {
+      if (e.target && e.target.id === "daily-report-modal") {
+        closeDailyReport();
+      }
+    }
+
+    function selectHeroPhoto(photoUrl, thumbIdx) {
+      const hero = document.getElementById("wrapped-hero-img");
+      const noPhotos = document.getElementById("wrapped-no-photos");
+      if (hero) {
+        hero.style.display = "block";
+        hero.src = photoUrl;
+      }
+      if (noPhotos) {
+        noPhotos.style.display = "none";
+      }
+      document.querySelectorAll(".photo-thumb").forEach((el, idx) => {
+        el.classList.toggle("active", idx === thumbIdx);
+      });
+    }
+
+    function jumpToSlide(idx) {
+      if (!dailyReportData) return;
+      const ships = dailyReportData.ships || [];
+      const totalSlides = ships.length > 0 ? ships.length + 1 : 1;
+      const targetIdx = Math.max(0, Math.min(totalSlides - 1, idx));
+      if (targetIdx < ships.length) {
+        showFullRunningOrder = false;
+      }
+      currentSlideIdx = targetIdx;
+      renderDailyReportSlide();
+    }
+
+    function stepDailyReport(delta) {
+      jumpToSlide(currentSlideIdx + delta);
+    }
+
+    function renderDailyReportSlide() {
+      if (!dailyReportData) return;
+      const ships = dailyReportData.ships || [];
+      const dateLabel = document.getElementById("wrapped-date-label");
+      const barsEl = document.getElementById("wrapped-story-bars");
+      const body = document.getElementById("wrapped-card-body");
+      const prevBtn = document.getElementById("wrapped-prev-btn");
+      const nextBtn = document.getElementById("wrapped-next-btn");
+      const indicator = document.getElementById("wrapped-step-indicator");
+
+      dateLabel.textContent = `• ${dailyReportData.date || "Last 24 Hours"}`;
+
+      if (!ships.length) {
+        barsEl.innerHTML = `<div class="story-bar active"><div class="story-bar-fill"></div></div>`;
+        prevBtn.disabled = true;
+        nextBtn.disabled = true;
+        indicator.textContent = "No ships recorded in the last 24h";
+        body.innerHTML = `
+          <div class="empty-state" style="padding: 2.5rem 1rem;">
+            <div style="font-size: 2.4rem; margin-bottom: 0.6rem;">🌊</div>
+            <div style="font-weight: 700; color: var(--text-primary); font-size: 1.05rem; margin-bottom: 0.4rem;">
+              No Ship Transits in the Last 24 Hours
+            </div>
+            <p style="margin-bottom: 1.1rem;">
+              Once vessels pass through your geofence (or you spawn/seed ships in Settings), your Instagram-style 24-Hour Ship Story will appear here!
+            </p>
+            <a href="/settings" class="header-btn" style="display: inline-flex;">⚙️ Open Settings &amp; Simulator</a>
+          </div>
+        `;
+        return;
+      }
+
+      const totalSlides = ships.length + 1; // N ship cards + 1 final summary slide
+      barsEl.innerHTML = Array.from({ length: totalSlides }, (_, idx) => {
+        const cls = idx < currentSlideIdx ? "story-bar done" : (idx === currentSlideIdx ? "story-bar active" : "story-bar");
+        return `<div class="${cls}" onclick="jumpToSlide(${idx})"><div class="story-bar-fill"></div></div>`;
+      }).join("");
+
+      prevBtn.disabled = currentSlideIdx === 0;
+
+      // Ship Card Slide (Chronological: Earliest ship first)
+      if (currentSlideIdx < ships.length) {
+        const ship = ships[currentSlideIdx];
+        const photos = Array.isArray(ship.photo_urls) ? ship.photo_urls : [];
+        const hasPhotos = photos.length > 0;
+
+        const isLive = Boolean(ship.is_live);
+        const orderPill = isLive
+          ? `<span class="photo-order-pill live-pill">🔴 LIVE NOW</span>`
+          : `<span class="photo-order-pill">#${currentSlideIdx + 1} OF ${ships.length} (24H)</span>`;
+        const relTime = formatRelativeTime(ship.start_time);
+        const timePill = isLive
+          ? `<span class="photo-time-pill" style="border-color: rgba(239, 68, 68, 0.6); color: #f87171;">📡 IN VIEW NOW</span>`
+          : `<span class="photo-time-pill">🕒 ${formatClockUtc(ship.start_time)}${relTime ? ` • ${relTime}` : ""}</span>`;
+        const passageDesc = isLive
+          ? `<span class="vessel-sub" style="color: #f87171; font-weight: 600;">• ${formatClockUtc(ship.start_time)}</span>`
+          : `<span class="vessel-sub">• Passed ${formatClockUtc(ship.start_time)}${relTime ? ` (${relTime})` : ""}</span>`;
+
+        nextBtn.disabled = false;
+        nextBtn.textContent = currentSlideIdx === ships.length - 1 ? "Summary →" : "Next →";
+        indicator.textContent = isLive
+          ? `Ship ${currentSlideIdx + 1} of ${ships.length} (🔴 Live in Zone)`
+          : `Ship ${currentSlideIdx + 1} of ${ships.length} (Chronological)`;
+
+        const lengthTxt = ship.ship_length ? `${ship.ship_length} m` : "Unknown";
+        const cpaTxt = ship.min_distance_km !== null && ship.min_distance_km !== undefined
+          ? `${Number(ship.min_distance_km).toFixed(2)} km`
+          : "—";
+        const imoTxt = ship.imo_number ? ` • IMO ${escapeHtml(ship.imo_number)}` : "";
+        const destTxt = ship.destination ? escapeHtml(ship.destination) : "Not broadcast";
+
+        body.innerHTML = `
+          <div class="photo-showcase">
+            ${hasPhotos
+              ? `<img id="wrapped-hero-img" src="${escapeHtml(photos[0])}" alt="${escapeHtml(ship.vessel_name)}" onerror="this.style.display='none'; const el=document.getElementById('wrapped-no-photos'); if(el) el.style.display='flex';" />
+                 <div id="wrapped-no-photos" style="display: none; position: absolute; inset: 0; align-items: center; justify-content: center; flex-direction: column; background: #060a12; color: var(--text-secondary); font-size: 0.95rem; font-weight: 500;">
+                   <span style="font-size: 2.2rem; margin-bottom: 0.35rem; opacity: 0.6;">📷</span>
+                   <span>No photos</span>
+                 </div>`
+              : `<div style="position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; flex-direction: column; background: #060a12; color: var(--text-secondary); font-size: 0.95rem; font-weight: 500;">
+                   <span style="font-size: 2.2rem; margin-bottom: 0.35rem; opacity: 0.6;">📷</span>
+                   <span>No photos</span>
+                 </div>`
+            }
+            ${orderPill}
+            ${timePill}
+          </div>
+
+          ${photos.length > 1 ? `
+            <div class="photo-thumbs">
+              ${photos.map((url, idx) => `
+                <div class="photo-thumb ${idx === 0 ? 'active' : ''}" onclick="selectHeroPhoto('${escapeHtml(url)}', ${idx})" title="View Ship Photo ${idx + 1}">
+                  <img src="${escapeHtml(url)}" alt="Photo ${idx + 1}" onerror="this.parentElement.style.display='none';" />
+                </div>
+              `).join("")}
+            </div>
+          ` : ''}
+
+          <div class="wrapped-ship-title">${escapeHtml(ship.vessel_name)}</div>
+          <div class="wrapped-ship-sub">
+            <span class="badge underway">${escapeHtml(formatVesselType(ship.vessel_type))}</span>
+            <span class="badge">${escapeHtml(ship.vessel_class || "Class A")}</span>
+            <span class="vessel-sub">MMSI ${escapeHtml(ship.mmsi)}${imoTxt}</span>
+          </div>
+
+          <div class="wrapped-stats-grid">
+            <div class="wrapped-stat-box">
+              <div class="wrapped-stat-label">⚡ Peak Speed</div>
+              <div class="wrapped-stat-val" style="color: var(--accent-cyan);">${Number(ship.max_sog_knots || 0).toFixed(1)} kn</div>
+            </div>
+            <div class="wrapped-stat-box">
+              <div class="wrapped-stat-label">📏 Ship Length</div>
+              <div class="wrapped-stat-val" style="color: var(--accent-emerald);">${lengthTxt}</div>
+            </div>
+            <div class="wrapped-stat-box">
+              <div class="wrapped-stat-label">🎯 Closest CPA</div>
+              <div class="wrapped-stat-val">${cpaTxt}</div>
+            </div>
+            <div class="wrapped-stat-box">
+              <div class="wrapped-stat-label">⏱️ Time in Zone</div>
+              <div class="wrapped-stat-val">${formatDuration(ship.duration_seconds)}</div>
+            </div>
+            <div class="wrapped-stat-box" style="grid-column: span 2;">
+              <div class="wrapped-stat-label">🧭 Destination &amp; Passage Window</div>
+              <div class="wrapped-stat-val" style="font-size: 0.88rem;">
+                ${destTxt} ${passageDesc}
+              </div>
+            </div>
+          </div>
+        `;
+        return;
+      }
+
+      // Final Slide: Daily Summary List
+      nextBtn.disabled = false;
+      nextBtn.textContent = "↻ Replay";
+      nextBtn.onclick = () => {
+        showFullRunningOrder = false;
+        jumpToSlide(0);
+      };
+
+      const sum = dailyReportData.summary || {};
+      const allUnique = sum.all_unique_ships || dailyReportData.all_unique_ships || ships;
+      const allTransits = sum.all_transits || dailyReportData.all_transits || [];
+      const largest = sum.largest_ship;
+      const fastest = sum.fastest_ship;
+
+      indicator.textContent = showFullRunningOrder
+        ? `Full Running Order (${allTransits.length} Passages)`
+        : `24-Hour Summary (${allUnique.length} Unique Ships)`;
+
+      const listHtml = showFullRunningOrder
+        ? allTransits.map((t, idx) => {
+            const thumb = `/api/photos/${t.mmsi}/1`;
+            const inStory = Boolean(t.in_story);
+            const clickHandler = (inStory && t.story_slide_idx !== null && t.story_slide_idx !== undefined)
+              ? `onclick="showFullRunningOrder=false; jumpToSlide(${t.story_slide_idx})"`
+              : "";
+            const storyBadge = inStory
+              ? `<span class="story-pill" title="Featured in story card #${t.story_slide_idx + 1}">⭐ In Story</span>`
+              : "";
+            const liveBadge = t.is_live
+              ? `<span class="badge underway" style="background: rgba(239, 68, 68, 0.2); border-color: rgba(239, 68, 68, 0.6); color: #f87171;">🔴 LIVE</span>`
+              : "";
+            const transitTime = formatClockUtc(t.start_time);
+            const lengthStr = t.ship_length ? `${t.ship_length}m` : "N/A";
+            const durStr = t.duration_seconds > 0 ? ` • in zone ${formatDuration(t.duration_seconds)}` : "";
+
+            return `
+              <div class="summary-item ${inStory ? 'in-story' : ''}" ${clickHandler} title="${inStory ? `Jump to Story Card #${t.story_slide_idx + 1}` : ''}">
+                <span class="rank-num">${idx + 1}</span>
+                <img src="${escapeHtml(thumb)}" alt="${escapeHtml(t.vessel_name)}" onerror="this.src='/api/photos/${t.mmsi}/1'" />
+                <div style="flex: 1; min-width: 0;">
+                  <div style="display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap;">
+                    <span class="vessel-primary" style="font-size: 0.88rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">
+                      ${escapeHtml(t.vessel_name)}
+                    </span>
+                    ${storyBadge}
+                    ${liveBadge}
+                  </div>
+                  <div class="vessel-sub" style="margin-top: 0.15rem;">
+                    🕒 ${transitTime}${durStr} • ${escapeHtml(formatVesselType(t.vessel_type))} • ${lengthStr}
+                  </div>
+                </div>
+                <div style="display: flex; flex-direction: column; align-items: flex-end; gap: 0.15rem;">
+                  <div class="mono" style="font-size: 0.8rem; color: var(--accent-cyan); font-weight: 700;">
+                    ${Number(t.max_sog_knots || 0).toFixed(1)} kn
+                  </div>
+                  ${inStory ? `<span style="font-size: 0.72rem; color: var(--accent-cyan); opacity: 0.9;">Card #${t.story_slide_idx + 1} →</span>` : ''}
+                </div>
+              </div>
+            `;
+          }).join("")
+        : allUnique.map((s, idx) => {
+            const thumb = (s.photo_urls && s.photo_urls[0]) || `/api/photos/${s.mmsi}/1`;
+            const inStory = Boolean(s.in_story);
+            const clickHandler = (inStory && s.story_slide_idx !== null && s.story_slide_idx !== undefined)
+              ? `onclick="showFullRunningOrder=false; jumpToSlide(${s.story_slide_idx})"`
+              : "";
+            const storyBadge = inStory
+              ? `<span class="story-pill" title="Featured in story card #${s.story_slide_idx + 1}">⭐ In Story</span>`
+              : "";
+            const passCountBadge = (s.transit_count_today > 1)
+              ? `<span class="pass-count-pill" title="Passed ${s.transit_count_today} times in the last 24h">Passed ${s.transit_count_today}×</span>`
+              : "";
+            const liveBadge = s.is_live
+              ? `<span class="badge underway" style="background: rgba(239, 68, 68, 0.2); border-color: rgba(239, 68, 68, 0.6); color: #f87171;">🔴 LIVE</span>`
+              : "";
+            const firstTime = formatClockUtc(s.first_start_time || s.start_time);
+            const lengthStr = s.ship_length ? `${s.ship_length}m` : "N/A";
+
+            return `
+              <div class="summary-item ${inStory ? 'in-story' : ''}" ${clickHandler} title="${inStory ? `Jump to Story Card #${s.story_slide_idx + 1}` : ''}">
+                <span class="rank-num">${idx + 1}</span>
+                <img src="${escapeHtml(thumb)}" alt="${escapeHtml(s.vessel_name)}" onerror="this.src='/api/photos/${s.mmsi}/1'" />
+                <div style="flex: 1; min-width: 0;">
+                  <div style="display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap;">
+                    <span class="vessel-primary" style="font-size: 0.88rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">
+                      ${escapeHtml(s.vessel_name)}
+                    </span>
+                    ${storyBadge}
+                    ${passCountBadge}
+                    ${liveBadge}
+                  </div>
+                  <div class="vessel-sub" style="margin-top: 0.15rem;">
+                    First passed ${firstTime} • ${escapeHtml(formatVesselType(s.vessel_type))} • ${lengthStr}
+                  </div>
+                </div>
+                <div style="display: flex; flex-direction: column; align-items: flex-end; gap: 0.15rem;">
+                  <div class="mono" style="font-size: 0.8rem; color: var(--accent-cyan); font-weight: 700;">
+                    ${Number(s.max_sog_knots || 0).toFixed(1)} kn
+                  </div>
+                  ${inStory ? `<span style="font-size: 0.72rem; color: var(--accent-cyan); opacity: 0.9;">Card #${s.story_slide_idx + 1} →</span>` : ''}
+                </div>
+              </div>
+            `;
+          }).join("");
+
+      body.innerHTML = `
+        <div style="text-align: center; margin-bottom: 0.85rem;">
+          <div style="font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.08em; color: var(--accent-cyan); font-weight: 700;">
+            24-Hour Maritime Story • ${escapeHtml(dailyReportData.date || "Last 24 Hours")}
+          </div>
+          <div style="font-size: 1.35rem; font-weight: 800; margin-top: 0.15rem;">
+            24-Hour Maritime Highlights
+          </div>
+          <div class="vessel-sub" style="margin-top: 0.2rem;">
+            ${allUnique.length} unique vessels • ${allTransits.length || allUnique.length} total passages recorded
+          </div>
+        </div>
+
+        <div class="wrapped-stats-grid" style="margin-bottom: 0.85rem;">
+          <div class="wrapped-stat-box">
+            <div class="wrapped-stat-label">🐋 Largest Vessel</div>
+            <div class="wrapped-stat-val" style="font-size: 0.92rem; color: var(--accent-emerald);">
+              ${largest ? `${escapeHtml(largest.vessel_name)} (${largest.ship_length || 0}m)` : "—"}
+            </div>
+          </div>
+          <div class="wrapped-stat-box">
+            <div class="wrapped-stat-label">🚀 Fastest Vessel</div>
+            <div class="wrapped-stat-val" style="font-size: 0.92rem; color: var(--accent-cyan);">
+              ${fastest ? `${escapeHtml(fastest.vessel_name)} (${Number(fastest.max_sog_knots).toFixed(1)} kn)` : "—"}
+            </div>
+          </div>
+        </div>
+
+        <div class="summary-toggle-bar">
+          <div>
+            <div class="wrapped-stat-label" style="margin-bottom: 0.15rem;">
+              ${showFullRunningOrder ? 'Full Running Order' : 'All Ships (Last 24h)'}
+            </div>
+            <div style="font-size: 0.75rem; color: var(--text-secondary);">
+              ${showFullRunningOrder ? 'Chronological sequence of all passages with timestamps' : 'Chronological by first appearance (each ship shown once)'}
+            </div>
+          </div>
+          <div class="summary-toggle-group">
+            <button type="button" class="summary-toggle-btn ${!showFullRunningOrder ? 'active' : ''}" onclick="setSummaryRunningOrder(false)">
+              Unique Ships (${allUnique.length})
+            </button>
+            <button type="button" class="summary-toggle-btn ${showFullRunningOrder ? 'active' : ''}" onclick="setSummaryRunningOrder(true)">
+              Full Running Order (${allTransits.length})
+            </button>
+          </div>
+        </div>
+
+        <div class="summary-list">
+          ${listHtml}
+        </div>
+      `;
+
+      // Restore standard nextBtn handler when leaving summary slide
+      setTimeout(() => {
+        nextBtn.onclick = () => {
+          if (currentSlideIdx >= ships.length) {
+            showFullRunningOrder = false;
+            jumpToSlide(0);
+          } else {
+            stepDailyReport(1);
+          }
+        };
+      }, 0);
+    }
+
+    // Touch Swipe & Keyboard Navigation for Daily Ship Report
+    (function setupWrappedGestures() {
+      const deck = document.getElementById("wrapped-deck");
+      let touchStartX = null;
+      let touchStartY = null;
+
+      deck.addEventListener("touchstart", (e) => {
+        if (e.touches.length === 1) {
+          touchStartX = e.touches[0].clientX;
+          touchStartY = e.touches[0].clientY;
+        }
+      }, { passive: true });
+
+      deck.addEventListener("touchend", (e) => {
+        if (touchStartX === null || !e.changedTouches.length) return;
+        const dx = e.changedTouches[0].clientX - touchStartX;
+        const dy = e.changedTouches[0].clientY - touchStartY;
+        touchStartX = null;
+        touchStartY = null;
+        if (Math.abs(dx) > 45 && Math.abs(dx) > Math.abs(dy)) {
+          if (dx < 0) stepDailyReport(1);
+          else stepDailyReport(-1);
+        }
+      }, { passive: true });
+
+      window.addEventListener("keydown", (e) => {
+        const modal = document.getElementById("daily-report-modal");
+        if (!modal.classList.contains("open")) return;
+        if (e.key === "Escape") closeDailyReport();
+        else if (e.key === "ArrowRight") stepDailyReport(1);
+        else if (e.key === "ArrowLeft") stepDailyReport(-1);
+      });
+    })();
+
+    const ingestWrapper = document.getElementById("ingest-wrapper");
+    if (ingestWrapper) {
+      ingestWrapper.addEventListener("click", (e) => {
+        e.stopPropagation();
+        ingestWrapper.classList.toggle("active");
+      });
+      document.addEventListener("click", (e) => {
+        if (!ingestWrapper.contains(e.target)) {
+          ingestWrapper.classList.remove("active");
+        }
+      });
+    }
+
+    async function refreshDashboard() {
+      try {
+        const [liveRes, countsRes, lbRes, recentRes] = await Promise.all([
+          fetch("/api/live"),
+          fetch("/api/stats/counts"),
+          fetch("/api/stats/leaderboards"),
+          fetch("/api/transits/recent?limit=15")
+        ]);
+
+        if (liveRes.ok) renderLiveTable(await liveRes.json());
+        if (countsRes.ok) renderCounts(await countsRes.json());
+        if (lbRes.ok) renderLeaderboards(await lbRes.json());
+        if (recentRes.ok) renderRecentTransits(await recentRes.json());
+      } catch (err) {
+        console.error("Dashboard poll error:", err);
+      }
+    }
+
+    refreshDashboard();
+    setInterval(refreshDashboard, 5000);
+  </script>
+</body>
+
+</html>

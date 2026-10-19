@@ -1,0 +1,937 @@
+"""SQLite persistence layer for vessel transits and concurrency peaks."""
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+import logging
+import os
+from pathlib import Path
+import sqlite3
+from typing import Any
+
+try:
+    import aiosqlite
+
+    _HAS_AIOSQLITE = True
+except ImportError:  # pragma: no cover - stdlib sqlite3 async wrapper fallback
+    aiosqlite = None  # type: ignore[assignment]
+    _HAS_AIOSQLITE = False
+
+from .ais_constants import normalize_vessel_type
+
+_LOGGER = logging.getLogger("shipsy.database")
+
+SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS transits (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    mmsi INTEGER NOT NULL,
+    vessel_name TEXT,
+    vessel_type TEXT,
+    vessel_class TEXT,
+    call_sign TEXT,
+    imo_number TEXT,
+    ship_length INTEGER,
+    destination TEXT,
+    start_time TEXT NOT NULL,
+    end_time TEXT NOT NULL,
+    duration_seconds INTEGER NOT NULL,
+    max_sog_knots REAL,
+    min_distance_km REAL,
+    was_moored INTEGER NOT NULL DEFAULT 0,
+    moored_duration_seconds INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_transits_mmsi ON transits(mmsi);
+CREATE INDEX IF NOT EXISTS idx_transits_start_time ON transits(start_time);
+CREATE INDEX IF NOT EXISTS idx_transits_end_time ON transits(end_time);
+
+CREATE TABLE IF NOT EXISTS hourly_concurrency (
+    hour_start TEXT PRIMARY KEY,
+    max_concurrent INTEGER NOT NULL,
+    peak_timestamp TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS app_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS vessel_photos (
+    mmsi INTEGER NOT NULL,
+    photo_index INTEGER NOT NULL,
+    file_path TEXT NOT NULL,
+    file_size_bytes INTEGER NOT NULL DEFAULT 0,
+    source TEXT NOT NULL DEFAULT 'unknown',
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (mmsi, photo_index)
+);
+"""
+
+
+class _StdlibAsyncCursor:
+    """Thin async wrapper around sqlite3.Cursor when aiosqlite is not installed."""
+
+    def __init__(self, cursor: sqlite3.Cursor) -> None:
+        self._cursor = cursor
+        self.lastrowid = cursor.lastrowid
+
+    async def fetchone(self) -> sqlite3.Row | None:
+        return self._cursor.fetchone()
+
+    async def fetchall(self) -> list[sqlite3.Row]:
+        return self._cursor.fetchall()
+
+
+class _StdlibAsyncConnection:
+    """Thin async wrapper around sqlite3.Connection when aiosqlite is not installed."""
+
+    def __init__(self, db_path: str) -> None:
+        self._conn = sqlite3.connect(db_path, check_same_thread=False)
+        self._conn.row_factory = sqlite3.Row
+
+    async def execute(
+        self, sql: str, parameters: tuple[Any, ...] = ()
+    ) -> _StdlibAsyncCursor:
+        return _StdlibAsyncCursor(self._conn.execute(sql, parameters))
+
+    async def executescript(self, sql_script: str) -> None:
+        self._conn.executescript(sql_script)
+
+    async def commit(self) -> None:
+        self._conn.commit()
+
+    async def close(self) -> None:
+        self._conn.close()
+
+
+class Database:
+    """Asynchronous SQLite manager for Shipsy."""
+
+    def __init__(self, db_path: str = "/data/ais_records.db") -> None:
+        """Initialize the database manager."""
+        self.db_path = self._resolve_writable_path(db_path)
+        self._conn: Any = None
+
+    @staticmethod
+    def _resolve_writable_path(requested_path: str) -> str:
+        """Ensure parent directory exists, falling back to ./data if /data is not writable outside Docker."""
+        target = Path(requested_path)
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if os.access(target.parent, os.W_OK):
+                return str(target)
+        except OSError:
+            pass
+
+        fallback = Path.cwd() / "data" / target.name
+        fallback.parent.mkdir(parents=True, exist_ok=True)
+        _LOGGER.info(
+            "Using local fallback database path '%s' (requested '%s' was not writable).",
+            fallback,
+            requested_path,
+        )
+        return str(fallback)
+
+    async def connect(self) -> None:
+        """Open the SQLite connection, enable WAL mode, and initialize schema."""
+        if _HAS_AIOSQLITE and aiosqlite is not None:
+            self._conn = await aiosqlite.connect(self.db_path)
+            self._conn.row_factory = aiosqlite.Row
+        else:
+            self._conn = _StdlibAsyncConnection(self.db_path)
+
+        await self._conn.execute("PRAGMA journal_mode=WAL;")
+        await self._conn.execute("PRAGMA synchronous=NORMAL;")
+        await self._conn.executescript(SCHEMA_SQL)
+        await self._conn.execute(
+            """
+            UPDATE transits
+            SET vessel_type = 'Cargo Ship'
+            WHERE vessel_type LIKE 'Cargo%' AND vessel_type != 'Cargo Ship';
+            """
+        )
+        await self._conn.execute(
+            """
+            UPDATE transits
+            SET vessel_type = 'Tanker'
+            WHERE vessel_type LIKE 'Tanker%' AND vessel_type != 'Tanker';
+            """
+        )
+        await self._conn.execute(
+            """
+            UPDATE transits
+            SET vessel_type = 'Passenger Ship'
+            WHERE vessel_type LIKE 'Passenger%' AND vessel_type != 'Passenger Ship';
+            """
+        )
+        await self._conn.execute(
+            """
+            UPDATE transits
+            SET vessel_type = 'Dredging'
+            WHERE vessel_type LIKE 'Dredging%' AND vessel_type != 'Dredging';
+            """
+        )
+        await self._conn.commit()
+        _LOGGER.info("SQLite database ready at %s (WAL mode enabled).", self.db_path)
+
+    async def close(self) -> None:
+        """Close the SQLite connection."""
+        if self._conn is not None:
+            await self._conn.close()
+            self._conn = None
+
+    @property
+    def conn(self) -> Any:
+        """Return active connection or raise RuntimeError."""
+        if self._conn is None:
+            raise RuntimeError("Database connection is not initialized.")
+        return self._conn
+
+    async def insert_transit(self, transit: dict[str, Any]) -> int:
+        """Insert a completed vessel transit row into the database."""
+        raw_vtype = transit.get("vessel_type")
+        normalized_vtype = normalize_vessel_type(raw_vtype) if raw_vtype else None
+        cursor = await self.conn.execute(
+            """
+            INSERT INTO transits (
+                mmsi,
+                vessel_name,
+                vessel_type,
+                vessel_class,
+                call_sign,
+                imo_number,
+                ship_length,
+                destination,
+                start_time,
+                end_time,
+                duration_seconds,
+                max_sog_knots,
+                min_distance_km,
+                was_moored,
+                moored_duration_seconds
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                int(transit["mmsi"]),
+                transit.get("vessel_name"),
+                normalized_vtype,
+                transit.get("vessel_class"),
+                transit.get("call_sign"),
+                transit.get("imo_number"),
+                transit.get("ship_length"),
+                transit.get("destination"),
+                transit["start_time"],
+                transit["end_time"],
+                int(transit["duration_seconds"]),
+                round(float(transit["max_sog_knots"]), 2)
+                if transit.get("max_sog_knots") is not None
+                else 0.0,
+                round(float(transit["min_distance_km"]), 3)
+                if transit.get("min_distance_km") is not None
+                else None,
+                1 if transit.get("was_moored") else 0,
+                int(round(float(transit.get("moored_duration_seconds", 0)))),
+            ),
+        )
+        await self.conn.commit()
+        return cursor.lastrowid or 0
+
+    async def record_concurrency_peak(
+        self, concurrent_count: int, timestamp: datetime | None = None
+    ) -> None:
+        """Record or update the maximum simultaneous vessel count for the current UTC hour."""
+        if concurrent_count <= 0:
+            return
+        now = (timestamp or datetime.now(timezone.utc)).astimezone(timezone.utc)
+        hour_bucket = now.strftime("%Y-%m-%dT%H:00:00Z")
+        peak_ts = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        await self.conn.execute(
+            """
+            INSERT INTO hourly_concurrency (hour_start, max_concurrent, peak_timestamp)
+            VALUES (?, ?, ?)
+            ON CONFLICT(hour_start) DO UPDATE SET
+                max_concurrent = excluded.max_concurrent,
+                peak_timestamp = excluded.peak_timestamp
+            WHERE excluded.max_concurrent > hourly_concurrency.max_concurrent
+            """,
+            (hour_bucket, int(concurrent_count), peak_ts),
+        )
+        await self.conn.commit()
+
+    async def lookup_vessel_metadata(self, mmsi: int) -> dict[str, Any]:
+        """Look up the most recent static metadata for an MMSI from past transits."""
+        cursor = await self.conn.execute(
+            """
+            SELECT vessel_name, vessel_type, vessel_class, call_sign, imo_number, ship_length, destination
+            FROM transits
+            WHERE mmsi = ? AND (vessel_name IS NOT NULL OR vessel_type IS NOT NULL)
+            ORDER BY end_time DESC
+            LIMIT 1
+            """,
+            (int(mmsi),),
+        )
+        row = await cursor.fetchone()
+        if not row:
+            return {}
+        return {k: row[k] for k in row.keys() if row[k] not in (None, "")}
+
+    async def get_counts(self, now: datetime | None = None) -> dict[str, Any]:
+        """Return total transits and unique vessels for today, rolling 7 days, this month, and all time."""
+        ref = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+        start_of_day = ref.replace(hour=0, minute=0, second=0, microsecond=0).strftime(
+            "%Y-%m-%dT%H:%M:%SZ"
+        )
+        # Rolling 7-day window (168 hours) to prevent Monday morning zero wipeouts
+        start_of_week = (ref - timedelta(days=7)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        start_of_month = ref.replace(
+            day=1, hour=0, minute=0, second=0, microsecond=0
+        ).strftime("%Y-%m-%dT%H:%M:%SZ")
+        since_24h = (ref - timedelta(hours=24)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        async def _count_since(since_iso: str | None) -> dict[str, int]:
+            if since_iso:
+                cur = await self.conn.execute(
+                    """
+                    SELECT COUNT(*) AS total_transits,
+                           COUNT(DISTINCT mmsi) AS unique_vessels
+                    FROM transits
+                    WHERE end_time >= ?
+                    """,
+                    (since_iso,),
+                )
+            else:
+                cur = await self.conn.execute(
+                    """
+                    SELECT COUNT(*) AS total_transits,
+                           COUNT(DISTINCT mmsi) AS unique_vessels
+                    FROM transits
+                    """
+                )
+            row = await cur.fetchone()
+            return {
+                "transits": int(row["total_transits"] or 0) if row else 0,
+                "unique_vessels": int(row["unique_vessels"] or 0) if row else 0,
+            }
+
+        today = await _count_since(start_of_day)
+        this_week = await _count_since(start_of_week)
+        this_month = await _count_since(start_of_month)
+        all_time = await _count_since(None)
+        past_24h = await _count_since(since_24h)
+
+        # Look up the most recent completed transit in the last 24h for story preview avatar
+        cur_prev = await self.conn.execute(
+            """
+            SELECT mmsi, end_time FROM transits
+            WHERE end_time >= ? OR start_time >= ?
+            ORDER BY end_time DESC LIMIT 1
+            """,
+            (since_24h, since_24h),
+        )
+        prev_row = await cur_prev.fetchone()
+        preview_mmsi = int(prev_row["mmsi"]) if prev_row else None
+        latest_end_time = str(prev_row["end_time"]) if prev_row else None
+
+        return {
+            "today": today["transits"],
+            "this_week": this_week["transits"],
+            "this_month": this_month["transits"],
+            "all_time": all_time["transits"],
+            "past_24h": past_24h["transits"],
+            "story_preview": {
+                "count": past_24h["transits"],
+                "preview_mmsi": preview_mmsi,
+                "latest_time": latest_end_time,
+            },
+            "breakdown": {
+                "today": today,
+                "this_week": this_week,
+                "this_month": this_month,
+                "all_time": all_time,
+                "past_24h": past_24h,
+            },
+        }
+
+    async def get_leaderboards(
+        self, limit: int = 10, current_live_count: int = 0
+    ) -> dict[str, Any]:
+        """Return historical leaderboards for most frequent, fastest, longest moored, and peak concurrency."""
+        freq_cur = await self.conn.execute(
+            """
+            SELECT
+                mmsi,
+                COALESCE(
+                    MAX(CASE WHEN vessel_name IS NOT NULL AND vessel_name != 'Unknown Ship Name' THEN vessel_name END),
+                    MAX(vessel_name),
+                    'Unknown Vessel'
+                ) AS vessel_name,
+                COALESCE(MAX(vessel_type), 'Unknown') AS vessel_type,
+                COUNT(*) AS transit_count,
+                SUM(duration_seconds) AS total_duration_seconds,
+                MAX(max_sog_knots) AS top_speed_knots,
+                MIN(min_distance_km) AS closest_approach_km,
+                MAX(end_time) AS last_seen
+            FROM transits
+            GROUP BY mmsi
+            ORDER BY transit_count DESC, last_seen DESC
+            LIMIT ?
+            """,
+            (limit,),
+        )
+        most_frequent = [dict(r) for r in await freq_cur.fetchall()]
+
+        fast_cur = await self.conn.execute(
+            """
+            SELECT
+                id,
+                mmsi,
+                COALESCE(vessel_name, 'Unknown Vessel') AS vessel_name,
+                COALESCE(vessel_type, 'Unknown') AS vessel_type,
+                max_sog_knots,
+                min_distance_km,
+                duration_seconds,
+                start_time,
+                end_time
+            FROM transits
+            WHERE max_sog_knots IS NOT NULL AND max_sog_knots > 0
+            ORDER BY max_sog_knots DESC, start_time DESC
+            LIMIT ?
+            """,
+            (limit,),
+        )
+        fastest_transits = [dict(r) for r in await fast_cur.fetchall()]
+
+        moored_cur = await self.conn.execute(
+            """
+            SELECT
+                id,
+                mmsi,
+                COALESCE(vessel_name, 'Unknown Vessel') AS vessel_name,
+                COALESCE(vessel_type, 'Unknown') AS vessel_type,
+                moored_duration_seconds,
+                duration_seconds,
+                min_distance_km,
+                start_time,
+                end_time
+            FROM transits
+            WHERE was_moored = 1 AND moored_duration_seconds > 0
+            ORDER BY moored_duration_seconds DESC, start_time DESC
+            LIMIT ?
+            """,
+            (limit,),
+        )
+        longest_moored = [dict(r) for r in await moored_cur.fetchall()]
+
+        peak_cur = await self.conn.execute(
+            """
+            SELECT hour_start, max_concurrent, peak_timestamp
+            FROM hourly_concurrency
+            ORDER BY max_concurrent DESC, peak_timestamp DESC
+            LIMIT ?
+            """,
+            (limit,),
+        )
+        peak_history = [dict(r) for r in await peak_cur.fetchall()]
+
+        all_time_peak = current_live_count
+        all_time_peak_ts: str | None = (
+            datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            if current_live_count > 0
+            else None
+        )
+        if peak_history and int(peak_history[0]["max_concurrent"]) >= all_time_peak:
+            all_time_peak = int(peak_history[0]["max_concurrent"])
+            all_time_peak_ts = peak_history[0]["peak_timestamp"]
+
+        return {
+            "most_frequent_vessels": most_frequent,
+            "fastest_transits": fastest_transits,
+            "longest_moored_vessels": longest_moored,
+            "peak_concurrency": {
+                "all_time_peak": all_time_peak,
+                "all_time_peak_timestamp": all_time_peak_ts,
+                "hourly_peaks": peak_history,
+            },
+        }
+
+    async def get_recent_transits(self, limit: int = 20) -> list[dict[str, Any]]:
+        """Return the most recently completed vessel transits."""
+        cur = await self.conn.execute(
+            """
+            SELECT
+                id,
+                mmsi,
+                COALESCE(vessel_name, 'Unknown Vessel') AS vessel_name,
+                COALESCE(vessel_type, 'Unknown') AS vessel_type,
+                vessel_class,
+                imo_number,
+                ship_length,
+                destination,
+                start_time,
+                end_time,
+                duration_seconds,
+                max_sog_knots,
+                min_distance_km,
+                was_moored,
+                moored_duration_seconds
+            FROM transits
+            ORDER BY end_time DESC
+            LIMIT ?
+            """,
+            (limit,),
+        )
+        return [dict(r) for r in await cur.fetchall()]
+
+    async def record_vessel_photo(
+        self,
+        mmsi: int,
+        photo_index: int,
+        file_path: str,
+        file_size_bytes: int,
+        source: str = "shipspotting",
+    ) -> None:
+        """Record or update metadata for a stored vessel photo."""
+        now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        await self.conn.execute(
+            """
+            INSERT INTO vessel_photos (
+                mmsi, photo_index, file_path, file_size_bytes, source, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(mmsi, photo_index) DO UPDATE SET
+                file_path = excluded.file_path,
+                file_size_bytes = excluded.file_size_bytes,
+                source = excluded.source,
+                created_at = excluded.created_at
+            """,
+            (
+                int(mmsi),
+                int(photo_index),
+                str(file_path),
+                int(file_size_bytes),
+                str(source),
+                now_iso,
+            ),
+        )
+        await self.conn.commit()
+
+    async def delete_all_vessel_photos(self) -> None:
+        """Remove all rows from vessel_photos."""
+        await self.conn.execute("DELETE FROM vessel_photos;")
+        await self.conn.commit()
+
+    async def get_ui_settings(self) -> dict[str, Any]:
+        """Return persistent frontend settings with sensible defaults."""
+        defaults: dict[str, Any] = {
+            "daily_report_ship_count": 5,
+            "daily_report_largest_pool": 7,
+        }
+        cur = await self.conn.execute("SELECT key, value FROM app_settings;")
+        rows = await cur.fetchall()
+        for row in rows:
+            k = row["key"]
+            v = row["value"]
+            if k in ("daily_report_ship_count", "daily_report_largest_pool"):
+                try:
+                    defaults[k] = max(1, min(50, int(v)))
+                except (ValueError, TypeError):
+                    pass
+            else:
+                defaults[k] = v
+        return defaults
+
+    async def update_ui_settings(self, updates: dict[str, Any]) -> dict[str, Any]:
+        """Persist updated frontend settings into app_settings."""
+        for k, v in updates.items():
+            if v is None:
+                continue
+            if k in ("daily_report_ship_count", "daily_report_largest_pool"):
+                val_str = str(max(1, min(50, int(v))))
+            else:
+                val_str = str(v)
+            await self.conn.execute(
+                """
+                INSERT INTO app_settings (key, value) VALUES (?, ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                """,
+                (str(k), val_str),
+            )
+        await self.conn.commit()
+        return await self.get_ui_settings()
+
+    async def get_daily_report(
+        self,
+        active_sessions: list[dict[str, Any]] | None = None,
+        ship_count: int | None = None,
+        largest_pool: int | None = None,
+        target_date: str | None = None,
+    ) -> dict[str, Any]:
+        """Build the Daily Ship Report ('Wrapped' style) covering the last 24 hours (or a specific date).
+
+        Selection algorithm:
+        1. Collect all vessel transits from the last 24 hours (or `target_date` YYYY-MM-DD),
+           merging any currently active vessels in the zone. If target_date is omitted and
+           the last 24h has 0 vessels, automatically fall back to the most recent period with
+           recorded transits so the report is always testable/seedable.
+        2. Deduplicate by MMSI (preserving earliest start_time, max ship_length,
+           max speed, closest CPA, total transit count/duration, and marking is_live).
+        3. Filter to the `largest_pool` (default 7) largest vessels by `ship_length`
+           (with max speed as tiebreaker).
+        4. Select up to `ship_count` (default 5) vessels from that pool.
+        5. Order the selected vessels chronologically by `start_time ASC`
+           (earliest ship first).
+        """
+        ui_cfg = await self.get_ui_settings()
+        effective_count = (
+            max(1, int(ship_count))
+            if ship_count is not None
+            else int(ui_cfg.get("daily_report_ship_count", 5))
+        )
+        effective_pool = (
+            max(effective_count, int(largest_pool))
+            if largest_pool is not None
+            else max(effective_count, int(ui_cfg.get("daily_report_largest_pool", 7)))
+        )
+
+        now_utc = datetime.now(timezone.utc)
+        is_rolling_24h = target_date is None
+
+        if target_date:
+            requested_date = target_date
+            day_prefix = f"{requested_date}T"
+            cur = await self.conn.execute(
+                """
+                SELECT
+                    id, mmsi, vessel_name, vessel_type, vessel_class,
+                    call_sign, imo_number, ship_length, destination,
+                    start_time, end_time, duration_seconds,
+                    max_sog_knots, min_distance_km, was_moored,
+                    moored_duration_seconds
+                FROM transits
+                WHERE start_time LIKE ? OR end_time LIKE ?
+                ORDER BY start_time ASC
+                """,
+                (f"{day_prefix}%", f"{day_prefix}%"),
+            )
+            period_label = requested_date
+        else:
+            cutoff_24h = (now_utc - timedelta(hours=24)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            requested_date = "Last 24 Hours"
+            period_label = "Last 24 Hours"
+            cur = await self.conn.execute(
+                """
+                SELECT
+                    id, mmsi, vessel_name, vessel_type, vessel_class,
+                    call_sign, imo_number, ship_length, destination,
+                    start_time, end_time, duration_seconds,
+                    max_sog_knots, min_distance_km, was_moored,
+                    moored_duration_seconds
+                FROM transits
+                WHERE end_time >= ? OR start_time >= ?
+                ORDER BY start_time ASC
+                """,
+                (cutoff_24h, cutoff_24h),
+            )
+
+        rows = [dict(r) for r in await cur.fetchall()]
+
+        # If no transits in 24h and no active sessions and no explicit target_date was forced,
+        # fall back to the most recent transit date so seeded/historical data works seamlessly.
+        if not rows and not active_sessions and target_date is None:
+            latest_cur = await self.conn.execute(
+                "SELECT substr(start_time, 1, 10) AS d FROM transits ORDER BY start_time DESC LIMIT 1;"
+            )
+            latest_row = await latest_cur.fetchone()
+            if latest_row and latest_row["d"]:
+                fallback_date = str(latest_row["d"])
+                day_prefix = f"{fallback_date}T"
+                cur = await self.conn.execute(
+                    """
+                    SELECT
+                        id, mmsi, vessel_name, vessel_type, vessel_class,
+                        call_sign, imo_number, ship_length, destination,
+                        start_time, end_time, duration_seconds,
+                        max_sog_knots, min_distance_km, was_moored,
+                        moored_duration_seconds
+                    FROM transits
+                    WHERE start_time LIKE ? OR end_time LIKE ?
+                    ORDER BY start_time ASC
+                    """,
+                    (f"{day_prefix}%", f"{day_prefix}%"),
+                )
+                rows = [dict(r) for r in await cur.fetchall()]
+                period_label = f"Latest Activity ({fallback_date})"
+                requested_date = fallback_date
+
+        # Mark all database transits as completed (not live)
+        for r in rows:
+            r["is_live"] = False
+
+        # Merge active sessions into the candidate list
+        for active in active_sessions or []:
+            first_seen = str(active.get("first_seen") or now_utc.strftime("%Y-%m-%dT%H:%M:%SZ"))
+            last_seen = str(active.get("last_seen") or first_seen)
+            in_window = True
+            if target_date:
+                in_window = first_seen.startswith(target_date) or last_seen.startswith(target_date)
+            if in_window or not rows:
+                rows.append(
+                    {
+                        "id": 0,
+                        "mmsi": int(active["mmsi"]),
+                        "vessel_name": active.get("vessel_name"),
+                        "vessel_type": active.get("vessel_type"),
+                        "vessel_class": active.get("vessel_class") or "Class A",
+                        "call_sign": active.get("call_sign"),
+                        "imo_number": active.get("imo_number"),
+                        "ship_length": active.get("ship_length"),
+                        "destination": active.get("destination"),
+                        "start_time": first_seen,
+                        "end_time": last_seen,
+                        "duration_seconds": int(active.get("duration_seconds") or 0),
+                        "max_sog_knots": float(
+                            active.get("max_sog_knots")
+                            if active.get("max_sog_knots") is not None
+                            else (active.get("sog") or 0.0)
+                        ),
+                        "min_distance_km": float(
+                            active.get("min_distance_km")
+                            if active.get("min_distance_km") is not None
+                            else 999.0
+                        ),
+                        "was_moored": 1 if active.get("was_moored") else 0,
+                        "moored_duration_seconds": int(active.get("moored_seconds") or 0),
+                        "is_live": True,
+                    }
+                )
+
+        # Deduplicate by MMSI while aggregating day stats
+        by_mmsi: dict[int, dict[str, Any]] = {}
+        for r in rows:
+            mmsi = int(r["mmsi"])
+            is_live = bool(r.get("is_live", False))
+            name = r.get("vessel_name")
+            if name in (None, "", "Unknown", "Unknown Ship Name"):
+                name = "Unknown Vessel"
+            vtype = r.get("vessel_type") or "Unknown"
+            length = int(r["ship_length"]) if r.get("ship_length") is not None else 0
+            sog = float(r["max_sog_knots"]) if r.get("max_sog_knots") is not None else 0.0
+            cpa = (
+                float(r["min_distance_km"])
+                if r.get("min_distance_km") is not None
+                else None
+            )
+            dur = int(r.get("duration_seconds") or 0)
+            moored_dur = int(r.get("moored_duration_seconds") or 0)
+
+            if mmsi not in by_mmsi:
+                by_mmsi[mmsi] = {
+                    "mmsi": mmsi,
+                    "vessel_name": name,
+                    "vessel_type": vtype,
+                    "vessel_class": r.get("vessel_class") or "Class A",
+                    "call_sign": r.get("call_sign"),
+                    "imo_number": r.get("imo_number"),
+                    "ship_length": length,
+                    "destination": r.get("destination"),
+                    "first_start_time": r["start_time"],
+                    "start_time": r["start_time"],
+                    "end_time": r["end_time"],
+                    "duration_seconds": dur,
+                    "max_sog_knots": round(sog, 1),
+                    "min_distance_km": round(cpa, 2) if cpa is not None else None,
+                    "was_moored": bool(r.get("was_moored")),
+                    "moored_duration_seconds": moored_dur,
+                    "is_live": is_live,
+                    "transit_count_today": 1,
+                }
+            else:
+                entry = by_mmsi[mmsi]
+                entry["transit_count_today"] += 1
+                if r["start_time"] < entry.get("first_start_time", r["start_time"]):
+                    entry["first_start_time"] = r["start_time"]
+                if is_live:
+                    entry["is_live"] = True
+                    # If this vessel is currently LIVE, update its chronology to this latest entrance
+                    entry["start_time"] = r["start_time"]
+                    entry["end_time"] = r["end_time"]
+                elif not entry.get("is_live"):
+                    if r["start_time"] < entry["start_time"]:
+                        entry["start_time"] = r["start_time"]
+                    if r["end_time"] > entry["end_time"]:
+                        entry["end_time"] = r["end_time"]
+                if name != "Unknown Vessel" and entry["vessel_name"] == "Unknown Vessel":
+                    entry["vessel_name"] = name
+                if vtype != "Unknown" and entry["vessel_type"] == "Unknown":
+                    entry["vessel_type"] = vtype
+                if r.get("imo_number") and not entry.get("imo_number"):
+                    entry["imo_number"] = r["imo_number"]
+                if r.get("call_sign") and not entry.get("call_sign"):
+                    entry["call_sign"] = r["call_sign"]
+                if r.get("destination") and not entry.get("destination"):
+                    entry["destination"] = r["destination"]
+                if length > int(entry.get("ship_length") or 0):
+                    entry["ship_length"] = length
+                entry["duration_seconds"] += dur
+                entry["moored_duration_seconds"] += moored_dur
+                if sog > float(entry["max_sog_knots"] or 0.0):
+                    entry["max_sog_knots"] = round(sog, 1)
+                if cpa is not None and (
+                    entry["min_distance_km"] is None or cpa < entry["min_distance_km"]
+                ):
+                    entry["min_distance_km"] = round(cpa, 2)
+                if r.get("was_moored"):
+                    entry["was_moored"] = True
+
+        all_unique = list(by_mmsi.values())
+
+        # Step 1: Take the `effective_pool` (default 7) largest vessels by ship_length DESC, max_sog_knots DESC
+        sorted_by_size = sorted(
+            all_unique,
+            key=lambda x: (
+                int(x.get("ship_length") or 0),
+                float(x.get("max_sog_knots") or 0.0),
+            ),
+            reverse=True,
+        )
+        largest_pool_vessels = sorted_by_size[:effective_pool]
+
+        # Step 2: Take the top `effective_count` (default 5) from the largest pool
+        selected_vessels = largest_pool_vessels[:effective_count]
+
+        # Step 3: Sort the selected vessels in chronological order (earliest start_time first)
+        chronological_ships = sorted(
+            selected_vessels,
+            key=lambda x: str(x.get("start_time") or ""),
+        )
+
+        # Mapping of MMSI -> index in chronological story deck
+        story_mmsi_to_idx = {
+            int(s["mmsi"]): idx for idx, s in enumerate(chronological_ships)
+        }
+
+        # Step 4: Build all_unique_ships sorted chronologically by first appearance (first_start_time ASC)
+        all_unique_ships = []
+        for v in all_unique:
+            mmsi = int(v["mmsi"])
+            is_in_story = mmsi in story_mmsi_to_idx
+            v_copy = dict(v)
+            v_copy["in_story"] = is_in_story
+            v_copy["story_slide_idx"] = story_mmsi_to_idx.get(mmsi)
+            all_unique_ships.append(v_copy)
+
+        all_unique_ships.sort(
+            key=lambda x: str(x.get("first_start_time") or x.get("start_time") or "")
+        )
+
+        # Step 5: Build all_transits list of every passage in chronological running order (start_time ASC)
+        all_transits = []
+        for t in rows:
+            mmsi = int(t["mmsi"])
+            is_in_story = mmsi in story_mmsi_to_idx
+            name = t.get("vessel_name")
+            if name in (None, "", "Unknown", "Unknown Ship Name"):
+                name = "Unknown Vessel"
+            vtype = t.get("vessel_type") or "Unknown"
+            t_entry = {
+                "id": t.get("id"),
+                "mmsi": mmsi,
+                "vessel_name": name,
+                "vessel_type": vtype,
+                "vessel_class": t.get("vessel_class") or "Class A",
+                "call_sign": t.get("call_sign"),
+                "imo_number": t.get("imo_number"),
+                "ship_length": t.get("ship_length"),
+                "destination": t.get("destination"),
+                "start_time": t.get("start_time"),
+                "end_time": t.get("end_time"),
+                "duration_seconds": int(t.get("duration_seconds") or 0),
+                "max_sog_knots": round(float(t.get("max_sog_knots") or 0.0), 1),
+                "min_distance_km": round(float(t["min_distance_km"]), 2) if t.get("min_distance_km") is not None else None,
+                "was_moored": bool(t.get("was_moored")),
+                "is_live": bool(t.get("is_live")),
+                "in_story": is_in_story,
+                "story_slide_idx": story_mmsi_to_idx.get(mmsi),
+            }
+            all_transits.append(t_entry)
+
+        all_transits.sort(key=lambda x: str(x.get("start_time") or ""))
+
+        # Compute summary highlights across the selected ships (or all day's ships)
+        summary_pool = chronological_ships or all_unique
+        largest_ship = (
+            max(summary_pool, key=lambda x: int(x.get("ship_length") or 0))
+            if summary_pool
+            else None
+        )
+        fastest_ship = (
+            max(summary_pool, key=lambda x: float(x.get("max_sog_knots") or 0.0))
+            if summary_pool
+            else None
+        )
+        closest_candidates = [
+            x for x in summary_pool if x.get("min_distance_km") is not None
+        ]
+        closest_ship = (
+            min(closest_candidates, key=lambda x: float(x["min_distance_km"]))
+            if closest_candidates
+            else None
+        )
+
+        return {
+            "date": period_label,
+            "period": period_label,
+            "is_rolling_24h": is_rolling_24h,
+            "ship_count_setting": effective_count,
+            "largest_pool_setting": effective_pool,
+            "total_unique_vessels_day": len(all_unique),
+            "total_transits_day": len(rows),
+            "ships": chronological_ships,
+            "all_unique_ships": all_unique_ships,
+            "all_transits": all_transits,
+            "summary": {
+                "featured_count": len(chronological_ships),
+                "total_unique_vessels": len(all_unique),
+                "total_transits": len(rows),
+                "all_unique_ships": all_unique_ships,
+                "all_transits": all_transits,
+                "largest_ship": {
+                    "vessel_name": largest_ship["vessel_name"],
+                    "mmsi": largest_ship["mmsi"],
+                    "ship_length": largest_ship["ship_length"],
+                    "vessel_type": largest_ship["vessel_type"],
+                }
+                if largest_ship
+                else None,
+                "fastest_ship": {
+                    "vessel_name": fastest_ship["vessel_name"],
+                    "mmsi": fastest_ship["mmsi"],
+                    "max_sog_knots": fastest_ship["max_sog_knots"],
+                    "vessel_type": fastest_ship["vessel_type"],
+                }
+                if fastest_ship
+                else None,
+                "closest_ship": {
+                    "vessel_name": closest_ship["vessel_name"],
+                    "mmsi": closest_ship["mmsi"],
+                    "min_distance_km": closest_ship["min_distance_km"],
+                    "vessel_type": closest_ship["vessel_type"],
+                }
+                if closest_ship
+                else None,
+            },
+        }
+
+    async def purge_all(self) -> None:
+        """Delete all historical transits and concurrency records from SQLite."""
+        await self.conn.execute("DELETE FROM transits;")
+        await self.conn.execute("DELETE FROM hourly_concurrency;")
+        try:
+            await self.conn.execute(
+                "DELETE FROM sqlite_sequence WHERE name='transits';"
+            )
+        except Exception:  # noqa: BLE001
+            pass
+        await self.conn.commit()
+        _LOGGER.warning("🧹 Purged all records from SQLite database.")
+
+

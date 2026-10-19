@@ -1,0 +1,613 @@
+"""Stateful in-memory vessel transit tracker for Shipsy."""
+from __future__ import annotations
+
+import asyncio
+from collections import OrderedDict
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+import logging
+from typing import Any
+
+from .ais_constants import normalize_vessel_type
+from .config import Settings
+from .database import Database
+from .geofence import Geofence
+
+_LOGGER = logging.getLogger("shipsy.tracker")
+
+MAX_STATIC_CACHE_SIZE = 5000
+
+
+@dataclass
+class TransitSession:
+    """In-memory representation of an active vessel transit inside the geofence."""
+
+    mmsi: int
+    vessel_name: str | None
+    vessel_type: str | None
+    vessel_class: str
+    first_seen: datetime
+    last_seen: datetime
+    latitude: float
+    longitude: float
+    sog: float | None
+    cog: float | None
+    heading: float | None
+    nav_status_string: str
+    icon: str
+    max_sog: float
+    min_distance_km: float
+    current_distance_km: float
+    moored_seconds: float = 0.0
+    was_moored: bool = False
+    ping_count: int = 1
+    destination: str | None = None
+    eta: str | None = None
+    call_sign: str | None = None
+    imo_number: str | None = None
+    ship_length: int | None = None
+
+    def current_duration_seconds(self, ref_time: datetime | None = None) -> int:
+        """Return the transit duration in seconds up to last_seen (or ref_time if live)."""
+        end_ref = ref_time if ref_time and ref_time > self.last_seen else self.last_seen
+        return max(0, int(round((end_ref - self.first_seen).total_seconds())))
+
+    def to_live_dict(self, now: datetime | None = None) -> dict[str, Any]:
+        """Serialize active session for /api/live and the web dashboard."""
+        ref = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+        live_duration = max(0, int(round((ref - self.first_seen).total_seconds())))
+        idle_seconds = max(0, int(round((ref - self.last_seen).total_seconds())))
+
+        # Include ongoing moored time since last ping if currently below threshold
+        live_moored = self.moored_seconds
+        if self.sog is not None and self.sog < 0.5:
+            live_moored += max(0.0, (ref - self.last_seen).total_seconds())
+
+        return {
+            "mmsi": self.mmsi,
+            "vessel_name": self.vessel_name or "Unknown Vessel",
+            "vessel_type": self.vessel_type or "Unknown",
+            "vessel_class": self.vessel_class,
+            "latitude": round(self.latitude, 6),
+            "longitude": round(self.longitude, 6),
+            "sog": round(self.sog, 1) if self.sog is not None else None,
+            "cog": round(self.cog, 1) if self.cog is not None else None,
+            "heading": self.heading,
+            "nav_status_string": self.nav_status_string,
+            "icon": self.icon,
+            "first_seen": self.first_seen.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "last_seen": self.last_seen.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "spotted_time": self.last_seen.strftime("%Y-%m-%d %H:%M:%S"),
+            "duration_seconds": live_duration,
+            "idle_seconds": idle_seconds,
+            "max_sog_knots": round(self.max_sog, 1),
+            "min_distance_km": round(self.min_distance_km, 2),
+            "current_distance_km": round(self.current_distance_km, 2),
+            "was_moored": self.was_moored,
+            "moored_seconds": int(round(live_moored)),
+            "ping_count": self.ping_count,
+            "destination": self.destination,
+            "eta": self.eta,
+            "call_sign": self.call_sign,
+            "imo_number": self.imo_number,
+            "ship_length": self.ship_length,
+        }
+
+    def to_ha_vessel_dict(self) -> dict[str, Any]:
+        """Serialize active session into the exact format used by HA ais_ship_tracker."""
+        payload: dict[str, Any] = {
+            "name": self.vessel_name or "Unknown Ship Name",
+            "ship_name": self.vessel_name or "Unknown Ship Name",
+            "mmsi": self.mmsi,
+            "spotted_time": self.last_seen.strftime("%Y-%m-%d %H:%M:%S"),
+            "latitude": round(self.latitude, 6),
+            "longitude": round(self.longitude, 6),
+            "sog": round(self.sog, 1) if self.sog is not None else None,
+            "speed_knots": round(self.sog, 1) if self.sog is not None else None,
+            "cog": round(self.cog, 1) if self.cog is not None else None,
+            "course": round(self.cog, 1) if self.cog is not None else None,
+            "heading": self.heading,
+            "nav_status_string": self.nav_status_string,
+            "navigational_status": self.nav_status_string,
+            "vessel_class": self.vessel_class,
+            "icon": self.icon,
+            "min_distance_km": round(self.min_distance_km, 2),
+            "max_sog_knots": round(self.max_sog, 1),
+            "moored_seconds": int(round(self.moored_seconds)),
+        }
+        for key in (
+            "destination",
+            "eta",
+            "ship_length",
+            "imo_number",
+            "call_sign",
+            "vessel_type",
+        ):
+            val = getattr(self, key, None)
+            if val not in (None, ""):
+                payload[key] = val
+        return payload
+
+    def to_db_row(self) -> dict[str, Any]:
+        """Convert session into a completed transit dictionary for SQLite insertion."""
+        duration_sec = max(
+            0, int(round((self.last_seen - self.first_seen).total_seconds()))
+        )
+        return {
+            "mmsi": self.mmsi,
+            "vessel_name": self.vessel_name,
+            "vessel_type": self.vessel_type,
+            "vessel_class": self.vessel_class,
+            "call_sign": self.call_sign,
+            "imo_number": self.imo_number,
+            "ship_length": self.ship_length,
+            "destination": self.destination,
+            "start_time": self.first_seen.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "end_time": self.last_seen.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "duration_seconds": duration_sec,
+            "max_sog_knots": round(self.max_sog, 2),
+            "min_distance_km": round(self.min_distance_km, 3),
+            "was_moored": self.was_moored,
+            "moored_duration_seconds": int(round(self.moored_seconds)),
+        }
+
+
+class TransitTracker:
+    """Manages active transit sessions in memory and commits completed transits to SQLite."""
+
+    def __init__(
+        self,
+        settings: Settings,
+        database: Database,
+        geofence: Geofence,
+        photo_manager: Any = None,
+    ) -> None:
+        """Initialize the stateful transit tracker."""
+        self.settings = settings
+        self.db = database
+        self.geofence = geofence
+        self.photo_manager = photo_manager
+
+        self.active_transits: dict[int, TransitSession] = {}
+        self.static_cache: OrderedDict[int, dict[str, Any]] = OrderedDict()
+        self.last_passing_ship: dict[str, Any] | None = None
+
+        self.peak_concurrent: int = 0
+        self.peak_concurrent_timestamp: datetime | None = None
+        self._current_hour_bucket: str = ""
+        self._current_hour_peak: int = 0
+
+        # Diagnostic metrics
+        self.total_messages_received: int = 0
+        self.position_messages_processed: int = 0
+        self.outside_geofence_dropped: int = 0
+        self.completed_transits_flushed: int = 0
+        self.last_message_time: datetime | None = None
+        self.ingestor_status: str = "Starting"
+        self.ingestor_details: str = ""
+
+        # Live WebSocket subscribers
+        self._ws_subscribers: set[asyncio.Queue[dict[str, Any]]] = set()
+        self._lock = asyncio.Lock()
+
+    def subscribe_ws(self) -> asyncio.Queue[dict[str, Any]]:
+        """Register a WebSocket client queue for real-time updates."""
+        q: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=100)
+        self._ws_subscribers.add(q)
+        return q
+
+    def unsubscribe_ws(self, q: asyncio.Queue[dict[str, Any]]) -> None:
+        """Unregister a WebSocket client queue."""
+        self._ws_subscribers.discard(q)
+
+    def _broadcast_ws(self, event_type: str, data: dict[str, Any]) -> None:
+        """Push a non-blocking event to all connected WebSocket clients."""
+        if not self._ws_subscribers:
+            return
+        payload = {
+            "event": event_type,
+            "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "data": data,
+        }
+        for q in list(self._ws_subscribers):
+            if q.full():
+                try:
+                    q.get_nowait()
+                except asyncio.QueueEmpty:
+                    pass
+            try:
+                q.put_nowait(payload)
+            except asyncio.QueueFull:
+                pass
+
+    def merge_static_metadata(self, mmsi: int, updates: dict[str, Any]) -> dict[str, Any]:
+        """Update bounded static metadata cache and enrich any active transit in place."""
+        clean_updates = {
+            k: v
+            for k, v in updates.items()
+            if v not in (None, "", "Unknown", "Unknown Ship Name", "Unknown Vessel")
+        }
+        if "vessel_type" in clean_updates:
+            norm_type = normalize_vessel_type(clean_updates["vessel_type"])
+            if norm_type:
+                clean_updates["vessel_type"] = norm_type
+            else:
+                clean_updates.pop("vessel_type", None)
+        existing = self.static_cache.get(mmsi, {})
+        if clean_updates:
+            existing.update(clean_updates)
+            self.static_cache[mmsi] = existing
+            self.static_cache.move_to_end(mmsi)
+            while len(self.static_cache) > MAX_STATIC_CACHE_SIZE:
+                self.static_cache.popitem(last=False)
+
+        if mmsi in self.active_transits and clean_updates:
+            session = self.active_transits[mmsi]
+            if clean_updates.get("vessel_name"):
+                session.vessel_name = clean_updates["vessel_name"]
+            if clean_updates.get("vessel_type"):
+                session.vessel_type = clean_updates["vessel_type"]
+            for field_name in (
+                "vessel_class",
+                "destination",
+                "eta",
+                "call_sign",
+                "imo_number",
+                "ship_length",
+            ):
+                if clean_updates.get(field_name) is not None:
+                    setattr(session, field_name, clean_updates[field_name])
+
+        return existing
+
+    async def process_normalized_message(self, msg: dict[str, Any]) -> str:
+        """Process a single normalized AIS message dictionary.
+
+        Returns one of: 'static_only', 'filtered_out', 'dropped_outside',
+        'exited_flushed', 'entered', 'updated'.
+        """
+        async with self._lock:
+            self.total_messages_received += 1
+            now_utc = msg.get("timestamp")
+            if not isinstance(now_utc, datetime):
+                now_utc = datetime.now(timezone.utc)
+            else:
+                now_utc = now_utc.astimezone(timezone.utc)
+            self.last_message_time = now_utc
+
+            mmsi = int(msg["mmsi"])
+            str_mmsi = f"{mmsi:09d}"
+
+            # 1. Watchlist filter
+            watchlist = self.settings.watchlist_mmsis
+            if watchlist and str_mmsi not in watchlist and str(mmsi) not in watchlist:
+                return "filtered_out"
+
+            # 2. Class B filter
+            vessel_class = msg.get("vessel_class") or "Class A"
+            if vessel_class == "Class B" and not self.settings.include_class_b:
+                return "filtered_out"
+
+            # 3. Merge any static metadata present on the message
+            static_fields = {
+                "vessel_name": msg.get("vessel_name"),
+                "vessel_type": msg.get("vessel_type"),
+                "vessel_class": vessel_class,
+                "destination": msg.get("destination"),
+                "eta": msg.get("eta"),
+                "call_sign": msg.get("call_sign"),
+                "imo_number": msg.get("imo_number"),
+                "ship_length": msg.get("ship_length"),
+            }
+            known_static = self.merge_static_metadata(mmsi, static_fields)
+
+            lat = msg.get("latitude")
+            lon = msg.get("longitude")
+            if lat is None or lon is None:
+                return "static_only"
+
+            lat_f = float(lat)
+            lon_f = float(lon)
+            if not (-90.0 <= lat_f <= 90.0 and -180.0 <= lon_f <= 180.0):
+                return "filtered_out"
+
+            # 4. Evaluate Geofence
+            is_inside, is_clearly_outside, distance_km = self.geofence.evaluate(
+                lat_f, lon_f
+            )
+
+            if not is_inside:
+                # If this vessel is currently in an active session and has clearly exited the zone, flush it!
+                if mmsi in self.active_transits and is_clearly_outside:
+                    session = self.active_transits.pop(mmsi)
+                    await self._flush_session(session, reason="exited_geofence")
+                    return "exited_flushed"
+
+                self.outside_geofence_dropped += 1
+                return "dropped_outside"
+
+            # 5. Inside Geofence -> Create or Update TransitSession
+            self.position_messages_processed += 1
+            sog_val = msg.get("sog")
+            sog = float(sog_val) if sog_val is not None else None
+            cog_val = msg.get("cog")
+            cog = float(cog_val) if cog_val is not None else None
+            heading_val = msg.get("heading")
+            heading = float(heading_val) if heading_val is not None else None
+            nav_status_string = msg.get("nav_status_string") or "Not defined"
+            icon = msg.get("icon") or "mdi:ferry"
+            moored_threshold = float(self.settings.moored_sog_threshold_knots)
+
+            if mmsi not in self.active_transits:
+                # Check database history if static cache doesn't have name or type yet
+                if not known_static.get("vessel_name") or not known_static.get(
+                    "vessel_type"
+                ):
+                    db_meta = await self.db.lookup_vessel_metadata(mmsi)
+                    if db_meta:
+                        known_static = self.merge_static_metadata(mmsi, db_meta)
+
+                is_currently_moored = (
+                    sog is not None and sog < moored_threshold
+                ) or nav_status_string == "Moored"
+
+                session = TransitSession(
+                    mmsi=mmsi,
+                    vessel_name=known_static.get("vessel_name"),
+                    vessel_type=known_static.get("vessel_type"),
+                    vessel_class=known_static.get("vessel_class") or vessel_class,
+                    first_seen=now_utc,
+                    last_seen=now_utc,
+                    latitude=lat_f,
+                    longitude=lon_f,
+                    sog=sog,
+                    cog=cog,
+                    heading=heading,
+                    nav_status_string=nav_status_string,
+                    icon=icon,
+                    max_sog=sog if sog is not None else 0.0,
+                    min_distance_km=distance_km,
+                    current_distance_km=distance_km,
+                    moored_seconds=0.0,
+                    was_moored=bool(is_currently_moored),
+                    ping_count=1,
+                    destination=known_static.get("destination"),
+                    eta=known_static.get("eta"),
+                    call_sign=known_static.get("call_sign"),
+                    imo_number=known_static.get("imo_number"),
+                    ship_length=known_static.get("ship_length"),
+                )
+                self.active_transits[mmsi] = session
+                self.last_passing_ship = session.to_ha_vessel_dict()
+
+                if self.photo_manager is not None:
+                    is_dbg = self.photo_manager.is_debug_vessel(mmsi, session.vessel_name)
+                    self.photo_manager.schedule_ensure_photos(
+                        mmsi=mmsi,
+                        imo_number=session.imo_number,
+                        vessel_name=session.vessel_name,
+                        vessel_type=session.vessel_type,
+                        ship_length=session.ship_length,
+                        is_debug=is_dbg,
+                    )
+
+                await self._update_concurrency(now_utc)
+                _LOGGER.info(
+                    "🚢 Vessel entered zone: %s (MMSI: %s | Type: %s | Dist: %.2f km | SOG: %s kn)",
+                    session.vessel_name or "Unknown",
+                    mmsi,
+                    session.vessel_type or "Unknown",
+                    distance_km,
+                    sog if sog is not None else "N/A",
+                )
+                self._broadcast_ws("vessel_entered", session.to_live_dict(now_utc))
+                return "entered"
+
+            # Existing active transit session update
+            session = self.active_transits[mmsi]
+            delta_sec = max(0.0, (now_utc - session.last_seen).total_seconds())
+
+            # Accumulate moored_seconds if vessel speed is below threshold (< 0.5 knots)
+            effective_sog = sog if sog is not None else session.sog
+            if effective_sog is not None and effective_sog < moored_threshold:
+                session.moored_seconds += delta_sec
+                session.was_moored = True
+
+            if now_utc > session.last_seen:
+                session.last_seen = now_utc
+
+            session.latitude = lat_f
+            session.longitude = lon_f
+            if sog is not None:
+                session.sog = sog
+                if sog > session.max_sog:
+                    session.max_sog = sog
+            if cog is not None:
+                session.cog = cog
+            if heading is not None:
+                session.heading = heading
+            if nav_status_string and nav_status_string != "Not defined":
+                session.nav_status_string = nav_status_string
+                session.icon = icon
+
+            session.current_distance_km = distance_km
+            if distance_km < session.min_distance_km:
+                session.min_distance_km = distance_km
+
+            session.ping_count += 1
+
+            # Ensure latest static data is reflected
+            if known_static.get("vessel_name"):
+                session.vessel_name = known_static["vessel_name"]
+            if known_static.get("vessel_type"):
+                session.vessel_type = known_static["vessel_type"]
+            for field_name in (
+                "destination",
+                "eta",
+                "call_sign",
+                "imo_number",
+                "ship_length",
+            ):
+                if known_static.get(field_name) is not None:
+                    setattr(session, field_name, known_static[field_name])
+
+            if self.photo_manager is not None:
+                is_dbg = self.photo_manager.is_debug_vessel(mmsi, session.vessel_name)
+                self.photo_manager.schedule_ensure_photos(
+                    mmsi=mmsi,
+                    imo_number=session.imo_number,
+                    vessel_name=session.vessel_name,
+                    vessel_type=session.vessel_type,
+                    ship_length=session.ship_length,
+                    is_debug=is_dbg,
+                )
+
+            if (
+                self.last_passing_ship
+                and self.last_passing_ship.get("mmsi") == mmsi
+            ):
+                self.last_passing_ship = session.to_ha_vessel_dict()
+
+            self._broadcast_ws("vessel_updated", session.to_live_dict(now_utc))
+            return "updated"
+
+    async def _update_concurrency(self, now_utc: datetime) -> None:
+        """Track peak concurrent ships in memory and persist new hourly highs to SQLite."""
+        current_count = len(self.active_transits)
+        if current_count > self.peak_concurrent:
+            self.peak_concurrent = current_count
+            self.peak_concurrent_timestamp = now_utc
+
+        hour_bucket = now_utc.strftime("%Y-%m-%dT%H:00:00Z")
+        if hour_bucket != self._current_hour_bucket:
+            self._current_hour_bucket = hour_bucket
+            self._current_hour_peak = current_count
+            await self.db.record_concurrency_peak(current_count, now_utc)
+        elif current_count > self._current_hour_peak:
+            self._current_hour_peak = current_count
+            await self.db.record_concurrency_peak(current_count, now_utc)
+
+    async def _flush_session(self, session: TransitSession, reason: str) -> int:
+        """Persist a completed transit session to SQLite."""
+        row = session.to_db_row()
+        row_id = await self.db.insert_transit(row)
+        self.completed_transits_flushed += 1
+        _LOGGER.info(
+            "✅ Flushed transit #%d (%s): %s (MMSI: %s | Duration: %ds | Max SOG: %.1f kn | CPA: %.2f km | Moored: %ds)",
+            row_id,
+            reason,
+            session.vessel_name or "Unknown",
+            session.mmsi,
+            row["duration_seconds"],
+            row["max_sog_knots"],
+            row["min_distance_km"],
+            row["moored_duration_seconds"],
+        )
+        self._broadcast_ws(
+            "transit_completed",
+            {**row, "id": row_id, "reason": reason},
+        )
+        return row_id
+
+    async def sweep_expired_sessions(
+        self, now: datetime | None = None
+    ) -> list[dict[str, Any]]:
+        """Flush and remove any active transit sessions that have timed out."""
+        async with self._lock:
+            ref = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+            timeout_delta = timedelta(
+                minutes=float(self.settings.session_timeout_minutes)
+            )
+            expired_mmsis = [
+                mmsi
+                for mmsi, session in self.active_transits.items()
+                if (ref - session.last_seen) >= timeout_delta
+            ]
+
+            flushed: list[dict[str, Any]] = []
+            for mmsi in expired_mmsis:
+                session = self.active_transits.pop(mmsi)
+                row_id = await self._flush_session(session, reason="inactivity_timeout")
+                flushed.append({**session.to_db_row(), "id": row_id})
+
+            return flushed
+
+    async def fast_forward_active(self, minutes: float = 5.0) -> int:
+        """Fast-forward all active sessions in time by `minutes` (for debug simulation)."""
+        async with self._lock:
+            delta = timedelta(minutes=float(minutes))
+            delta_sec = delta.total_seconds()
+            moored_threshold = float(self.settings.moored_sog_threshold_knots)
+            now_utc = datetime.now(timezone.utc)
+
+            for session in self.active_transits.values():
+                session.first_seen = session.first_seen - delta
+                session.last_seen = now_utc
+                if (
+                    session.sog is not None and session.sog < moored_threshold
+                ) or session.nav_status_string == "Moored":
+                    session.moored_seconds += delta_sec
+                    session.was_moored = True
+                session.ping_count += 1
+
+            return len(self.active_transits)
+
+    async def purge_all_memory(self) -> None:
+        """Clear all active sessions, caches, and counters in memory."""
+        async with self._lock:
+            self.active_transits.clear()
+            self.static_cache.clear()
+            self.last_passing_ship = None
+            self.peak_concurrent = 0
+            self.peak_concurrent_timestamp = None
+            self._current_hour_bucket = ""
+            self._current_hour_peak = 0
+            self.total_messages_received = 0
+            self.position_messages_processed = 0
+            self.outside_geofence_dropped = 0
+            self.completed_transits_flushed = 0
+            self.last_message_time = None
+            self._broadcast_ws("purged", {})
+
+    async def flush_all_active(self, reason: str = "shutdown") -> int:
+        """Flush all currently active sessions to SQLite (e.g. on container shutdown)."""
+        async with self._lock:
+            count = 0
+            for mmsi in list(self.active_transits.keys()):
+                session = self.active_transits.pop(mmsi)
+                await self._flush_session(session, reason=reason)
+                count += 1
+            return count
+
+    def get_live_snapshot(self, now: datetime | None = None) -> dict[str, Any]:
+        """Return a snapshot of all currently active vessels inside the geofence."""
+        ref = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+        vessels = [
+            session.to_live_dict(ref)
+            for session in sorted(
+                self.active_transits.values(),
+                key=lambda s: s.first_seen,
+                reverse=True,
+            )
+        ]
+        return {
+            "count": len(vessels),
+            "peak_concurrent_session": self.peak_concurrent,
+            "vessels": vessels,
+            "last_passing_ship": self.last_passing_ship,
+            "geofence": self.geofence.describe(),
+            "ingestion": {
+                "mode": self.settings.ingest_mode.upper(),
+                "status": self.ingestor_status,
+                "details": self.ingestor_details,
+                "total_messages_received": self.total_messages_received,
+                "position_messages_processed": self.position_messages_processed,
+                "outside_geofence_dropped": self.outside_geofence_dropped,
+                "completed_transits_flushed": self.completed_transits_flushed,
+                "last_message_time": (
+                    self.last_message_time.strftime("%Y-%m-%dT%H:%M:%SZ")
+                    if self.last_message_time
+                    else None
+                ),
+            },
+        }

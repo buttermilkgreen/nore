@@ -1,0 +1,23 @@
+# Byte-compiled / cache
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Local environment & SQLite data
+.env
+data/
+*.db
+*.db-shm
+*.db-wal
+
+# Local HA reference folder (optional: remove this line if you want reference/ in the repo)
+reference/
+
+# macOS
+.DS_Store

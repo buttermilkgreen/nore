@@ -1,0 +1,52 @@
+services:
+  shipsy:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: shipsy:latest
+    container_name: shipsy
+    restart: unless-stopped
+    ports:
+      - "${PORT:-8000}:8000"
+      - "${STREAM_PORT:-5001}:${STREAM_PORT:-5001}/udp"
+      - "${STREAM_PORT:-5001}:${STREAM_PORT:-5001}/tcp"
+    volumes:
+      - ./data:/data
+    environment:
+      # Ingestion Mode: AUTO (UDP + TCP + HTTP + MQTT auto-discovery), MQTT, UDP, TCP_LISTEN, or TCP_CONNECT
+      INGEST_MODE: ${INGEST_MODE:-AUTO}
+
+      # MQTT Broker Settings (Home Assistant Mosquitto or Standalone Broker)
+      MQTT_HOST: ${MQTT_HOST:-auto}
+      MQTT_PORT: ${MQTT_PORT:-1883}
+      MQTT_USERNAME: ${MQTT_USERNAME:-}
+      MQTT_PASSWORD: ${MQTT_PASSWORD:-}
+      MQTT_TOPIC: ${MQTT_TOPIC:-ais/#, aiscatcher/#}
+
+      # Direct AIS-catcher UDP / TCP Stream Settings
+      STREAM_HOST: ${STREAM_HOST:-0.0.0.0}
+      STREAM_PORT: ${STREAM_PORT:-5001}
+
+      # Geofence Settings: AUTO, RADIUS, BBOX, or NONE
+      GEOFENCE_MODE: ${GEOFENCE_MODE:-RADIUS}
+      HOME_LAT: ${HOME_LAT:-51.0500}
+      HOME_LON: ${HOME_LON:-1.5000}
+      RADIUS_KM: ${RADIUS_KM:-15.0}
+
+      # Bounding Box Settings (Used when GEOFENCE_MODE=BBOX)
+      LAT_MIN: ${LAT_MIN:-}
+      LAT_MAX: ${LAT_MAX:-}
+      LON_MIN: ${LON_MIN:-}
+      LON_MAX: ${LON_MAX:-}
+
+      # Session & Filtering Settings
+      SESSION_TIMEOUT_MINUTES: ${SESSION_TIMEOUT_MINUTES:-15}
+      MOORED_SOG_THRESHOLD_KNOTS: ${MOORED_SOG_THRESHOLD_KNOTS:-0.5}
+      INCLUDE_CLASS_B: ${INCLUDE_CLASS_B:-true}
+      VESSEL_WATCHLIST: ${VESSEL_WATCHLIST:-}
+
+      # Storage, Logging & Debug Simulator (set ENABLE_DEBUG=false in production)
+      DB_PATH: /data/ais_records.db
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      ENABLE_DEBUG: ${ENABLE_DEBUG:-false}
+

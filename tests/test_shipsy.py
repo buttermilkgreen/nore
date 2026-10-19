@@ -1,0 +1,979 @@
+"""Automated tests for Shipsy geofencing, ingestion, stateful transit tracker, SQLite storage, and API."""
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime, timedelta, timezone
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+from app.config import Settings
+from app.database import Database
+from app.geofence import Geofence
+from app.ingestor import IngestionManager, extract_ais_messages
+from app.photos import PhotoManager
+from app.tracker import TransitTracker
+
+
+class TestShipsyCore(unittest.IsolatedAsyncioTestCase):
+    """Comprehensive unit and integration tests for Shipsy."""
+
+    def test_haversine_and_radial_geofence(self) -> None:
+        """Verify Haversine distance and radial geofence filtering."""
+        settings = Settings(
+            GEOFENCE_MODE="RADIUS",
+            HOME_LAT=51.0500,
+            HOME_LON=1.5000,
+            RADIUS_KM=10.0,
+            EXIT_HYSTERESIS_FACTOR=1.05,
+        )
+        geo = Geofence(settings)
+
+        # Exact home point -> 0.0 km, inside
+        inside, clearly_out, dist = geo.evaluate(51.0500, 1.5000)
+        self.assertTrue(inside)
+        self.assertFalse(clearly_out)
+        self.assertAlmostEqual(dist, 0.0, places=4)
+
+        # ~5.5 km north -> inside
+        inside2, clearly_out2, dist2 = geo.evaluate(51.1000, 1.5000)
+        self.assertTrue(inside2)
+        self.assertFalse(clearly_out2)
+        self.assertTrue(5.0 < dist2 < 6.0)
+
+        # ~22 km north -> outside and clearly outside hysteresis
+        inside3, clearly_out3, dist3 = geo.evaluate(51.2500, 1.5000)
+        self.assertFalse(inside3)
+        self.assertTrue(clearly_out3)
+        self.assertTrue(dist3 > 20.0)
+
+    def test_bbox_geofence(self) -> None:
+        """Verify bounding box geofence mode and CPA calculation to box centre."""
+        settings = Settings(
+            GEOFENCE_MODE="BBOX",
+            LAT_MIN=50.90,
+            LAT_MAX=51.20,
+            LON_MIN=1.20,
+            LON_MAX=1.80,
+        )
+        geo = Geofence(settings)
+
+        inside, _, dist = geo.evaluate(51.05, 1.50)
+        self.assertTrue(inside)
+        self.assertAlmostEqual(dist, 0.0, places=1)
+
+        outside, clearly_out, _ = geo.evaluate(51.50, 1.50)
+        self.assertFalse(outside)
+        self.assertTrue(clearly_out)
+
+    def test_extract_ais_messages_formats(self) -> None:
+        """Verify normalization of AIS-catcher JSON, wrapped msgs array, and AISStream schemas."""
+        # 1. AIS-catcher native JSON with numeric shiptype (70 = Cargo Ship) and rxtime
+        raw_aiscatcher = json.dumps(
+            {
+                "mmsi": 235001122,
+                "shipname": "DOVER HIGHWAY@@@",
+                "shiptype": 70,
+                "lat": 51.051,
+                "lon": 1.502,
+                "speed": 14.3,
+                "course": 245.0,
+                "heading": 244,
+                "status": 0,
+                "rxtime": "20261018123000",
+            }
+        )
+        msgs = extract_ais_messages(raw_aiscatcher)
+        self.assertEqual(len(msgs), 1)
+        m = msgs[0]
+        self.assertEqual(m["mmsi"], 235001122)
+        self.assertEqual(m["vessel_name"], "DOVER HIGHWAY")
+        self.assertEqual(m["vessel_type"], "Cargo Ship")
+        self.assertAlmostEqual(m["latitude"], 51.051)
+        self.assertAlmostEqual(m["longitude"], 1.502)
+        self.assertAlmostEqual(m["sog"], 14.3)
+        self.assertAlmostEqual(m["cog"], 245.0)
+        self.assertEqual(m["nav_status_string"], "Under way using engine")
+        self.assertEqual(
+            m["timestamp"], datetime(2026, 10, 18, 12, 30, 0, tzinfo=timezone.utc)
+        )
+
+        # 2. AIS-catcher JSON_FULL batch wrapper {"protocol": "jsonais", "msgs": [...]}
+        wrapped = json.dumps(
+            {
+                "protocol": "jsonais",
+                "msgs": [
+                    {
+                        "mmsi": 211998877,
+                        "lat": 51.06,
+                        "lon": 1.51,
+                        "sog": 0.2,
+                        "cog": 10.0,
+                    },
+                    {"mmsi": 211998877, "shipname": "NORDIC TUG", "shiptype": 52},
+                ],
+            }
+        )
+        batch = extract_ais_messages(wrapped)
+        self.assertEqual(len(batch), 2)
+        self.assertAlmostEqual(batch[0]["sog"], 0.2)
+        self.assertEqual(batch[1]["vessel_name"], "NORDIC TUG")
+        self.assertEqual(batch[1]["vessel_type"], "Tug")
+        self.assertIsNone(batch[1]["latitude"])
+
+    async def test_stateful_transit_lifecycle_and_sqlite_persistence(self) -> None:
+        """Verify full in-memory session lifecycle, moored duration, CPA, concurrency, and SQLite flush."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_file = Path(tmpdir) / "test_ais.db"
+            settings = Settings(
+                DB_PATH=str(db_file),
+                GEOFENCE_MODE="RADIUS",
+                HOME_LAT=51.0500,
+                HOME_LON=1.5000,
+                RADIUS_KM=10.0,
+                SESSION_TIMEOUT_MINUTES=15.0,
+                MOORED_SOG_THRESHOLD_KNOTS=0.5,
+            )
+            db = Database(settings.db_path)
+            await db.connect()
+            try:
+                geo = Geofence(settings)
+                tracker = TransitTracker(settings, db, geo)
+
+                t0 = datetime(2026, 10, 18, 10, 0, 0, tzinfo=timezone.utc)
+
+                # 1. Ping outside geofence from unknown vessel -> dropped
+                res_out = await tracker.process_normalized_message(
+                    {
+                        "mmsi": 999999999,
+                        "vessel_name": "DISTANT SHIP",
+                        "vessel_type": "Tanker",
+                        "latitude": 52.0000,
+                        "longitude": 2.5000,
+                        "sog": 12.0,
+                        "cog": 90.0,
+                        "timestamp": t0,
+                    }
+                )
+                self.assertEqual(res_out, "dropped_outside")
+                self.assertEqual(len(tracker.active_transits), 0)
+
+                # 2. Vessel 1 enters geofence at t0 (~3.3 km away, speed 11.5 kn)
+                res_enter = await tracker.process_normalized_message(
+                    {
+                        "mmsi": 235111222,
+                        "vessel_name": "PRIDE OF KENT",
+                        "vessel_type": "Passenger Ship",
+                        "latitude": 51.0800,
+                        "longitude": 1.5000,
+                        "sog": 11.5,
+                        "cog": 180.0,
+                        "timestamp": t0,
+                    }
+                )
+                self.assertEqual(res_enter, "entered")
+                self.assertEqual(len(tracker.active_transits), 1)
+
+                # 3. Vessel 1 approaches closer at t0 + 5m (0.0 km CPA, faster 16.4 kn)
+                t1 = t0 + timedelta(minutes=5)
+                await tracker.process_normalized_message(
+                    {
+                        "mmsi": 235111222,
+                        "latitude": 51.0500,
+                        "longitude": 1.5000,
+                        "sog": 16.4,
+                        "cog": 180.0,
+                        "timestamp": t1,
+                    }
+                )
+
+                # 4. Vessel 1 slows down and moors (sog < 0.5 kn) from t1 -> t2 (600s) and t2 -> t3 (480s)
+                t2 = t1 + timedelta(minutes=10)
+                await tracker.process_normalized_message(
+                    {
+                        "mmsi": 235111222,
+                        "latitude": 51.0502,
+                        "longitude": 1.5002,
+                        "sog": 0.2,
+                        "cog": 180.0,
+                        "timestamp": t2,
+                    }
+                )
+                t3 = t2 + timedelta(minutes=8)
+                await tracker.process_normalized_message(
+                    {
+                        "mmsi": 235111222,
+                        "latitude": 51.0502,
+                        "longitude": 1.5002,
+                        "sog": 0.1,
+                        "cog": 180.0,
+                        "timestamp": t3,
+                    }
+                )
+
+                session = tracker.active_transits[235111222]
+                self.assertAlmostEqual(session.max_sog, 16.4)
+                self.assertAlmostEqual(session.min_distance_km, 0.0, places=2)
+                self.assertTrue(session.was_moored)
+                self.assertAlmostEqual(session.moored_seconds, 1080.0)
+
+                # 5. Vessel 2 enters simultaneously at t3 -> Peak concurrency becomes 2!
+                await tracker.process_normalized_message(
+                    {
+                        "mmsi": 235333444,
+                        "vessel_name": "HARBOUR PILOT",
+                        "vessel_type": "Pilot Vessel",
+                        "latitude": 51.0550,
+                        "longitude": 1.5050,
+                        "sog": 22.8,
+                        "cog": 45.0,
+                        "timestamp": t3,
+                    }
+                )
+                self.assertEqual(len(tracker.active_transits), 2)
+                self.assertEqual(tracker.peak_concurrent, 2)
+
+                # 6. Vessel 2 leaves the geofence at t3 + 4m -> immediately flushed to SQLite
+                t4 = t3 + timedelta(minutes=4)
+                exit_res = await tracker.process_normalized_message(
+                    {
+                        "mmsi": 235333444,
+                        "latitude": 51.3000,
+                        "longitude": 1.5050,
+                        "sog": 20.0,
+                        "cog": 45.0,
+                        "timestamp": t4,
+                    }
+                )
+                self.assertEqual(exit_res, "exited_flushed")
+                self.assertNotIn(235333444, tracker.active_transits)
+                self.assertEqual(len(tracker.active_transits), 1)
+
+                # 7. Vessel 1 goes silent for 16 minutes -> flushed by sweep_expired_sessions
+                t5 = t3 + timedelta(minutes=16)
+                flushed = await tracker.sweep_expired_sessions(now=t5)
+                self.assertEqual(len(flushed), 1)
+                self.assertEqual(len(tracker.active_transits), 0)
+
+                # 8. Verify SQLite counts and leaderboards
+                counts = await db.get_counts(now=t5)
+                self.assertEqual(counts["today"], 2)
+                self.assertEqual(counts["all_time"], 2)
+                self.assertEqual(counts["breakdown"]["all_time"]["unique_vessels"], 2)
+
+                lb = await db.get_leaderboards(limit=10)
+                self.assertEqual(lb["peak_concurrency"]["all_time_peak"], 2)
+                self.assertEqual(
+                    lb["fastest_transits"][0]["vessel_name"], "HARBOUR PILOT"
+                )
+                self.assertAlmostEqual(
+                    lb["fastest_transits"][0]["max_sog_knots"], 22.8
+                )
+                self.assertEqual(
+                    lb["longest_moored_vessels"][0]["vessel_name"], "PRIDE OF KENT"
+                )
+                self.assertEqual(
+                    lb["longest_moored_vessels"][0]["moored_duration_seconds"], 1080
+                )
+            finally:
+                await db.close()
+
+    async def test_udp_and_tcp_ingestion_streams(self) -> None:
+        """Verify UDP datagram protocol and TCP stream reader ingestion from AIS-catcher."""
+        from app.ingestor import _UDPStreamProtocol
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_file = Path(tmpdir) / "stream_test.db"
+            settings = Settings(
+                INGEST_MODE="MQTT",
+                MQTT_HOST="disabled",
+                DB_PATH=str(db_file),
+                GEOFENCE_MODE="RADIUS",
+                HOME_LAT=51.0500,
+                HOME_LON=1.5000,
+                RADIUS_KM=15.0,
+            )
+            db = Database(settings.db_path)
+            await db.connect()
+            geo = Geofence(settings)
+            tracker = TransitTracker(settings, db, geo)
+            ingestor = IngestionManager(settings, tracker)
+
+            try:
+                # 1. Feed a TCP NDJSON stream into _handle_tcp_client_stream
+                reader = asyncio.StreamReader()
+                tcp_msg = (
+                    json.dumps(
+                        {
+                            "mmsi": 235777888,
+                            "shipname": "TCP VOYAGER",
+                            "shiptype": 80,
+                            "lat": 51.052,
+                            "lon": 1.502,
+                            "speed": 13.7,
+                            "course": 110.0,
+                        }
+                    )
+                    + "\n"
+                )
+                reader.feed_data(tcp_msg.encode("utf-8"))
+                reader.feed_eof()
+
+                class _DummyWriter:
+                    def get_extra_info(self, name: str) -> str:
+                        return "127.0.0.1:5001"
+
+                    def close(self) -> None:
+                        pass
+
+                    async def wait_closed(self) -> None:
+                        pass
+
+                await ingestor._handle_tcp_client_stream(reader, _DummyWriter())  # type: ignore[arg-type]
+
+                # 2. Feed a UDP datagram into _UDPStreamProtocol
+                udp_proto = _UDPStreamProtocol(ingestor)
+                udp_msg = json.dumps(
+                    {
+                        "mmsi": 235888999,
+                        "shipname": "UDP MARINER",
+                        "shiptype": 30,
+                        "lat": 51.055,
+                        "lon": 1.505,
+                        "speed": 8.4,
+                        "course": 210.0,
+                    }
+                )
+                udp_proto.datagram_received(
+                    udp_msg.encode("utf-8"), ("127.0.0.1", 55123)
+                )
+                await asyncio.sleep(0.05)
+
+                snapshot = tracker.get_live_snapshot()
+                self.assertEqual(snapshot["count"], 2)
+                names = {v["vessel_name"] for v in snapshot["vessels"]}
+                self.assertEqual(names, {"TCP VOYAGER", "UDP MARINER"})
+            finally:
+                await ingestor.stop()
+                await db.close()
+
+    async def test_photo_manager_three_images_and_library_stats(self) -> None:
+        """Verify 3 images per vessel are saved to disk and library stats/purge work in low environments."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_file = Path(tmpdir) / "photos_test.db"
+            photos_dir = Path(tmpdir) / "photos"
+            db = Database(str(db_file))
+            await db.connect()
+            try:
+                pm = PhotoManager(db, photos_dir=str(photos_dir))
+                saved = await pm.ensure_photos_for_vessel(
+                    mmsi=235991122,
+                    imo_number="9999999",
+                    vessel_name="DEBUG TITAN",
+                    vessel_type="Cargo Ship",
+                    ship_length=320,
+                    allow_network=False,
+                )
+                self.assertEqual(len(saved), 3)
+                self.assertTrue(pm.has_complete_photo_set(235991122))
+
+                for idx in (1, 2, 3):
+                    found = pm.find_photo_file(235991122, idx)
+                    self.assertIsNotNone(found)
+                    self.assertTrue(found.exists())  # type: ignore[union-attr]
+
+                stats = pm.get_library_stats()
+                self.assertEqual(stats["total_images"], 3)
+                self.assertEqual(stats["vessels_with_photos"], 1)
+                self.assertGreater(stats["total_bytes"], 500)
+
+                deleted = await pm.purge_all_photos()
+                self.assertEqual(deleted, 3)
+                stats_after = pm.get_library_stats()
+                self.assertEqual(stats_after["total_images"], 0)
+            finally:
+                await db.close()
+
+    async def test_daily_ship_report_selection_and_chronological_ordering(self) -> None:
+        """Verify Daily Ship Report selects top 5 of 7 largest vessels and orders them chronologically (earliest first)."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_file = Path(tmpdir) / "daily_report.db"
+            db = Database(str(db_file))
+            await db.connect()
+            try:
+                # Default UI settings: 5 ships from top 7 largest pool
+                ui_cfg = await db.get_ui_settings()
+                self.assertEqual(ui_cfg["daily_report_ship_count"], 5)
+                self.assertEqual(ui_cfg["daily_report_largest_pool"], 7)
+
+                # Insert 9 vessels on 2026-10-18 with staggered start times and lengths
+                vessels = [
+                    # (mmsi, name, length, hour, sog, cpa)
+                    (235000001, "TINY LAUNCH", 18, 6, 12.0, 0.5),         # 06:00 (9th largest - excluded)
+                    (235000002, "MEGA CONTAINER", 399, 14, 19.5, 1.2),    # 14:00 (1st largest - selected)
+                    (235000003, "COASTAL TUG", 34, 7, 9.5, 0.4),          # 07:00 (8th largest - excluded)
+                    (235000004, "MORNING FERRY", 215, 8, 17.0, 0.8),      # 08:00 (5th largest - selected, earliest!)
+                    (235000005, "NOON TANKER", 330, 12, 13.2, 1.5),       # 12:00 (2nd largest - selected)
+                    (235000006, "DREDGER ALPHA", 130, 9, 6.0, 0.9),       # 09:00 (7th largest - in pool of 7, but #7 > top 5)
+                    (235000007, "BULK CARRIER", 290, 10, 14.1, 1.1),      # 10:00 (3rd largest - selected)
+                    (235000008, "RO-RO EXPRESS", 250, 16, 21.0, 0.6),     # 16:00 (4th largest - selected)
+                    (235000009, "FRIGATE", 160, 11, 24.0, 2.0),           # 11:00 (6th largest - in pool of 7, but #6 > top 5)
+                ]
+                for mmsi, name, length, hr, sog, cpa in vessels:
+                    await db.insert_transit(
+                        {
+                            "mmsi": mmsi,
+                            "vessel_name": name,
+                            "vessel_type": "Cargo Ship",
+                            "vessel_class": "Class A",
+                            "imo_number": f"9{mmsi % 1000000:06d}",
+                            "ship_length": length,
+                            "destination": "BRISTOL",
+                            "start_time": f"2026-10-18T{hr:02d}:00:00Z",
+                            "end_time": f"2026-10-18T{hr:02d}:30:00Z",
+                            "duration_seconds": 1800,
+                            "max_sog_knots": sog,
+                            "min_distance_km": cpa,
+                            "was_moored": False,
+                            "moored_duration_seconds": 0,
+                        }
+                    )
+
+                report = await db.get_daily_report(target_date="2026-10-18")
+                self.assertEqual(report["total_unique_vessels_day"], 9)
+                ships = report["ships"]
+                self.assertEqual(len(ships), 5)
+
+                # Verify the 5 largest vessels were chosen (215m, 250m, 290m, 330m, 399m)
+                selected_names = [s["vessel_name"] for s in ships]
+                self.assertEqual(
+                    selected_names,
+                    [
+                        "MORNING FERRY",   # 08:00 UTC (215m)
+                        "BULK CARRIER",    # 10:00 UTC (290m)
+                        "NOON TANKER",     # 12:00 UTC (330m)
+                        "MEGA CONTAINER",  # 14:00 UTC (399m)
+                        "RO-RO EXPRESS",   # 16:00 UTC (250m)
+                    ],
+                )
+
+                # Verify chronological playback order (start_time ascending)
+                start_times = [s["start_time"] for s in ships]
+                self.assertEqual(start_times, sorted(start_times))
+
+                # Update frontend config to include 3 ships and verify persistence
+                await db.update_ui_settings({"daily_report_ship_count": 3})
+                report_3 = await db.get_daily_report(target_date="2026-10-18")
+                self.assertEqual(len(report_3["ships"]), 3)
+                self.assertEqual(
+                    [s["vessel_name"] for s in report_3["ships"]],
+                    ["BULK CARRIER", "NOON TANKER", "MEGA CONTAINER"],
+                )
+            finally:
+                await db.close()
+
+    def test_debug_svg_xml_validity(self) -> None:
+        """Verify all 3 generated SVG cards (including photo 3 with '& RADAR') parse as 100% valid XML."""
+        import xml.etree.ElementTree as ET
+
+        for idx in (1, 2, 3):
+            svg_bytes = PhotoManager._generate_vessel_photo_svg(
+                mmsi=538008523,
+                photo_index=idx,
+                vessel_name="ION M &amp; TEST",
+                vessel_type="Tanker & Chemical",
+                imo_number="9864344",
+                ship_length=183,
+            )
+            # Must parse without xml.etree.ElementTree.ParseError
+            root = ET.fromstring(svg_bytes)
+            self.assertEqual(root.tag, "{http://www.w3.org/2000/svg}svg")
+
+    async def test_genuine_vs_debug_ship_photos(self) -> None:
+        """Verify genuine ships never receive SVG cards, while debug ships do receive vector cards."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_file = Path(tmpdir) / "test_iso.db"
+            photos_dir = Path(tmpdir) / "photos"
+            db = Database(str(db_file))
+            await db.connect()
+            try:
+                pm = PhotoManager(db, photos_dir=str(photos_dir))
+
+                # 1. Real ship with no network access -> must NOT get SVG placeholder
+                await pm.ensure_photos_for_vessel(
+                    mmsi=538008523,
+                    imo_number="9864344",
+                    vessel_name="ION M",
+                    vessel_type="Tanker",
+                    ship_length=183,
+                    allow_network=False,
+                    is_debug=False,
+                )
+                # Genuine ship must not have SVG files on disk
+                real_files = pm.get_existing_files(538008523, allow_svg=False)
+                all_files = pm.get_existing_files(538008523, allow_svg=True)
+                self.assertEqual(len(real_files), 0)
+                self.assertEqual(len(all_files), 0)
+                self.assertFalse(pm.has_complete_photo_set(538008523, is_debug=False))
+
+                # 2. Debug ship -> receives 3 valid SVG cards
+                await pm.ensure_photos_for_vessel(
+                    mmsi=235081100,
+                    imo_number="9460887",
+                    vessel_name="SEVERN SPIRIT",
+                    vessel_type="Passenger Ship",
+                    ship_length=213,
+                    allow_network=False,
+                    is_debug=True,
+                )
+                self.assertTrue(pm.has_complete_photo_set(235081100, is_debug=True))
+                # Photo 3 must exist and be valid XML
+                p3 = pm.find_photo_file(235081100, 3, is_debug=True)
+                self.assertIsNotNone(p3)
+                self.assertTrue(p3.exists())  # type: ignore[union-attr]
+            finally:
+                await db.close()
+
+    async def test_rolling_7d_counts_and_24h_story_report(self) -> None:
+        """Verify rolling 7-day counts cross Monday boundaries and 24h story includes active live vessels."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_file = Path(tmpdir) / "rolling_test.db"
+            db = Database(str(db_file))
+            await db.connect()
+            try:
+                # Reference time: Monday morning at 09:00 UTC
+                ref_monday = datetime(2026, 10, 19, 9, 0, 0, tzinfo=timezone.utc)
+
+                # 1. Ship transit from Sunday night (12h ago, within 24h & within 7d)
+                await db.insert_transit(
+                    {
+                        "mmsi": 538008523,
+                        "vessel_name": "ION M",
+                        "vessel_type": "Tanker",
+                        "vessel_class": "Class A",
+                        "imo_number": "9864344",
+                        "ship_length": 183,
+                        "destination": "BRISTOL",
+                        "start_time": "2026-10-18T20:30:00Z",
+                        "end_time": "2026-10-18T20:45:00Z",
+                        "duration_seconds": 900,
+                        "max_sog_knots": 12.5,
+                        "min_distance_km": 1.2,
+                        "was_moored": False,
+                        "moored_duration_seconds": 0,
+                    }
+                )
+
+                # 2. Ship transit from 4 days ago (Thursday Oct 15 - inside 7d, outside 24h)
+                await db.insert_transit(
+                    {
+                        "mmsi": 235081100,
+                        "vessel_name": "SEVERN SPIRIT",
+                        "vessel_type": "Passenger Ship",
+                        "vessel_class": "Class A",
+                        "imo_number": "9460887",
+                        "ship_length": 213,
+                        "destination": "BRISTOL",
+                        "start_time": "2026-10-15T10:00:00Z",
+                        "end_time": "2026-10-15T10:30:00Z",
+                        "duration_seconds": 1800,
+                        "max_sog_knots": 15.0,
+                        "min_distance_km": 0.8,
+                        "was_moored": False,
+                        "moored_duration_seconds": 0,
+                    }
+                )
+
+                # Verify get_counts on Monday morning
+                counts = await db.get_counts(now=ref_monday)
+                # Today (Monday 00:00 - 09:00) has 0 transits
+                self.assertEqual(counts["today"], 0)
+                self.assertEqual(counts["breakdown"]["today"]["unique_vessels"], 0)
+                # Past 7 days includes Sunday night and Thursday -> 2 transits, 2 unique vessels
+                self.assertEqual(counts["this_week"], 2)
+                self.assertEqual(counts["breakdown"]["this_week"]["unique_vessels"], 2)
+                # Past 24h has 1 transit (Sunday night)
+                self.assertEqual(counts["past_24h"], 1)
+                self.assertEqual(counts["story_preview"]["preview_mmsi"], 538008523)
+
+                # Test 24-hour story report with an active live session
+                active_live = [
+                    {
+                        "mmsi": 235092211,
+                        "vessel_name": "AVONMOUTH TRADER",
+                        "vessel_type": "Cargo Ship",
+                        "vessel_class": "Class A",
+                        "imo_number": "9811012",
+                        "ship_length": 294,
+                        "destination": "AVONMOUTH",
+                        "first_seen": "2026-10-19T08:50:00Z",
+                        "last_seen": "2026-10-19T08:55:00Z",
+                        "duration_seconds": 300,
+                        "sog": 11.8,
+                        "max_sog_knots": 11.8,
+                        "min_distance_km": 0.5,
+                        "was_moored": False,
+                        "moored_seconds": 0,
+                    }
+                ]
+
+                report = await db.get_daily_report(active_sessions=active_live)
+                self.assertEqual(report["period"], "Last 24 Hours")
+                self.assertTrue(report["is_rolling_24h"])
+                # 2 featured vessels: ION M (past) and AVONMOUTH TRADER (live)
+                ships = report["ships"]
+                self.assertEqual(len(ships), 2)
+
+                live_ship = next(s for s in ships if s["mmsi"] == 235092211)
+                self.assertTrue(live_ship["is_live"])
+
+                past_ship = next(s for s in ships if s["mmsi"] == 538008523)
+                self.assertFalse(past_ship["is_live"])
+            finally:
+                await db.close()
+
+    def test_normalize_vessel_type(self) -> None:
+        """Verify verbose ship type strings are shortened into concise categories."""
+        from app.ais_constants import normalize_vessel_type
+
+        self.assertEqual(
+            normalize_vessel_type("Cargo ships - No additional information"),
+            "Cargo Ship",
+        )
+        self.assertEqual(
+            normalize_vessel_type("Tanker(s) - all ships of this type"),
+            "Tanker",
+        )
+        self.assertEqual(
+            normalize_vessel_type("Passenger ships - all ships of this type"),
+            "Passenger Ship",
+        )
+        self.assertEqual(
+            normalize_vessel_type("High speed craft (HSC), all ships of this type"),
+            "High-Speed Craft",
+        )
+        self.assertEqual(
+            normalize_vessel_type("Dredging or underwater ops"),
+            "Dredging",
+        )
+        self.assertEqual(normalize_vessel_type("Tug"), "Tug")
+        self.assertEqual(normalize_vessel_type(70), "Cargo Ship")
+        self.assertEqual(normalize_vessel_type(80), "Tanker")
+        self.assertEqual(normalize_vessel_type(60), "Passenger Ship")
+        self.assertIsNone(normalize_vessel_type(None))
+        self.assertIsNone(normalize_vessel_type("Unknown"))
+
+    async def test_live_snapshot_first_seen_ordering(self) -> None:
+        """Verify Currently in View table orders by first_seen descending with newest on top."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_file = Path(tmpdir) / "sort_test.db"
+            settings = Settings(
+                DB_PATH=str(db_file),
+                GEOFENCE_MODE="RADIUS",
+                HOME_LAT=51.0500,
+                HOME_LON=1.5000,
+                RADIUS_KM=20.0,
+            )
+            db = Database(settings.db_path)
+            await db.connect()
+            geo = Geofence(settings)
+            tracker = TransitTracker(settings, db, geo)
+
+            try:
+                t0 = datetime(2026, 10, 19, 10, 0, 0, tzinfo=timezone.utc)
+                t1 = datetime(2026, 10, 19, 10, 5, 0, tzinfo=timezone.utc)
+                t2 = datetime(2026, 10, 19, 10, 10, 0, tzinfo=timezone.utc)
+
+                # Ship A enters at 10:00
+                await tracker.process_normalized_message(
+                    {
+                        "mmsi": 111111111,
+                        "vessel_name": "EARLIER SHIP",
+                        "latitude": 51.05,
+                        "longitude": 1.50,
+                        "sog": 10.0,
+                        "timestamp": t0,
+                    }
+                )
+
+                # Ship B enters at 10:05 (newer)
+                await tracker.process_normalized_message(
+                    {
+                        "mmsi": 222222222,
+                        "vessel_name": "NEWER SHIP",
+                        "latitude": 51.05,
+                        "longitude": 1.50,
+                        "sog": 12.0,
+                        "timestamp": t1,
+                    }
+                )
+
+                # Ship A receives ping at 10:10 (updating last_seen to t2)
+                await tracker.process_normalized_message(
+                    {
+                        "mmsi": 111111111,
+                        "latitude": 51.051,
+                        "longitude": 1.501,
+                        "sog": 10.2,
+                        "timestamp": t2,
+                    }
+                )
+
+                # Live snapshot must have NEWER SHIP first because first_seen t1 > t0
+                snap = tracker.get_live_snapshot(now=t2)
+                vessels = snap["vessels"]
+                self.assertEqual(len(vessels), 2)
+                self.assertEqual(vessels[0]["mmsi"], 222222222)
+                self.assertEqual(vessels[1]["mmsi"], 111111111)
+            finally:
+                await db.close()
+
+    async def test_photo_deduplication_and_partial_urls(self) -> None:
+        """Verify duplicate photos are purged and only existing photo URLs are returned."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_file = Path(tmpdir) / "test_photos.db"
+            photos_dir = Path(tmpdir) / "photos"
+            db = Database(str(db_file))
+            await db.connect()
+            try:
+                pm = PhotoManager(db, photos_dir=str(photos_dir))
+                vessel_dir = photos_dir / "232002807"
+                vessel_dir.mkdir(parents=True, exist_ok=True)
+
+                # Write 1.jpg and 2.jpg as identical duplicates, 3.jpg as distinct photo
+                img1_bytes = b"\xff\xd8\xff\xe0" + b"X" * 3000
+                img2_bytes = b"\xff\xd8\xff\xe0" + b"X" * 3000  # Duplicate of 1
+                img3_bytes = b"\xff\xd8\xff\xe0" + b"Y" * 4000  # Unique
+
+                (vessel_dir / "1.jpg").write_bytes(img1_bytes)
+                (vessel_dir / "2.jpg").write_bytes(img2_bytes)
+                (vessel_dir / "3.jpg").write_bytes(img3_bytes)
+
+                existing = pm.get_existing_files(232002807, allow_svg=False)
+                # Duplicate 2.jpg should be removed, leaving 2 unique photos reindexed to 1.jpg and 2.jpg
+                self.assertEqual(len(existing), 2)
+                self.assertTrue((vessel_dir / "1.jpg").exists())
+                self.assertTrue((vessel_dir / "2.jpg").exists())
+                self.assertFalse((vessel_dir / "3.jpg").exists())
+
+                urls = pm.get_photo_urls(232002807)
+                self.assertEqual(urls, ["/api/photos/232002807/1", "/api/photos/232002807/2"])
+            finally:
+                await db.close()
+
+    async def test_live_ship_chronology_updated_to_latest_passing(self) -> None:
+        """Verify that a live ship that already passed earlier updates its chronology to the latest passing."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_file = Path(tmpdir) / "test_chronology.db"
+            db = Database(str(db_file))
+            await db.connect()
+            try:
+                now_utc = datetime.now(timezone.utc)
+                # Ship 1 passed 8 hours ago
+                t_earlier_start = (now_utc - timedelta(hours=8)).strftime("%Y-%m-%dT%H:%M:%SZ")
+                t_earlier_end = (now_utc - timedelta(hours=7, minutes=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
+                # Ship 2 passed 4 hours ago
+                t_ship2_start = (now_utc - timedelta(hours=4)).strftime("%Y-%m-%dT%H:%M:%SZ")
+                t_ship2_end = (now_utc - timedelta(hours=3, minutes=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+                await db.insert_transit(
+                    {
+                        "mmsi": 111111111,
+                        "vessel_name": "REPEAT SHIP",
+                        "vessel_type": "Cargo Ship",
+                        "ship_length": 200,
+                        "start_time": t_earlier_start,
+                        "end_time": t_earlier_end,
+                        "duration_seconds": 1800,
+                        "max_sog_knots": 12.0,
+                        "min_distance_km": 3.0,
+                    }
+                )
+
+                await db.insert_transit(
+                    {
+                        "mmsi": 222222222,
+                        "vessel_name": "INTERMEDIATE SHIP",
+                        "vessel_type": "Tanker",
+                        "ship_length": 190,
+                        "start_time": t_ship2_start,
+                        "end_time": t_ship2_end,
+                        "duration_seconds": 1800,
+                        "max_sog_knots": 11.0,
+                        "min_distance_km": 2.5,
+                    }
+                )
+
+                # Ship 1 enters geofence again right now (10 minutes ago, LIVE)
+                t_live_start = (now_utc - timedelta(minutes=10)).strftime("%Y-%m-%dT%H:%M:%SZ")
+                t_live_last = now_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+                active_sessions = [
+                    {
+                        "mmsi": 111111111,
+                        "vessel_name": "REPEAT SHIP",
+                        "vessel_type": "Cargo Ship",
+                        "ship_length": 200,
+                        "first_seen": t_live_start,
+                        "last_seen": t_live_last,
+                        "duration_seconds": 600,
+                        "max_sog_knots": 14.5,
+                        "min_distance_km": 1.8,
+                    }
+                ]
+
+                report = await db.get_daily_report(active_sessions=active_sessions)
+                ships = report.get("ships", [])
+                self.assertEqual(len(ships), 2)
+
+                # Since Ship 1 is LIVE, its chronology must be updated to its latest passing (t_live_start)
+                # Ship 2 (4 hours ago) must appear first in chronological order, followed by Ship 1 (10 mins ago)
+                self.assertEqual(ships[0]["mmsi"], 222222222)
+                self.assertEqual(ships[1]["mmsi"], 111111111)
+                self.assertTrue(ships[1]["is_live"])
+                self.assertEqual(ships[1]["start_time"], t_live_start)
+            finally:
+                await db.close()
+
+    async def test_daily_report_summary_all_unique_and_running_order(self) -> None:
+        """Verify summary all_unique_ships (first appearance ordering & pass count) and all_transits running order."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_file = Path(tmpdir) / "summary_test.db"
+            db = Database(str(db_file))
+            await db.connect()
+
+            try:
+                # Insert transits with recurring passes
+                records = [
+                    # Ship A (300m): Pass 1 at 07:00
+                    {
+                        "mmsi": 111000111,
+                        "vessel_name": "CARRIER ALPHA",
+                        "vessel_type": "Cargo Ship",
+                        "ship_length": 300,
+                        "start_time": "2026-10-18T07:00:00Z",
+                        "end_time": "2026-10-18T07:30:00Z",
+                        "duration_seconds": 1800,
+                        "max_sog_knots": 14.0,
+                    },
+                    # Ship B (200m): Pass 1 at 08:30
+                    {
+                        "mmsi": 222000222,
+                        "vessel_name": "FERRY BETA",
+                        "vessel_type": "Passenger Ship",
+                        "ship_length": 200,
+                        "start_time": "2026-10-18T08:30:00Z",
+                        "end_time": "2026-10-18T09:00:00Z",
+                        "duration_seconds": 1800,
+                        "max_sog_knots": 18.0,
+                    },
+                    # Ship C (100m): Pass 1 at 11:00 (single pass)
+                    {
+                        "mmsi": 333000333,
+                        "vessel_name": "TUG GAMMA",
+                        "vessel_type": "Tug",
+                        "ship_length": 100,
+                        "start_time": "2026-10-18T11:00:00Z",
+                        "end_time": "2026-10-18T11:45:00Z",
+                        "duration_seconds": 2700,
+                        "max_sog_knots": 9.5,
+                    },
+                    # Ship A: Pass 2 at 14:00
+                    {
+                        "mmsi": 111000111,
+                        "vessel_name": "CARRIER ALPHA",
+                        "vessel_type": "Cargo Ship",
+                        "ship_length": 300,
+                        "start_time": "2026-10-18T14:00:00Z",
+                        "end_time": "2026-10-18T14:30:00Z",
+                        "duration_seconds": 1800,
+                        "max_sog_knots": 15.2,
+                    },
+                    # Ship B: Pass 2 at 18:00
+                    {
+                        "mmsi": 222000222,
+                        "vessel_name": "FERRY BETA",
+                        "vessel_type": "Passenger Ship",
+                        "ship_length": 200,
+                        "start_time": "2026-10-18T18:00:00Z",
+                        "end_time": "2026-10-18T18:30:00Z",
+                        "duration_seconds": 1800,
+                        "max_sog_knots": 17.5,
+                    },
+                    # Ship A: Pass 3 at 21:00
+                    {
+                        "mmsi": 111000111,
+                        "vessel_name": "CARRIER ALPHA",
+                        "vessel_type": "Cargo Ship",
+                        "ship_length": 300,
+                        "start_time": "2026-10-18T21:00:00Z",
+                        "end_time": "2026-10-18T21:30:00Z",
+                        "duration_seconds": 1800,
+                        "max_sog_knots": 13.8,
+                    },
+                ]
+
+                for rec in records:
+                    await db.insert_transit(rec)
+
+                # Set ship_count = 1 so only CARRIER ALPHA (300m) is featured in story slides
+                report = await db.get_daily_report(ship_count=1, target_date="2026-10-18")
+
+                # 1. Story slide count: exactly 1 featured ship
+                self.assertEqual(len(report["ships"]), 1)
+                self.assertEqual(report["ships"][0]["mmsi"], 111000111)
+
+                # 2. all_unique_ships: all 3 ships, ordered strictly by FIRST appearance time
+                unique_ships = report["all_unique_ships"]
+                self.assertEqual(len(unique_ships), 3)
+
+                # Order: ALPHA (07:00), BETA (08:30), GAMMA (11:00)
+                self.assertEqual(unique_ships[0]["mmsi"], 111000111)
+                self.assertEqual(unique_ships[0]["transit_count_today"], 3)
+                self.assertEqual(unique_ships[0]["first_start_time"], "2026-10-18T07:00:00Z")
+                self.assertTrue(unique_ships[0]["in_story"])
+                self.assertEqual(unique_ships[0]["story_slide_idx"], 0)
+
+                self.assertEqual(unique_ships[1]["mmsi"], 222000222)
+                self.assertEqual(unique_ships[1]["transit_count_today"], 2)
+                self.assertEqual(unique_ships[1]["first_start_time"], "2026-10-18T08:30:00Z")
+                self.assertFalse(unique_ships[1]["in_story"])
+                self.assertIsNone(unique_ships[1]["story_slide_idx"])
+
+                self.assertEqual(unique_ships[2]["mmsi"], 333000333)
+                self.assertEqual(unique_ships[2]["transit_count_today"], 1)
+                self.assertEqual(unique_ships[2]["first_start_time"], "2026-10-18T11:00:00Z")
+                self.assertFalse(unique_ships[2]["in_story"])
+
+                # 3. all_transits: all 6 passages in top-to-bottom chronological running order
+                all_transits = report["all_transits"]
+                self.assertEqual(len(all_transits), 6)
+
+                expected_running = [
+                    (111000111, "2026-10-18T07:00:00Z", True),
+                    (222000222, "2026-10-18T08:30:00Z", False),
+                    (333000333, "2026-10-18T11:00:00Z", False),
+                    (111000111, "2026-10-18T14:00:00Z", True),
+                    (222000222, "2026-10-18T18:00:00Z", False),
+                    (111000111, "2026-10-18T21:00:00Z", True),
+                ]
+
+                for idx, (exp_mmsi, exp_time, exp_in_story) in enumerate(expected_running):
+                    self.assertEqual(all_transits[idx]["mmsi"], exp_mmsi)
+                    self.assertEqual(all_transits[idx]["start_time"], exp_time)
+                    self.assertEqual(all_transits[idx]["in_story"], exp_in_story)
+                    if exp_in_story:
+                        self.assertEqual(all_transits[idx]["story_slide_idx"], 0)
+
+                # 4. Summary dict contains identical keys
+                self.assertEqual(report["summary"]["all_unique_ships"], unique_ships)
+                self.assertEqual(report["summary"]["all_transits"], all_transits)
+            finally:
+                await db.close()
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+
