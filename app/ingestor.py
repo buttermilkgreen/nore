@@ -458,7 +458,7 @@ class IngestionManager:
                 )
             )
 
-        if mode in ("MQTT", "AUTO"):
+        if mode in ("MQTT", "AUTO", "MOSQUITTO", "MOSQUITO"):
             self._tasks.append(
                 asyncio.create_task(self._run_mqtt_loop(), name="shipsy_mqtt_worker")
             )
