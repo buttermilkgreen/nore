@@ -1,2 +1,2 @@
-"""Shipsy — Lightweight AIS Vessel Transit Tracker & Analytics Engine."""
-__version__ = "1.0.0"
+"""Shipsy — AIS Vessel Tracker & Analytics ."""
+__version__ = "1.0.1"

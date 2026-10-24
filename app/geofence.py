@@ -29,6 +29,10 @@ class Geofence:
 
     def __init__(self, settings: Settings) -> None:
         """Initialize geofence from application settings."""
+        self.reload(settings)
+
+    def reload(self, settings: Settings) -> None:
+        """Reload geofence parameters from application settings."""
         self.mode = settings.effective_geofence_mode
         self.home_lat, self.home_lon = settings.effective_home_coords
         self.radius_km = float(settings.radius_km)

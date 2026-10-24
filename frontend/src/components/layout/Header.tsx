@@ -1,0 +1,264 @@
+import React, { useEffect, useState } from "react";
+import { Ship, Settings, Radio, Sun, Moon } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/popover";
+import { formatShortTime } from "@/lib/formatters";
+import type {
+  IngestionStatus,
+  StatsCounts,
+  WsConnectionStatus,
+} from "@/types/shipsy";
+
+interface HeaderProps {
+  ingestion?: IngestionStatus | null;
+  counts?: StatsCounts | null;
+  wsStatus: WsConnectionStatus;
+  activeView: "dashboard" | "settings";
+  theme: "light" | "dark";
+  onToggleTheme: () => void;
+  onNavigate: (view: "dashboard" | "settings") => void;
+  onOpenDailyReport: () => void;
+}
+
+export const Header: React.FC<HeaderProps> = ({
+  ingestion,
+  counts,
+  wsStatus,
+  activeView,
+  theme,
+  onToggleTheme,
+  onNavigate,
+  onOpenDailyReport,
+}) => {
+  const [imgError, setImgError] = useState(false);
+  const sp = counts?.story_preview;
+  const photoUrl = sp?.preview_photo_url || counts?.story_preview_photo || null;
+  const hasLive = Boolean(sp?.has_live || (counts?.currently_in_view ?? 0) > 0);
+  const latestTime = sp?.latest_time || "";
+
+  useEffect(() => {
+    setImgError(false);
+  }, [photoUrl]);
+
+  const lastViewed =
+    typeof window !== "undefined"
+      ? localStorage.getItem("shipsy_story_last_viewed")
+      : null;
+  const isWatched = Boolean(
+    !hasLive && lastViewed && latestTime && lastViewed >= latestTime
+  );
+
+  const msgCount = Number(ingestion?.total_messages_received || 0);
+  const isReceiving = msgCount > 0;
+
+  return (
+    <header className="sticky top-0 z-30 w-full max-w-full overflow-x-hidden border-b border-border/80 bg-background/85 backdrop-blur-md">
+      <div className="mx-auto flex max-w-[1400px] w-full min-w-0 items-center justify-between gap-2 sm:gap-3 px-3 sm:px-6 py-3">
+        {/* Left: Brand Identity (No version badge, no bounding box subtitle) */}
+        <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={() => onNavigate("dashboard")}
+            className="flex items-center gap-2.5 text-left transition-opacity hover:opacity-90 focus:outline-none"
+          >
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl border border-sky-500/35 bg-gradient-to-br from-sky-500/20 to-emerald-500/20 shadow-sm">
+              <Ship className="h-5 w-5 text-sky-400" />
+            </div>
+            <div>
+              <h1 className="text-lg font-bold tracking-tight text-foreground">
+                Shipsy
+              </h1>
+            </div>
+          </button>
+        </div>
+
+        {/* Right: Story Ring, Ingest Status (Dot Only), & Settings Cog */}
+        <div className="flex items-center gap-2 sm:gap-3">
+          {/* 24-Hour Story Trigger */}
+          <button
+            type="button"
+            onClick={onOpenDailyReport}
+            title="Open 24-Hour Ship Story"
+            className="group flex items-center justify-center rounded-full text-xs font-medium text-foreground transition-all focus:outline-none sm:gap-2.5 sm:border sm:border-border/80 sm:bg-card/90 sm:py-1 sm:pl-1.5 sm:pr-3 sm:shadow-sm sm:hover:border-sky-500/50 sm:hover:bg-accent/60"
+          >
+            <div className="relative flex items-center justify-center">
+              <div
+                className={`flex h-8 w-8 items-center justify-center rounded-full p-[2px] transition-transform group-hover:scale-105 ${
+                  hasLive
+                    ? "story-ring-live"
+                    : isWatched
+                    ? "story-ring-watched"
+                    : "story-ring-gradient"
+                }`}
+              >
+                <div className="flex h-full w-full items-center justify-center overflow-hidden rounded-full bg-background">
+                  {photoUrl && !imgError ? (
+                    <img
+                      src={photoUrl}
+                      alt="Story Preview"
+                      className="h-full w-full object-cover"
+                      onError={() => setImgError(true)}
+                    />
+                  ) : (
+                    <Ship className="h-3.5 w-3.5 text-sky-400" />
+                  )}
+                </div>
+              </div>
+              {hasLive && (
+                <span className="absolute -bottom-1 left-1/2 -translate-x-1/2 rounded bg-emerald-500 px-1 py-[1px] font-mono text-[8px] font-bold uppercase leading-none text-zinc-950 shadow">
+                  LIVE
+                </span>
+              )}
+            </div>
+            <div className="hidden flex-col items-start text-left sm:flex">
+              <span className="text-[11px] font-semibold leading-tight text-foreground">
+                24h Ship Story
+              </span>
+              <span className="font-mono text-[10px] leading-tight text-muted-foreground">
+                {sp?.count ? `${sp.count} transits` : "Tap to view"}
+              </span>
+            </div>
+          </button>
+
+          {/* 1. Ingest Status: Only the green pulsing dot. No text. */}
+          <Popover>
+            <PopoverTrigger asChild>
+              <button
+                type="button"
+                title={`AIS Data Status: ${isReceiving ? `${msgCount.toLocaleString()} msgs received` : ingestion?.status || "Standby"}`}
+                aria-label="AIS Ingestion Status"
+                className="flex h-9 w-9 items-center justify-center rounded-lg border border-border bg-card text-muted-foreground shadow-sm transition-colors hover:bg-accent hover:text-foreground focus:outline-none"
+              >
+                <span className="relative flex h-2.5 w-2.5">
+                  {isReceiving && (
+                    <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
+                  )}
+                  <span
+                    className={`relative inline-flex h-2.5 w-2.5 rounded-full ${
+                      isReceiving ? "bg-emerald-500" : "bg-amber-500"
+                    }`}
+                  />
+                </span>
+              </button>
+            </PopoverTrigger>
+            <PopoverContent align="end" className="w-80 p-4">
+              <div className="space-y-3">
+                <div className="flex items-center justify-between border-b border-border pb-2.5">
+                  <div className="flex items-center gap-2">
+                    <Radio
+                      className={`h-4 w-4 ${
+                        isReceiving ? "text-emerald-400" : "text-amber-400"
+                      }`}
+                    />
+                    <span className="text-xs font-semibold text-foreground">
+                      {isReceiving
+                        ? "Receiving AIS Data"
+                        : ingestion?.status || "Listening / Standby"}
+                    </span>
+                  </div>
+                  <Badge
+                    variant={wsStatus === "connected" ? "live" : "moored"}
+                    className="font-mono text-[10px]"
+                  >
+                    WS: {wsStatus}
+                  </Badge>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2 rounded-lg border border-border/60 bg-background/60 p-2.5 font-mono text-xs">
+                  <div>
+                    <div className="text-[10px] uppercase text-muted-foreground">
+                      Total Packets
+                    </div>
+                    <div className="font-semibold text-foreground">
+                      {msgCount.toLocaleString()}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] uppercase text-muted-foreground">
+                      In-Zone Pos
+                    </div>
+                    <div className="font-semibold text-sky-400">
+                      {(
+                        ingestion?.position_messages_processed || 0
+                      ).toLocaleString()}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] uppercase text-muted-foreground">
+                      Outside Dropped
+                    </div>
+                    <div className="font-semibold text-muted-foreground">
+                      {(
+                        ingestion?.outside_geofence_dropped || 0
+                      ).toLocaleString()}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] uppercase text-muted-foreground">
+                      Flushed DB
+                    </div>
+                    <div className="font-semibold text-emerald-400">
+                      {(
+                        ingestion?.completed_transits_flushed || 0
+                      ).toLocaleString()}
+                    </div>
+                  </div>
+                </div>
+
+                {ingestion?.details && (
+                  <p className="text-[11px] leading-relaxed text-muted-foreground">
+                    {ingestion.details}
+                  </p>
+                )}
+
+                {ingestion?.last_message_time && (
+                  <div className="flex items-center justify-between border-t border-border pt-2 font-mono text-[10px] text-muted-foreground">
+                    <span>Last AIS Packet:</span>
+                    <span className="text-foreground">
+                      {formatShortTime(ingestion.last_message_time)} UTC
+                    </span>
+                  </div>
+                )}
+              </div>
+            </PopoverContent>
+          </Popover>
+
+          {/* Theme Toggle: Icon only across all viewports */}
+          <Button
+            variant="outline"
+            size="icon"
+            onClick={onToggleTheme}
+            title={theme === "dark" ? "Switch to Light Mode" : "Switch to Dark Mode"}
+            aria-label="Toggle light/dark theme"
+            className="h-9 w-9 text-muted-foreground hover:text-foreground"
+          >
+            {theme === "dark" ? (
+              <Sun className="h-4 w-4 text-amber-400" />
+            ) : (
+              <Moon className="h-4 w-4 text-sky-500" />
+            )}
+          </Button>
+
+          {/* Settings is a clean Cog icon button */}
+          <Button
+            variant={activeView === "settings" ? "cyan" : "outline"}
+            size="icon"
+            onClick={() =>
+              onNavigate(activeView === "settings" ? "dashboard" : "settings")
+            }
+            title={activeView === "settings" ? "Back to Dashboard" : "Settings & Simulator"}
+            aria-label="Settings"
+            className="h-9 w-9"
+          >
+            <Settings className="h-4 w-4" />
+          </Button>
+        </div>
+      </div>
+    </header>
+  );
+};

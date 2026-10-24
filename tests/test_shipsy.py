@@ -8,7 +8,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from app.config import Settings
+from app.config import Settings, sync_to_env_file
 from app.database import Database
 from app.geofence import Geofence
 from app.ingestor import IngestionManager, extract_ais_messages
@@ -276,6 +276,12 @@ class TestShipsyCore(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(
                     lb["longest_moored_vessels"][0]["moored_duration_seconds"], 1080
                 )
+                self.assertIn("closest_cpa", lb)
+                self.assertIn("longest_ships", lb)
+                self.assertEqual(len(lb["closest_cpa"]), 2)
+                self.assertEqual(lb["closest_cpa"][0]["vessel_name"], "PRIDE OF KENT")
+                self.assertAlmostEqual(lb["closest_cpa"][0]["min_distance_km"], 0.0, places=2)
+                self.assertEqual(lb["closest_cpa"][1]["vessel_name"], "HARBOUR PILOT")
             finally:
                 await db.close()
 
@@ -618,7 +624,7 @@ class TestShipsyCore(unittest.IsolatedAsyncioTestCase):
                     }
                 ]
 
-                report = await db.get_daily_report(active_sessions=active_live)
+                report = await db.get_daily_report(active_sessions=active_live, now=ref_monday)
                 self.assertEqual(report["period"], "Last 24 Hours")
                 self.assertTrue(report["is_rolling_24h"])
                 # 2 featured vessels: ION M (past) and AVONMOUTH TRADER (live)
@@ -970,6 +976,327 @@ class TestShipsyCore(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(report["summary"]["all_transits"], all_transits)
             finally:
                 await db.close()
+
+    async def test_leaderboard_longest_ships_and_cpa(self) -> None:
+        """Verify leaderboards for longest ships and closest CPA."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_file = Path(tmpdir) / "lb_test.db"
+            db = Database(str(db_file))
+            await db.connect()
+            try:
+                # Ship A (mmsi 100): length 350m, 2 transits (CPA 2.5km and CPA 0.4km)
+                await db.insert_transit({
+                    "mmsi": 100,
+                    "vessel_name": "BIG CARGO",
+                    "vessel_type": "Cargo Ship",
+                    "ship_length": 350,
+                    "max_sog_knots": 14.0,
+                    "min_distance_km": 2.5,
+                    "start_time": "2026-10-18T10:00:00Z",
+                    "end_time": "2026-10-18T10:30:00Z",
+                    "duration_seconds": 1800,
+                })
+                await db.insert_transit({
+                    "mmsi": 100,
+                    "vessel_name": "BIG CARGO",
+                    "vessel_type": "Cargo Ship",
+                    "ship_length": 350,
+                    "max_sog_knots": 15.2,
+                    "min_distance_km": 0.4,
+                    "start_time": "2026-10-18T15:00:00Z",
+                    "end_time": "2026-10-18T15:30:00Z",
+                    "duration_seconds": 1800,
+                })
+
+                # Ship B (mmsi 200): length 120m, CPA 1.1km
+                await db.insert_transit({
+                    "mmsi": 200,
+                    "vessel_name": "MEDIUM TANKER",
+                    "vessel_type": "Tanker",
+                    "ship_length": 120,
+                    "max_sog_knots": 11.5,
+                    "min_distance_km": 1.1,
+                    "start_time": "2026-10-18T11:00:00Z",
+                    "end_time": "2026-10-18T11:45:00Z",
+                    "duration_seconds": 2700,
+                })
+
+                # Ship C (mmsi 300): length 400m, CPA 3.8km
+                await db.insert_transit({
+                    "mmsi": 300,
+                    "vessel_name": "MEGA SHIP",
+                    "vessel_type": "Cargo Ship",
+                    "ship_length": 400,
+                    "max_sog_knots": 18.0,
+                    "min_distance_km": 3.8,
+                    "start_time": "2026-10-18T12:00:00Z",
+                    "end_time": "2026-10-18T12:40:00Z",
+                    "duration_seconds": 2400,
+                })
+
+                # Ship D (mmsi 400): unknown length (None), CPA 0.1km
+                await db.insert_transit({
+                    "mmsi": 400,
+                    "vessel_name": "CLOSE TUG",
+                    "vessel_type": "Tug",
+                    "ship_length": None,
+                    "max_sog_knots": 8.0,
+                    "min_distance_km": 0.1,
+                    "start_time": "2026-10-18T13:00:00Z",
+                    "end_time": "2026-10-18T13:20:00Z",
+                    "duration_seconds": 1200,
+                })
+
+                lb = await db.get_leaderboards(limit=10)
+
+                # 1. Longest Ships: Mega Ship (400m) > Big Cargo (350m) > Medium Tanker (120m)
+                # Ship D (None length) excluded. Big Cargo appears once.
+                longest = lb["longest_ships"]
+                self.assertEqual(len(longest), 3)
+                self.assertEqual(longest[0]["mmsi"], 300)
+                self.assertEqual(longest[0]["vessel_name"], "MEGA SHIP")
+                self.assertEqual(longest[0]["ship_length"], 400)
+                self.assertEqual(longest[1]["mmsi"], 100)
+                self.assertEqual(longest[1]["vessel_name"], "BIG CARGO")
+                self.assertEqual(longest[1]["ship_length"], 350)
+                self.assertEqual(longest[2]["mmsi"], 200)
+                self.assertEqual(longest[2]["vessel_name"], "MEDIUM TANKER")
+                self.assertEqual(longest[2]["ship_length"], 120)
+
+                # 2. Closest CPA: Close Tug (0.1km) < Big Cargo (0.4km) < Medium Tanker (1.1km) < Mega Ship (3.8km)
+                # Big Cargo appears once with its closest CPA (0.4km).
+                cpa = lb["closest_cpa"]
+                self.assertEqual(len(cpa), 4)
+                self.assertEqual(cpa[0]["mmsi"], 400)
+                self.assertEqual(cpa[0]["vessel_name"], "CLOSE TUG")
+                self.assertAlmostEqual(cpa[0]["min_distance_km"], 0.1)
+                self.assertEqual(cpa[1]["mmsi"], 100)
+                self.assertEqual(cpa[1]["vessel_name"], "BIG CARGO")
+                self.assertAlmostEqual(cpa[1]["min_distance_km"], 0.4)
+                self.assertEqual(cpa[2]["mmsi"], 200)
+                self.assertEqual(cpa[2]["vessel_name"], "MEDIUM TANKER")
+                self.assertAlmostEqual(cpa[2]["min_distance_km"], 1.1)
+                self.assertEqual(cpa[3]["mmsi"], 300)
+                self.assertEqual(cpa[3]["vessel_name"], "MEGA SHIP")
+                self.assertAlmostEqual(cpa[3]["min_distance_km"], 3.8)
+
+                # 3. Check alias
+                self.assertEqual(lb["cpa_leaderboard"], cpa)
+            finally:
+                await db.close()
+
+    async def test_system_settings_db_persistence(self) -> None:
+        """Verify saving and retrieving system settings to/from SQLite app_settings."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = str(Path(tmpdir) / "test_settings.db")
+            db = Database(db_path)
+            await db.connect()
+
+            try:
+                # Initially empty
+                init_settings = await db.get_system_settings()
+                self.assertEqual(init_settings, {})
+
+                # Update with bounding box, home coords, moored threshold, class b, etc.
+                updates = {
+                    "geofence_mode": "BBOX",
+                    "lat_min": 51.40,
+                    "lat_max": 51.60,
+                    "lon_min": -2.90,
+                    "lon_max": -2.70,
+                    "home_lat": 51.50,
+                    "home_lon": -2.80,
+                    "radius_km": 20.0,
+                    "moored_sog_threshold_knots": 0.8,
+                    "include_class_b": False,
+                    "session_timeout_minutes": 25.0,
+                    "vessel_watchlist": "235081100, 235092211",
+                }
+                res = await db.update_system_settings(updates)
+                self.assertEqual(res["geofence_mode"], "BBOX")
+                self.assertAlmostEqual(res["lat_min"], 51.40)
+                self.assertAlmostEqual(res["lat_max"], 51.60)
+                self.assertAlmostEqual(res["lon_min"], -2.90)
+                self.assertAlmostEqual(res["lon_max"], -2.70)
+                self.assertAlmostEqual(res["home_lat"], 51.50)
+                self.assertAlmostEqual(res["home_lon"], -2.80)
+                self.assertAlmostEqual(res["radius_km"], 20.0)
+                self.assertAlmostEqual(res["moored_sog_threshold_knots"], 0.8)
+                self.assertFalse(res["include_class_b"])
+                self.assertAlmostEqual(res["session_timeout_minutes"], 25.0)
+                self.assertEqual(res["vessel_watchlist"], "235081100, 235092211")
+
+                # Disconnect and reconnect (simulating server restart)
+                await db.close()
+
+                db2 = Database(db_path)
+                await db2.connect()
+                try:
+                    reloaded = await db2.get_system_settings()
+                    self.assertEqual(reloaded["geofence_mode"], "BBOX")
+                    self.assertAlmostEqual(reloaded["lat_min"], 51.40)
+                    self.assertFalse(reloaded["include_class_b"])
+                    self.assertAlmostEqual(reloaded["moored_sog_threshold_knots"], 0.8)
+                finally:
+                    await db2.close()
+            finally:
+                if db._conn:
+                    await db.close()
+
+    def test_settings_apply_overrides_and_geofence_reload(self) -> None:
+        """Verify dynamic in-memory application of config overrides and geofence reload."""
+        settings = Settings(
+            GEOFENCE_MODE="RADIUS",
+            HOME_LAT=51.0500,
+            HOME_LON=1.5000,
+            RADIUS_KM=10.0,
+            INCLUDE_CLASS_B=True,
+            MOORED_SOG_THRESHOLD_KNOTS=0.5,
+        )
+        geo = Geofence(settings)
+        self.assertEqual(geo.mode, "RADIUS")
+
+        # Point inside the 10km radius
+        inside, _, _ = geo.evaluate(51.06, 1.50)
+        self.assertTrue(inside)
+
+        # Apply overrides to switch to BBOX
+        settings.apply_overrides({
+            "geofence_mode": "BBOX",
+            "lat_min": 51.47,
+            "lat_max": 51.55,
+            "lon_min": -2.85,
+            "lon_max": -2.75,
+            "home_lat": 51.51,
+            "home_lon": -2.80,
+            "include_class_b": False,
+            "moored_sog_threshold_knots": 0.7,
+        })
+        geo.reload(settings)
+
+        self.assertEqual(geo.mode, "BBOX")
+        self.assertFalse(settings.include_class_b)
+        self.assertAlmostEqual(settings.moored_sog_threshold_knots, 0.7)
+
+        # Old Dover point (51.06, 1.50) is outside the new Bristol Channel bbox
+        inside_old, clearly_out, _ = geo.evaluate(51.06, 1.50)
+        self.assertFalse(inside_old)
+        self.assertTrue(clearly_out)
+
+        # Point inside new bbox (51.50, -2.80) is inside
+        inside_new, clearly_out_new, dist = geo.evaluate(51.50, -2.80)
+        self.assertTrue(inside_new)
+        self.assertFalse(clearly_out_new)
+        self.assertTrue(dist < 5.0)
+
+    def test_sync_to_env_file(self) -> None:
+        """Verify syncing updated settings back to .env file on disk."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            env_file = Path(tmpdir) / ".env"
+            env_file.write_text(
+                "# Initial config\n"
+                "GEOFENCE_MODE=RADIUS\n"
+                "LAT_MIN=\n"
+                "INCLUDE_CLASS_B=true\n"
+                "MOORED_SOG_THRESHOLD_KNOTS=0.5\n",
+                encoding="utf-8",
+            )
+
+            success = sync_to_env_file(
+                {
+                    "geofence_mode": "BBOX",
+                    "lat_min": 51.45,
+                    "include_class_b": False,
+                    "moored_sog_threshold_knots": 0.9,
+                    "radius_km": 18.5,
+                },
+                env_path=env_file,
+            )
+            self.assertTrue(success)
+
+            content = env_file.read_text(encoding="utf-8")
+            self.assertIn("GEOFENCE_MODE=BBOX", content)
+            self.assertIn("LAT_MIN=51.45", content)
+            self.assertIn("INCLUDE_CLASS_B=false", content)
+            self.assertIn("MOORED_SOG_THRESHOLD_KNOTS=0.9", content)
+            self.assertIn("RADIUS_KM=18.5", content)
+            self.assertIn("# Initial config", content)
+
+    async def test_api_settings_update_route(self) -> None:
+        """Verify POST /api/settings and GET /api/settings route handling."""
+        try:
+            from app.main import create_app
+        except ImportError:
+            self.skipTest("fastapi is not installed in bare host environment")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = str(Path(tmpdir) / "route_test.db")
+            photos_dir = str(Path(tmpdir) / "photos")
+            custom_settings = Settings(
+                DB_PATH=db_path,
+                GEOFENCE_MODE="RADIUS",
+                HOME_LAT=51.05,
+                HOME_LON=1.50,
+            )
+            app = create_app(custom_settings=custom_settings, photos_dir=photos_dir)
+
+            get_settings = None
+            post_settings = None
+            post_restart = None
+            for route in app.routes:
+                path = getattr(route, "path", None)
+                methods = getattr(route, "methods", set())
+                if path == "/api/settings":
+                    if "GET" in methods:
+                        get_settings = route.endpoint
+                    if "POST" in methods:
+                        post_settings = route.endpoint
+                elif path == "/api/system/restart" and "POST" in methods:
+                    post_restart = route.endpoint
+
+            self.assertIsNotNone(get_settings)
+            self.assertIsNotNone(post_settings)
+            self.assertIsNotNone(post_restart)
+
+            await app.state.db.connect()
+            try:
+                # Call GET /api/settings
+                res = await get_settings()
+                self.assertIn("config", res)
+                self.assertIn("system", res)
+                self.assertEqual(res["config"]["geofence_mode"], "RADIUS")
+
+                # Mock Request for POST /api/settings
+                class FakeRequest:
+                    async def json(self):
+                        return {
+                            "geofence_mode": "BBOX",
+                            "lat_min": 51.45,
+                            "lat_max": 51.55,
+                            "lon_min": -2.85,
+                            "lon_max": -2.75,
+                            "home_lat": 51.50,
+                            "home_lon": -2.80,
+                            "include_class_b": False,
+                            "moored_sog_threshold_knots": 0.6,
+                        }
+
+                post_res = await post_settings(FakeRequest())
+                self.assertEqual(post_res["status"], "ok")
+                self.assertEqual(post_res["config"]["geofence_mode"], "BBOX")
+                self.assertFalse(post_res["config"]["include_class_b"])
+                self.assertAlmostEqual(post_res["config"]["lat_min"], 51.45)
+                self.assertAlmostEqual(post_res["config"]["moored_sog_threshold_knots"], 0.6)
+
+                # Verify geofence was live updated in-memory
+                self.assertEqual(app.state.geofence.mode, "BBOX")
+                self.assertAlmostEqual(app.state.geofence.lat_min, 51.45)
+
+                # Verify restart endpoint returns status
+                restart_res = await post_restart()
+                self.assertEqual(restart_res["status"], "restarting")
+            finally:
+                await app.state.db.close()
 
 
 if __name__ == "__main__":

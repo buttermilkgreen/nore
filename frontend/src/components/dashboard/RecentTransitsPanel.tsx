@@ -1,0 +1,324 @@
+import React, { useState } from "react";
+import { History, Download, Eye } from "lucide-react";
+import {
+  Card,
+  CardHeader,
+  CardTitle,
+  CardDescription,
+  CardContent,
+} from "@/components/ui/card";
+import {
+  Table,
+  TableHeader,
+  TableBody,
+  TableRow,
+  TableHead,
+  TableCell,
+} from "@/components/ui/table";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { VesselInspectorDialog } from "@/components/dashboard/VesselInspectorDialog";
+import {
+  formatDuration,
+  formatShortTime,
+  formatVesselType,
+} from "@/lib/formatters";
+import type { CompletedTransit, LiveVessel, RecentTransitsResponse } from "@/types/shipsy";
+
+interface RecentTransitsPanelProps {
+  recentTransits: RecentTransitsResponse | null;
+}
+
+export const RecentTransitsPanel: React.FC<RecentTransitsPanelProps> = ({
+  recentTransits,
+}) => {
+  const [selectedVessel, setSelectedVessel] = useState<LiveVessel | null>(null);
+
+  const transits = recentTransits?.transits || [];
+  const count = recentTransits?.count ?? transits.length;
+
+  const exportCsv = () => {
+    if (!transits.length) return;
+    const headers = [
+      "ID",
+      "MMSI",
+      "Vessel Name",
+      "Type",
+      "Class",
+      "Start Time",
+      "End Time",
+      "Duration (s)",
+      "Max SOG (kn)",
+      "CPA (km)",
+      "Was Moored",
+      "Moored Sec",
+    ];
+    const rows = transits.map((t) => [
+      t.id,
+      t.mmsi,
+      `"${(t.vessel_name || "").replace(/"/g, '""')}"`,
+      `"${t.vessel_type || ""}"`,
+      t.vessel_class || "Class A",
+      t.start_time,
+      t.end_time,
+      t.duration_seconds,
+      t.max_sog_knots ?? "",
+      t.min_distance_km ?? "",
+      t.was_moored ? 1 : 0,
+      t.moored_duration_seconds,
+    ]);
+    const csvContent =
+      "data:text/csv;charset=utf-8," +
+      [headers.join(","), ...rows.map((e) => e.join(","))].join("\n");
+    const encodedUri = encodeURI(csvContent);
+    const link = document.createElement("a");
+    link.setAttribute("href", encodedUri);
+    link.setAttribute(
+      "download",
+      `shipsy_recent_transits_${new Date().toISOString().slice(0, 10)}.csv`
+    );
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  };
+
+  const openInspector = (t: CompletedTransit) => {
+    setSelectedVessel({
+      mmsi: t.mmsi,
+      vessel_name: t.vessel_name,
+      vessel_type: t.vessel_type,
+      vessel_class: t.vessel_class || "Class A",
+      latitude: 0,
+      longitude: 0,
+      sog: t.max_sog_knots,
+      cog: null,
+      heading: null,
+      nav_status_string: t.was_moored ? "Moored during transit" : "Under way",
+      icon: "mdi:ferry",
+      first_seen: t.start_time,
+      last_seen: t.end_time,
+      spotted_time: t.end_time,
+      duration_seconds: t.duration_seconds,
+      idle_seconds: 0,
+      max_sog_knots: t.max_sog_knots || 0,
+      min_distance_km: t.min_distance_km || 0,
+      current_distance_km: t.min_distance_km || 0,
+      was_moored: Boolean(t.was_moored),
+      moored_seconds: t.moored_duration_seconds,
+      ping_count: 1,
+      destination: t.destination,
+      imo_number: t.imo_number,
+      ship_length: t.ship_length,
+      photo_urls: t.photo_urls || [
+        `/api/photos/${t.mmsi}/1`,
+        `/api/photos/${t.mmsi}/2`,
+        `/api/photos/${t.mmsi}/3`,
+      ],
+    });
+  };
+
+  return (
+    <>
+      <Card className="w-full min-w-0 max-w-full overflow-hidden">
+        <CardHeader className="border-b border-border/60 pb-3 px-4 sm:px-6">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="space-y-0.5">
+              <CardTitle className="flex items-center gap-2 text-base sm:text-lg">
+                <History className="h-4 w-4 text-sky-400" />
+                <span>Recent Passings</span>
+                <Badge variant="secondary" className="font-mono text-xs">
+                  {count} transits
+                </Badge>
+              </CardTitle>
+              <CardDescription className="text-xs">
+                Historical record of vessels that have completed a geofenced transit
+              </CardDescription>
+            </div>
+            {transits.length > 0 && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={exportCsv}
+                className="gap-1.5 text-xs h-8"
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span>Export CSV</span>
+              </Button>
+            )}
+          </div>
+        </CardHeader>
+        <CardContent className="p-0">
+          {transits.length === 0 ? (
+            <div className="py-12 px-4 text-center text-xs text-muted-foreground">
+              Completed transits will appear here once a vessel leaves the zone or times out.
+            </div>
+          ) : (
+            <>
+              {/* Desktop Table View */}
+              <div className="hidden md:block">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Vessel</TableHead>
+                      <TableHead>Type</TableHead>
+                      <TableHead>Entered (UTC)</TableHead>
+                      <TableHead>Exited (UTC)</TableHead>
+                      <TableHead>Duration</TableHead>
+                      <TableHead>Max SOG</TableHead>
+                      <TableHead>Closest CPA</TableHead>
+                      <TableHead>Moored</TableHead>
+                      <TableHead className="text-right">Action</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {transits.map((t) => (
+                      <TableRow
+                        key={t.id}
+                        onClick={() => openInspector(t)}
+                        className="cursor-pointer hover:bg-muted/40"
+                      >
+                        <TableCell>
+                          <div className="font-semibold text-foreground text-xs">
+                            {t.vessel_name}
+                          </div>
+                          <div className="font-mono text-[10px] text-muted-foreground">
+                            MMSI {t.mmsi}
+                            {t.ship_length ? ` • ${t.ship_length}m` : ""}
+                          </div>
+                        </TableCell>
+                        <TableCell>
+                          <Badge variant="secondary" className="text-[10px]">
+                            {formatVesselType(t.vessel_type)}
+                          </Badge>
+                        </TableCell>
+                        <TableCell className="font-mono text-xs text-muted-foreground">
+                          {formatShortTime(t.start_time)}
+                        </TableCell>
+                        <TableCell className="font-mono text-xs text-muted-foreground">
+                          {formatShortTime(t.end_time)}
+                        </TableCell>
+                        <TableCell className="font-mono text-xs font-semibold text-foreground">
+                          {formatDuration(t.duration_seconds)}
+                        </TableCell>
+                        <TableCell className="font-mono text-xs font-semibold text-sky-400">
+                          {t.max_sog_knots !== null
+                            ? `${Number(t.max_sog_knots).toFixed(1)} kn`
+                            : "—"}
+                        </TableCell>
+                        <TableCell className="font-mono text-xs text-muted-foreground">
+                          {t.min_distance_km !== null
+                            ? `${Number(t.min_distance_km).toFixed(2)} km`
+                            : "—"}
+                        </TableCell>
+                        <TableCell>
+                          {t.was_moored ? (
+                            <Badge variant="moored" className="text-[10px]">
+                              {formatDuration(t.moored_duration_seconds)}
+                            </Badge>
+                          ) : (
+                            <span className="font-mono text-xs text-muted-foreground">
+                              No
+                            </span>
+                          )}
+                        </TableCell>
+                        <TableCell className="text-right">
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            className="h-7 px-2 text-xs text-sky-400"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openInspector(t);
+                            }}
+                          >
+                            <Eye className="h-3.5 w-3.5" />
+                          </Button>
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
+
+              {/* Mobile Card Deck View */}
+              <div className="flex flex-col gap-2.5 p-3 md:hidden">
+                {transits.map((t) => (
+                  <div
+                    key={t.id}
+                    onClick={() => openInspector(t)}
+                    className="flex flex-col gap-2 rounded-lg border border-border bg-background/60 p-3 transition-colors hover:border-sky-500/40 cursor-pointer"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <div className="text-xs font-semibold text-foreground">
+                          {t.vessel_name}
+                        </div>
+                        <div className="font-mono text-[10px] text-muted-foreground">
+                          MMSI {t.mmsi} • {t.ship_length ? `${t.ship_length}m • ` : ""}
+                          {formatVesselType(t.vessel_type)}
+                        </div>
+                      </div>
+                      {t.was_moored ? (
+                        <Badge variant="moored" className="text-[10px]">
+                          Moored
+                        </Badge>
+                      ) : (
+                        <Badge variant="secondary" className="text-[10px]">
+                          Transit
+                        </Badge>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-2 rounded-md border border-border/60 bg-card/60 p-2 font-mono text-[11px]">
+                      <div>
+                        <div className="text-[9px] uppercase text-muted-foreground">
+                          Duration
+                        </div>
+                        <div className="font-semibold text-foreground">
+                          {formatDuration(t.duration_seconds)}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[9px] uppercase text-muted-foreground">
+                          Max SOG
+                        </div>
+                        <div className="font-semibold text-sky-400">
+                          {t.max_sog_knots !== null
+                            ? `${Number(t.max_sog_knots).toFixed(1)} kn`
+                            : "—"}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[9px] uppercase text-muted-foreground">
+                          CPA
+                        </div>
+                        <div className="font-semibold text-muted-foreground">
+                          {t.min_distance_km !== null
+                            ? `${Number(t.min_distance_km).toFixed(2)} km`
+                            : "—"}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between font-mono text-[10px] text-muted-foreground pt-0.5">
+                      <span>Entered: {formatShortTime(t.start_time)}</span>
+                      <span>Exited: {formatShortTime(t.end_time)}</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
+        </CardContent>
+      </Card>
+
+      <VesselInspectorDialog
+        vessel={selectedVessel}
+        open={Boolean(selectedVessel)}
+        onOpenChange={(open) => {
+          if (!open) setSelectedVessel(null);
+        }}
+      />
+    </>
+  );
+};

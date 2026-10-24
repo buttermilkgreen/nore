@@ -19,5 +19,9 @@ data/
 # Local HA reference folder (optional: remove this line if you want reference/ in the repo)
 reference/
 
+# Frontend build & dependencies
+frontend/node_modules/
+frontend/dist/
+
 # macOS
 .DS_Store

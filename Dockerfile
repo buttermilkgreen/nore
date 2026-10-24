@@ -1,4 +1,14 @@
 # syntax=docker/dockerfile:1
+
+# Stage 1: Build React + TypeScript + Tailwind + shadcn/ui SPA
+FROM node:20-alpine AS frontend-builder
+WORKDIR /build
+COPY frontend/package*.json ./
+RUN npm install
+COPY frontend/ ./
+RUN npm run build
+
+# Stage 2: Final Lightweight Python Runtime
 FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -23,6 +33,7 @@ RUN pip install --upgrade pip \
     && pip install -r requirements.txt
 
 COPY --chown=shipsy:shipsy app ./app
+COPY --from=frontend-builder --chown=shipsy:shipsy /build/dist ./frontend/dist
 
 USER shipsy
 

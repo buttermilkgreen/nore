@@ -1,0 +1,1230 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Shipsy Tables & shadcn/ui Proof-of-Concept</title>
+  <style>
+    /* -------------------------------------------------------------------------
+       SHADCN/UI DESIGN TOKENS (Official Zinc Dark Theme)
+       ------------------------------------------------------------------------- */
+    :root {
+      --background: #09090b;
+      --foreground: #fafafa;
+      --card: #09090b;
+      --card-foreground: #fafafa;
+      --popover: #09090b;
+      --popover-foreground: #fafafa;
+      --primary: #fafafa;
+      --primary-foreground: #18181b;
+      --secondary: #27272a;
+      --secondary-foreground: #fafafa;
+      --muted: #27272a;
+      --muted-foreground: #a1a1aa;
+      --accent: #27272a;
+      --accent-foreground: #fafafa;
+      --destructive: #7f1d1d;
+      --destructive-foreground: #fef2f2;
+      --border: #27272a;
+      --input: #27272a;
+      --ring: #d4d4d8;
+      --radius: 0.5rem;
+
+      /* Legacy / Accent Colors for POC comparison */
+      --accent-cyan: #38bdf8;
+      --accent-emerald: #10b981;
+      --accent-amber: #f59e0b;
+      --accent-purple: #a855f7;
+      --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Inter", Helvetica, Arial, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      background-color: var(--background);
+      color: var(--foreground);
+      font-family: var(--font-sans);
+      line-height: 1.5;
+      min-height: 100vh;
+      padding: 1.5rem 1rem 3rem;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* -------------------------------------------------------------------------
+       POC Control Bar
+       ------------------------------------------------------------------------- */
+    .poc-controls {
+      max-width: 1100px;
+      margin: 0 auto 1.5rem;
+      background: #111113;
+      border: 1px solid var(--border);
+      border-radius: calc(var(--radius) * 1.5);
+      padding: 1.25rem;
+      box-shadow: 0 10px 30px rgba(0,0,0,0.6);
+    }
+
+    .poc-title-row {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 1rem;
+      margin-bottom: 1rem;
+      padding-bottom: 0.9rem;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .poc-title {
+      font-size: 1.15rem;
+      font-weight: 700;
+      color: var(--foreground);
+      display: flex;
+      align-items: center;
+      gap: 0.6rem;
+      letter-spacing: -0.02em;
+    }
+
+    .poc-title .badge-shadcn {
+      background: #fafafa;
+      color: #09090b;
+      font-size: 0.7rem;
+      font-weight: 700;
+      padding: 0.15rem 0.5rem;
+      border-radius: 999px;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+    }
+
+    .poc-button-group {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.4rem;
+      align-items: center;
+    }
+
+    .poc-btn {
+      background: #18181b;
+      border: 1px solid var(--border);
+      color: var(--muted-foreground);
+      padding: 0.45rem 0.85rem;
+      border-radius: var(--radius);
+      font-size: 0.82rem;
+      font-weight: 500;
+      cursor: pointer;
+      transition: all 0.15s ease;
+      display: inline-flex;
+      align-items: center;
+      gap: 0.35rem;
+    }
+
+    .poc-btn:hover {
+      background: #27272a;
+      color: var(--foreground);
+    }
+
+    .poc-btn.active {
+      background: #fafafa;
+      color: #09090b;
+      border-color: #fafafa;
+      font-weight: 600;
+      box-shadow: 0 0 12px rgba(255, 255, 255, 0.2);
+    }
+
+    .poc-btn.highlight-shadcn {
+      border-color: rgba(56, 189, 248, 0.5);
+      color: #38bdf8;
+    }
+    .poc-btn.highlight-shadcn.active {
+      background: #38bdf8;
+      color: #09090b;
+      border-color: #38bdf8;
+      box-shadow: 0 0 16px rgba(56, 189, 248, 0.35);
+    }
+
+    .control-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1rem;
+      font-size: 0.85rem;
+    }
+
+    .control-label {
+      color: var(--muted-foreground);
+      font-weight: 600;
+      text-transform: uppercase;
+      font-size: 0.72rem;
+      letter-spacing: 0.05em;
+      margin-right: 0.4rem;
+    }
+
+    /* -------------------------------------------------------------------------
+       Device Simulator Container
+       ------------------------------------------------------------------------- */
+    .simulator-wrapper {
+      margin: 0 auto;
+      transition: max-width 0.3s ease;
+    }
+
+    .device-frame {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: calc(var(--radius) * 2);
+      overflow: hidden;
+      box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.7);
+      transition: all 0.3s ease;
+    }
+
+    .simulator-wrapper.device-mobile { max-width: 390px; }
+    .simulator-wrapper.device-mobile-wide { max-width: 440px; }
+    .simulator-wrapper.device-desktop { max-width: 1100px; }
+
+    .device-header {
+      background: #111113;
+      border-bottom: 1px solid var(--border);
+      padding: 0.75rem 1.1rem;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 0.8rem;
+    }
+
+    .device-status-bar {
+      display: flex;
+      align-items: center;
+      gap: 0.6rem;
+      font-family: var(--font-mono);
+      font-size: 0.72rem;
+      color: var(--muted-foreground);
+    }
+
+    .live-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 999px;
+      background-color: var(--accent-emerald);
+      box-shadow: 0 0 8px var(--accent-emerald);
+      display: inline-block;
+    }
+
+    .indicator-pill {
+      font-size: 0.72rem;
+      padding: 0.2rem 0.6rem;
+      border-radius: 999px;
+      font-weight: 600;
+    }
+    .pill-shadcn { background: rgba(56, 189, 248, 0.15); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.3); }
+    .pill-opt1 { background: rgba(250, 250, 250, 0.12); color: #fafafa; border: 1px solid var(--border); }
+    .pill-opt2 { background: rgba(16, 185, 129, 0.15); color: var(--accent-emerald); border: 1px solid rgba(16, 185, 129, 0.3); }
+    .pill-curr { background: rgba(245, 158, 11, 0.15); color: var(--accent-amber); border: 1px solid rgba(245, 158, 11, 0.3); }
+
+    .panel {
+      padding: 1.25rem;
+    }
+
+    .mono { font-family: var(--font-mono); }
+
+    /* -------------------------------------------------------------------------
+       SHADCN/UI AUTHENTIC COMPONENT STYLES
+       ------------------------------------------------------------------------- */
+    .shadcn-card {
+      border-radius: calc(var(--radius) * 1.5);
+      border: 1px solid var(--border);
+      background-color: #09090b;
+      color: var(--card-foreground);
+      box-shadow: 0 1px 3px 0 rgba(0, 0, 0, 0.4);
+      overflow: hidden;
+    }
+
+    .shadcn-card-header {
+      display: flex;
+      flex-direction: column;
+      gap: 0.35rem;
+      padding: 1.25rem 1.25rem 1rem;
+    }
+
+    .shadcn-card-header-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+    }
+
+    .shadcn-card-title {
+      font-size: 1.1rem;
+      font-weight: 600;
+      letter-spacing: -0.025em;
+      color: var(--foreground);
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+    }
+
+    .shadcn-card-description {
+      font-size: 0.82rem;
+      color: var(--muted-foreground);
+    }
+
+    .shadcn-card-content {
+      padding: 0;
+    }
+
+    /* shadcn/ui Table */
+    .shadcn-table-wrap {
+      position: relative;
+      width: 100%;
+      overflow: auto;
+    }
+
+    .shadcn-table {
+      width: 100%;
+      caption-side: bottom;
+      font-size: 0.85rem;
+      border-collapse: collapse;
+      text-align: left;
+    }
+
+    .shadcn-table thead tr {
+      border-bottom: 1px solid var(--border);
+    }
+
+    .shadcn-table th {
+      height: 2.6rem;
+      padding: 0 1rem;
+      vertical-align: middle;
+      font-size: 0.72rem;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--muted-foreground);
+    }
+
+    .shadcn-table tbody tr {
+      border-bottom: 1px solid var(--border);
+      transition: background-color 0.15s ease;
+      cursor: pointer;
+    }
+
+    .shadcn-table tbody tr:hover {
+      background-color: rgba(39, 39, 42, 0.5);
+    }
+
+    .shadcn-table td {
+      padding: 0.85rem 1rem;
+      vertical-align: middle;
+      color: var(--foreground);
+    }
+
+    /* shadcn/ui Badges */
+    .sc-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.35rem;
+      border-radius: 9999px;
+      padding: 0.15rem 0.55rem;
+      font-size: 0.72rem;
+      font-weight: 600;
+      line-height: 1;
+      border: 1px solid transparent;
+      white-space: nowrap;
+    }
+
+    .sc-badge-default {
+      background-color: var(--primary);
+      color: var(--primary-foreground);
+    }
+
+    .sc-badge-secondary {
+      background-color: var(--secondary);
+      color: var(--secondary-foreground);
+    }
+
+    .sc-badge-outline {
+      border-color: var(--border);
+      color: var(--muted-foreground);
+      background: transparent;
+    }
+
+    .sc-badge-live {
+      background: rgba(16, 185, 129, 0.12);
+      color: #34d399;
+      border-color: rgba(16, 185, 129, 0.3);
+    }
+
+    .sc-badge-moored {
+      background: rgba(245, 158, 11, 0.12);
+      color: #fbbf24;
+      border-color: rgba(245, 158, 11, 0.3);
+    }
+
+    /* shadcn/ui Button */
+    .sc-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      border-radius: var(--radius);
+      font-size: 0.78rem;
+      font-weight: 500;
+      height: 2rem;
+      padding: 0 0.75rem;
+      cursor: pointer;
+      border: 1px solid transparent;
+      transition: all 0.15s ease;
+      gap: 0.35rem;
+    }
+
+    .sc-btn-outline {
+      border-color: var(--border);
+      background-color: transparent;
+      color: var(--foreground);
+    }
+
+    .sc-btn-outline:hover {
+      background-color: var(--secondary);
+    }
+
+    .sc-btn-ghost {
+      background-color: transparent;
+      color: var(--muted-foreground);
+    }
+
+    .sc-btn-ghost:hover {
+      background-color: var(--secondary);
+      color: var(--foreground);
+    }
+
+    /* shadcn/ui Mobile Cards (When in Mobile View) */
+    .shadcn-mobile-list {
+      display: flex;
+      flex-direction: column;
+      gap: 0.75rem;
+      padding: 0.85rem;
+    }
+
+    .shadcn-item-card {
+      background: #111113;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 0.95rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.65rem;
+      transition: border-color 0.15s ease, background-color 0.15s ease;
+      cursor: pointer;
+    }
+
+    .shadcn-item-card:hover {
+      border-color: #3f3f46;
+      background: #141416;
+    }
+
+    .shadcn-stats-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 0.5rem;
+      background: #09090b;
+      border: 1px solid var(--border);
+      border-radius: calc(var(--radius) * 0.75);
+      padding: 0.65rem 0.85rem;
+    }
+
+    .shadcn-stat-col {
+      display: flex;
+      flex-direction: column;
+      gap: 0.15rem;
+    }
+
+    .shadcn-stat-label {
+      font-size: 0.68rem;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--muted-foreground);
+    }
+
+    .shadcn-stat-val {
+      font-size: 0.88rem;
+      font-weight: 600;
+      color: var(--foreground);
+    }
+
+    /* -------------------------------------------------------------------------
+       SHADCN/UI DIALOG MODAL (Vessel Details Inspector)
+       ------------------------------------------------------------------------- */
+    .sc-dialog-overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 50;
+      background-color: rgba(0, 0, 0, 0.8);
+      backdrop-filter: blur(4px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 1rem;
+    }
+
+    .sc-dialog-overlay.open {
+      display: flex;
+    }
+
+    .sc-dialog-content {
+      background-color: #09090b;
+      border: 1px solid var(--border);
+      border-radius: calc(var(--radius) * 1.5);
+      width: 100%;
+      max-width: 480px;
+      box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.7);
+      padding: 1.5rem;
+      position: relative;
+      animation: dialogSlide 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+
+    @keyframes dialogSlide {
+      from { opacity: 0; transform: scale(0.96); }
+      to { opacity: 1; transform: scale(1); }
+    }
+
+    .sc-dialog-close {
+      position: absolute;
+      top: 1.1rem;
+      right: 1.1rem;
+      background: transparent;
+      border: none;
+      color: var(--muted-foreground);
+      cursor: pointer;
+      font-size: 1.1rem;
+      padding: 0.25rem;
+      line-height: 1;
+      border-radius: var(--radius);
+    }
+    .sc-dialog-close:hover { color: var(--foreground); background: var(--secondary); }
+
+    /* -------------------------------------------------------------------------
+       Legacy / Comparison Styles
+       ------------------------------------------------------------------------- */
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 0.15rem 0.5rem;
+      font-size: 0.72rem;
+      font-weight: 500;
+      border-radius: 6px;
+      background: rgba(148, 163, 184, 0.12);
+      color: #94a3b8;
+      border: 1px solid rgba(148, 163, 184, 0.2);
+    }
+    .badge.moored { background: rgba(245, 158, 11, 0.14); color: var(--accent-amber); border-color: rgba(245, 158, 11, 0.35); }
+    .badge.underway { background: rgba(16, 185, 129, 0.14); color: var(--accent-emerald); border-color: rgba(16, 185, 129, 0.35); }
+    .badge.class-b { background: rgba(168, 85, 247, 0.14); color: var(--accent-purple); border-color: rgba(168, 85, 247, 0.3); }
+
+    .opt1-card-list { display: flex; flex-direction: column; gap: 0.75rem; }
+    .opt1-card {
+      background: rgba(15, 23, 42, 0.7);
+      border: 1px solid #334155;
+      border-radius: 12px;
+      padding: 0.85rem 1rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.65rem;
+    }
+    .opt1-card-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 0.75rem; }
+    .opt1-vessel-title { font-size: 0.95rem; font-weight: 700; color: #f8fafc; }
+    .opt1-meta-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.45rem; font-size: 0.75rem; color: #64748b; }
+    .opt1-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 0.45rem; background: rgba(11, 17, 32, 0.65); border: 1px solid rgba(30, 41, 59, 0.7); border-radius: 8px; padding: 0.55rem 0.75rem; }
+    .opt1-grid-item { display: flex; flex-direction: column; }
+    .opt1-grid-label { font-size: 0.68rem; text-transform: uppercase; color: #64748b; }
+    .opt1-grid-value { font-size: 0.85rem; font-weight: 700; font-family: var(--font-mono); color: #f8fafc; }
+    .opt1-grid-sub { font-size: 0.68rem; color: #94a3b8; font-family: var(--font-mono); }
+
+    .opt2-table { width: 100%; border-collapse: collapse; font-size: 0.82rem; }
+    .opt2-table th { background: rgba(15, 23, 42, 0.75); color: #94a3b8; font-size: 0.7rem; text-transform: uppercase; padding: 0.6rem 0.65rem; border-bottom: 1px solid #1e293b; text-align: left; }
+    .opt2-table td { padding: 0.7rem 0.65rem; border-bottom: 1px solid rgba(30, 41, 59, 0.6); vertical-align: top; }
+    .opt2-cell-block { display: flex; flex-direction: column; gap: 0.2rem; }
+    .vessel-sub { font-size: 0.75rem; color: var(--muted-foreground); font-family: var(--font-mono); }
+    .vessel-primary { font-weight: 600; color: var(--foreground); }
+
+    .baseline-table-wrap { width: 100%; overflow-x: auto; border-radius: 8px; border: 1px solid #1e293b; }
+    .baseline-table { width: 100%; border-collapse: collapse; font-size: 0.85rem; min-width: 720px; }
+    .baseline-table th { background: rgba(15, 23, 42, 0.75); color: #94a3b8; font-size: 0.73rem; text-transform: uppercase; padding: 0.75rem 0.9rem; border-bottom: 1px solid #1e293b; text-align: left; }
+    .baseline-table td { padding: 0.75rem 0.9rem; border-bottom: 1px solid rgba(30, 41, 59, 0.6); white-space: nowrap; }
+
+    .explanation-callout {
+      margin-top: 1.25rem;
+      padding: 0.9rem 1.1rem;
+      border-radius: var(--radius);
+      background: #111113;
+      border: 1px solid var(--border);
+      font-size: 0.82rem;
+      color: var(--muted-foreground);
+      line-height: 1.6;
+    }
+    .explanation-callout strong { color: var(--foreground); }
+  </style>
+</head>
+<body>
+
+  <!-- Controls -->
+  <div class="poc-controls">
+    <div class="poc-title-row">
+      <div class="poc-title">
+        <span>🚢 Shipsy UI Architecture POC</span>
+        <span class="badge-shadcn">shadcn/ui preview</span>
+      </div>
+      <div class="poc-button-group">
+        <span class="control-label">Viewport:</span>
+        <button class="poc-btn active" onclick="setDevice('desktop')">💻 Desktop (Full)</button>
+        <button class="poc-btn" onclick="setDevice('mobile')">📱 iPhone (390px)</button>
+        <button class="poc-btn" onclick="setDevice('mobile-wide')">📱 Wide (440px)</button>
+      </div>
+    </div>
+
+    <div class="control-row">
+      <div class="poc-button-group">
+        <span class="control-label">Design & Layout:</span>
+        <button id="btn-shadcn" class="poc-btn highlight-shadcn active" onclick="setLayout('shadcn')">✨ shadcn/ui</button>
+        <button id="btn-opt1" class="poc-btn" onclick="setLayout('opt1')">📱 Mobile Cards</button>
+        <button id="btn-opt2" class="poc-btn" onclick="setLayout('opt2')">📊 3-Col Stacking</button>
+        <button id="btn-curr" class="poc-btn" onclick="setLayout('curr')">↔️ Current Custom CSS</button>
+      </div>
+
+      <div class="poc-button-group">
+        <span class="control-label">Data Section:</span>
+        <button id="btn-sec-live" class="poc-btn active" onclick="setSection('live')">🔭 Live Vessels</button>
+        <button id="btn-sec-lb" class="poc-btn" onclick="setSection('lb')">⚡ Fastest Leaderboard</button>
+        <button id="btn-sec-rec" class="poc-btn" onclick="setSection('rec')">📜 Recent Passings</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Device Simulator -->
+  <div id="sim-wrapper" class="simulator-wrapper device-desktop">
+    <div class="device-frame">
+      <div class="device-header">
+        <div class="device-status-bar">
+          <span class="live-dot"></span>
+          <span>AIS REALTIME</span>
+          <span>•</span>
+          <span id="screen-size-label">Viewport: 100% (Desktop)</span>
+        </div>
+        <div id="active-mode-pill" class="indicator-pill pill-shadcn">✨ shadcn/ui Design System</div>
+      </div>
+
+      <div class="panel">
+        <!-- Render Target -->
+        <div id="view-container"></div>
+
+        <!-- Dynamic Explanations -->
+        <div id="explanation-box" class="explanation-callout"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- shadcn/ui Dialog Modal Inspection Drawer -->
+  <div class="sc-dialog-overlay" id="vessel-dialog" onclick="handleDialogOverlay(event)">
+    <div class="sc-dialog-content">
+      <button class="sc-dialog-close" onclick="closeDialog()">✕</button>
+      <div class="sc-badge sc-badge-live" id="dlg-status-badge" style="margin-bottom: 0.6rem;">● Live in Geofence</div>
+      <h3 style="font-size: 1.25rem; font-weight: 600; letter-spacing: -0.02em; color: var(--foreground);" id="dlg-name">SEVERN SPIRIT</h3>
+      <p style="font-size: 0.82rem; color: var(--muted-foreground); margin-bottom: 1.2rem;" id="dlg-meta">MMSI 235081100 • Passenger Ship • Dest: BRISTOL</p>
+
+      <div class="shadcn-stats-grid" style="margin-bottom: 1.25rem;">
+        <div class="shadcn-stat-col">
+          <span class="shadcn-stat-label">Speed Over Ground</span>
+          <span class="shadcn-stat-val mono" id="dlg-sog">14.2 kn</span>
+        </div>
+        <div class="shadcn-stat-col">
+          <span class="shadcn-stat-label">Closest CPA</span>
+          <span class="shadcn-stat-val mono" id="dlg-cpa">0.85 km</span>
+        </div>
+        <div class="shadcn-stat-col">
+          <span class="shadcn-stat-label">Vessel Dimensions</span>
+          <span class="shadcn-stat-val mono" id="dlg-len">213 m</span>
+        </div>
+        <div class="shadcn-stat-col">
+          <span class="shadcn-stat-label">Zone Dwell Time</span>
+          <span class="shadcn-stat-val mono" id="dlg-duration">14m</span>
+        </div>
+      </div>
+
+      <div style="display: flex; justify-content: flex-end; gap: 0.6rem;">
+        <button class="sc-btn sc-btn-outline" onclick="closeDialog()">Close</button>
+        <button class="sc-btn sc-badge-default" onclick="alert('Navigating to full vessel history...'); closeDialog();">View History</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const sampleVessels = [
+      {
+        name: "SEVERN SPIRIT",
+        mmsi: "235081100",
+        type: "Passenger Ship",
+        vesselClass: "Class A",
+        dest: "BRISTOL",
+        sog: 14.2,
+        maxSog: 16.5,
+        length: 213,
+        dist: 1.25,
+        cpa: 0.85,
+        moored: false,
+        mooredDuration: null,
+        duration: "14m",
+        idle: "4s ago",
+        enterTime: "16:08 UTC",
+        exitTime: "16:22 UTC"
+      },
+      {
+        name: "AVONMOUTH TRADER",
+        mmsi: "235092211",
+        type: "Cargo Ship",
+        vesselClass: "Class A",
+        dest: "AVONMOUTH",
+        sog: 0.1,
+        maxSog: 12.4,
+        length: 294,
+        dist: 0.72,
+        cpa: 0.45,
+        moored: true,
+        mooredDuration: "2h 45m",
+        duration: "3h 10m",
+        idle: "12s ago",
+        enterTime: "13:12 UTC",
+        exitTime: "16:22 UTC"
+      },
+      {
+        name: "SVITZER BRISTOL",
+        mmsi: "235014455",
+        type: "Tug",
+        vesselClass: "Class B",
+        dest: "PORTBURY",
+        sog: 8.5,
+        maxSog: 10.2,
+        length: 32,
+        dist: 0.42,
+        cpa: 0.38,
+        moored: false,
+        mooredDuration: null,
+        duration: "48m",
+        idle: "2s ago",
+        enterTime: "15:34 UTC",
+        exitTime: "16:22 UTC"
+      },
+      {
+        name: "CELTIC PIONEER",
+        mmsi: "235067788",
+        type: "Tanker",
+        vesselClass: "Class A",
+        dest: "MILFORD HAVEN",
+        sog: 12.6,
+        maxSog: 14.1,
+        length: 336,
+        dist: 2.10,
+        cpa: 1.85,
+        moored: false,
+        mooredDuration: null,
+        duration: "22m",
+        idle: "8s ago",
+        enterTime: "16:00 UTC",
+        exitTime: "16:22 UTC"
+      }
+    ];
+
+    let currentLayout = 'shadcn'; // 'shadcn', 'opt1', 'opt2', 'curr'
+    let currentDevice = 'desktop'; // 'mobile', 'mobile-wide', 'desktop'
+    let currentSection = 'live'; // 'live', 'lb', 'rec'
+
+    function setDevice(device) {
+      currentDevice = device;
+      const el = document.getElementById('sim-wrapper');
+      el.className = 'simulator-wrapper device-' + device;
+      
+      const lbl = document.getElementById('screen-size-label');
+      if (device === 'mobile') lbl.textContent = 'Viewport: 390px (iPhone)';
+      else if (device === 'mobile-wide') lbl.textContent = 'Viewport: 440px';
+      else lbl.textContent = 'Viewport: 100% (Desktop)';
+
+      document.querySelectorAll('.poc-button-group button').forEach(b => {
+        if (b.getAttribute('onclick')?.includes(`'${device}'`)) {
+          b.classList.add('active');
+        } else if (b.getAttribute('onclick')?.includes('setDevice')) {
+          b.classList.remove('active');
+        }
+      });
+      render();
+    }
+
+    function setLayout(layout) {
+      currentLayout = layout;
+      ['shadcn', 'opt1', 'opt2', 'curr'].forEach(l => {
+        const btn = document.getElementById('btn-' + l);
+        if (btn) btn.classList.toggle('active', l === layout);
+      });
+
+      const pill = document.getElementById('active-mode-pill');
+      if (layout === 'shadcn') {
+        pill.className = 'indicator-pill pill-shadcn';
+        pill.textContent = '✨ shadcn/ui Design System';
+      } else if (layout === 'opt1') {
+        pill.className = 'indicator-pill pill-opt1';
+        pill.textContent = 'Option 1: Mobile Cards';
+      } else if (layout === 'opt2') {
+        pill.className = 'indicator-pill pill-opt2';
+        pill.textContent = 'Option 2: 3-Col Stacking';
+      } else {
+        pill.className = 'indicator-pill pill-curr';
+        pill.textContent = 'Current Custom CSS';
+      }
+      render();
+    }
+
+    function setSection(sec) {
+      currentSection = sec;
+      ['live', 'lb', 'rec'].forEach(s => {
+        const btn = document.getElementById('btn-sec-' + s);
+        if (btn) btn.classList.toggle('active', s === sec);
+      });
+      render();
+    }
+
+    function openDialog(idx) {
+      const v = sampleVessels[idx];
+      if (!v) return;
+      document.getElementById('dlg-name').textContent = v.name;
+      document.getElementById('dlg-meta').textContent = `MMSI ${v.mmsi} • ${v.type} • Dest: ${v.dest}`;
+      document.getElementById('dlg-sog').textContent = `${v.sog.toFixed(1)} kn (max ${v.maxSog.toFixed(1)} kn)`;
+      document.getElementById('dlg-cpa').textContent = `${v.cpa.toFixed(2)} km`;
+      document.getElementById('dlg-len').textContent = `${v.length} m`;
+      document.getElementById('dlg-duration').textContent = `${v.duration} (ping ${v.idle})`;
+
+      const badge = document.getElementById('dlg-status-badge');
+      if (v.moored) {
+        badge.className = 'sc-badge sc-badge-moored';
+        badge.textContent = `⚓ Moored (${v.mooredDuration})`;
+      } else {
+        badge.className = 'sc-badge sc-badge-live';
+        badge.textContent = `● Underway at ${v.sog.toFixed(1)} kn`;
+      }
+
+      document.getElementById('vessel-dialog').classList.add('open');
+    }
+
+    function closeDialog() {
+      document.getElementById('vessel-dialog').classList.remove('open');
+    }
+
+    function handleDialogOverlay(e) {
+      if (e.target && e.target.id === 'vessel-dialog') {
+        closeDialog();
+      }
+    }
+
+    function render() {
+      const container = document.getElementById('view-container');
+      const expl = document.getElementById('explanation-box');
+
+      if (currentLayout === 'shadcn') {
+        renderShadcn(container);
+        expl.innerHTML = `
+          <strong>✨ What makes shadcn/ui special:</strong>
+          <ul style="margin: 0.5rem 0 0 1.25rem; display: flex; flex-direction: column; gap: 0.35rem;">
+            <li><strong>Design Tokens & Palette:</strong> Crisp Zinc 950 surfaces, 1px subtle border lines (<code>border-border</code>), muted tracking-wide header titles, and tabular mono numerals.</li>
+            <li><strong>Responsive Composability:</strong> On Desktop it renders the elegant shadcn <code>Table</code>; on Mobile (390px) it shifts to clean shadcn <code>Card</code> items without broken scrollbars.</li>
+            <li><strong>Interactive Dialog Primitive:</strong> Click any vessel row or "Inspect" button to see the Radix-powered <code>Dialog</code> modal drawer.</li>
+          </ul>
+        `;
+      } else if (currentLayout === 'opt1') {
+        renderOption1(container);
+        expl.innerHTML = `<strong>📱 Option 1: Mobile Cards:</strong> Custom CSS card deck with 4-cell metric grid.`;
+      } else if (currentLayout === 'opt2') {
+        renderOption2(container);
+        expl.innerHTML = `<strong>📊 Option 2: 3-Col Stacking:</strong> Custom CSS table consolidating 8 columns into 3 multi-line stacked columns.`;
+      } else {
+        renderCurrent(container);
+        expl.innerHTML = `<strong>↔️ Current Shipsy CSS:</strong> Saturated neon borders, glowing gradients, and horizontal scrolling on mobile viewports.`;
+      }
+    }
+
+    /* -------------------------------------------------------------------------
+       SHADCN/UI RENDERING FUNCTION
+       ------------------------------------------------------------------------- */
+    function renderShadcn(container) {
+      const isMobile = currentDevice === 'mobile' || currentDevice === 'mobile-wide';
+
+      if (currentSection === 'live') {
+        if (!isMobile) {
+          // Desktop Table View
+          container.innerHTML = `
+            <div class="shadcn-card">
+              <div class="shadcn-card-header">
+                <div class="shadcn-card-header-row">
+                  <div>
+                    <h3 class="shadcn-card-title">
+                      <span>🔭 Currently in View</span>
+                      <span class="sc-badge sc-badge-secondary">4 active</span>
+                    </h3>
+                    <p class="shadcn-card-description">Vessels actively transmitting within the geofenced monitoring perimeter</p>
+                  </div>
+                  <div>
+                    <button class="sc-btn sc-btn-outline" onclick="alert('Refreshed AIS snapshot')">
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 21h5v-5"/></svg>
+                      Refresh
+                    </button>
+                  </div>
+                </div>
+              </div>
+              <div class="shadcn-table-wrap">
+                <table class="shadcn-table">
+                  <thead>
+                    <tr>
+                      <th>Vessel</th>
+                      <th>Type / Class</th>
+                      <th>Speed</th>
+                      <th>Length</th>
+                      <th>CPA Dist</th>
+                      <th>Status</th>
+                      <th>Dwell</th>
+                      <th style="text-align: right;">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    ${sampleVessels.map((v, i) => `
+                      <tr onclick="openDialog(${i})">
+                        <td>
+                          <div style="font-weight: 600; color: var(--foreground);">${v.name}</div>
+                          <div class="vessel-sub">MMSI ${v.mmsi} • ${v.dest}</div>
+                        </td>
+                        <td>
+                          <div style="display: flex; gap: 0.35rem; align-items: center;">
+                            <span class="sc-badge sc-badge-secondary">${v.type}</span>
+                            <span class="sc-badge sc-badge-outline">${v.vesselClass}</span>
+                          </div>
+                        </td>
+                        <td class="mono">
+                          <span style="font-weight: 600;">${v.sog.toFixed(1)}</span>
+                          <span style="color: var(--muted-foreground); font-size: 0.72rem;">kn</span>
+                          <div style="font-size: 0.7rem; color: var(--muted-foreground);">max ${v.maxSog.toFixed(1)}</div>
+                        </td>
+                        <td class="mono font-semibold">${v.length}m</td>
+                        <td class="mono">
+                          <span style="font-weight: 600;">${v.cpa.toFixed(2)}</span>
+                          <span style="color: var(--muted-foreground); font-size: 0.72rem;">km</span>
+                        </td>
+                        <td>
+                          ${v.moored 
+                            ? `<span class="sc-badge sc-badge-moored">⚓ Moored</span>` 
+                            : `<span class="sc-badge sc-badge-live">● Underway</span>`}
+                        </td>
+                        <td class="mono">
+                          <div>${v.duration}</div>
+                          <div style="font-size: 0.7rem; color: var(--muted-foreground);">${v.idle}</div>
+                        </td>
+                        <td style="text-align: right;">
+                          <button class="sc-btn sc-btn-ghost" onclick="event.stopPropagation(); openDialog(${i})">
+                            Inspect →
+                          </button>
+                        </td>
+                      </tr>
+                    `).join('')}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          `;
+        } else {
+          // Mobile Card Deck View
+          container.innerHTML = `
+            <div class="shadcn-card">
+              <div class="shadcn-card-header" style="border-bottom: 1px solid var(--border);">
+                <div class="shadcn-card-header-row">
+                  <div>
+                    <h3 class="shadcn-card-title">🔭 Active Vessels</h3>
+                    <p class="shadcn-card-description">4 ships in view</p>
+                  </div>
+                  <span class="sc-badge sc-badge-live">Live</span>
+                </div>
+              </div>
+              <div class="shadcn-mobile-list">
+                ${sampleVessels.map((v, i) => `
+                  <div class="shadcn-item-card" onclick="openDialog(${i})">
+                    <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 0.5rem;">
+                      <div>
+                        <div style="font-size: 0.95rem; font-weight: 600; color: var(--foreground);">${v.name}</div>
+                        <div class="vessel-sub">MMSI ${v.mmsi} • ${v.dest}</div>
+                      </div>
+                      <div>
+                        ${v.moored 
+                          ? `<span class="sc-badge sc-badge-moored">⚓ Moored</span>` 
+                          : `<span class="sc-badge sc-badge-live">● ${v.sog.toFixed(1)} kn</span>`}
+                      </div>
+                    </div>
+                    <div style="display: flex; gap: 0.35rem; align-items: center;">
+                      <span class="sc-badge sc-badge-secondary">${v.type}</span>
+                      <span class="sc-badge sc-badge-outline">${v.length}m</span>
+                      <span class="sc-badge sc-badge-outline">CPA ${v.cpa.toFixed(2)}km</span>
+                    </div>
+                    <div class="shadcn-stats-grid">
+                      <div class="shadcn-stat-col">
+                        <span class="shadcn-stat-label">Speed (SOG)</span>
+                        <span class="shadcn-stat-val mono">${v.sog.toFixed(1)} kn <span style="font-weight: normal; font-size: 0.72rem; color: var(--muted-foreground);">(max ${v.maxSog.toFixed(1)})</span></span>
+                      </div>
+                      <div class="shadcn-stat-col">
+                        <span class="shadcn-stat-label">In Zone</span>
+                        <span class="shadcn-stat-val mono">${v.duration} <span style="font-weight: normal; font-size: 0.72rem; color: var(--muted-foreground);">(${v.idle})</span></span>
+                      </div>
+                    </div>
+                    <div style="display: flex; justify-content: space-between; align-items: center; padding-top: 0.2rem;">
+                      <span style="font-size: 0.72rem; color: var(--muted-foreground);">Tap to open inspector</span>
+                      <span style="font-size: 0.75rem; color: #38bdf8; font-weight: 500;">Details →</span>
+                    </div>
+                  </div>
+                `).join('')}
+              </div>
+            </div>
+          `;
+        }
+      } else if (currentSection === 'lb') {
+        container.innerHTML = `
+          <div class="shadcn-card">
+            <div class="shadcn-card-header">
+              <div class="shadcn-card-header-row">
+                <div>
+                  <h3 class="shadcn-card-title">⚡ Fastest Ships Leaderboard</h3>
+                  <p class="shadcn-card-description">Top velocity records tracked within the geofence perimeter</p>
+                </div>
+                <span class="sc-badge sc-badge-outline">All-Time</span>
+              </div>
+            </div>
+            <div class="shadcn-table-wrap">
+              <table class="shadcn-table">
+                <thead>
+                  <tr>
+                    <th style="width: 10%;">#</th>
+                    <th>Vessel</th>
+                    <th>Max Speed</th>
+                    <th>Type</th>
+                    <th>CPA Dist</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${sampleVessels.slice(0, 3).map((v, i) => `
+                    <tr onclick="openDialog(${i})">
+                      <td class="mono font-semibold" style="color: ${i === 0 ? '#fbbf24' : 'var(--muted-foreground)'};">#${i + 1}</td>
+                      <td>
+                        <div style="font-weight: 600; color: var(--foreground);">${v.name}</div>
+                        <div class="vessel-sub">MMSI ${v.mmsi}</div>
+                      </td>
+                      <td class="mono">
+                        <span style="font-weight: 700; font-size: 1rem; color: #38bdf8;">${v.maxSog.toFixed(1)}</span>
+                        <span style="font-size: 0.75rem; color: var(--muted-foreground);">knots</span>
+                      </td>
+                      <td><span class="sc-badge sc-badge-secondary">${v.type}</span></td>
+                      <td class="mono">${v.cpa.toFixed(2)} km</td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        `;
+      } else {
+        container.innerHTML = `
+          <div class="shadcn-card">
+            <div class="shadcn-card-header">
+              <div class="shadcn-card-header-row">
+                <div>
+                  <h3 class="shadcn-card-title">📜 Recent Passings Log</h3>
+                  <p class="shadcn-card-description">Completed vessel transits with duration and closest approach data</p>
+                </div>
+                <button class="sc-btn sc-btn-outline" onclick="alert('Exporting CSV...')">Export</button>
+              </div>
+            </div>
+            <div class="shadcn-table-wrap">
+              <table class="shadcn-table">
+                <thead>
+                  <tr>
+                    <th>Vessel</th>
+                    <th>Type</th>
+                    <th>Entered - Exited</th>
+                    <th>Duration</th>
+                    <th>Max SOG</th>
+                    <th>CPA</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${sampleVessels.map((v, i) => `
+                    <tr onclick="openDialog(${i})">
+                      <td>
+                        <div style="font-weight: 600; color: var(--foreground);">${v.name}</div>
+                        <div class="vessel-sub">MMSI ${v.mmsi} • ${v.length}m</div>
+                      </td>
+                      <td><span class="sc-badge sc-badge-secondary">${v.type}</span></td>
+                      <td class="mono" style="font-size: 0.75rem; color: var(--muted-foreground);">${v.enterTime} → ${v.exitTime}</td>
+                      <td class="mono font-semibold">${v.duration}</td>
+                      <td class="mono">${v.maxSog.toFixed(1)} kn</td>
+                      <td class="mono">${v.cpa.toFixed(2)} km</td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        `;
+      }
+    }
+
+    /* -------------------------------------------------------------------------
+       LEGACY / COMPARISON RENDERING FUNCTIONS
+       ------------------------------------------------------------------------- */
+    function renderOption1(container) {
+      container.innerHTML = `
+        <div class="opt1-card-list">
+          ${sampleVessels.map(v => `
+            <div class="opt1-card">
+              <div class="opt1-card-header">
+                <div>
+                  <div class="opt1-vessel-title">🚢 ${v.name}</div>
+                  <div class="opt1-meta-row" style="margin-top: 0.2rem;">
+                    <span class="mono">MMSI ${v.mmsi}</span>
+                    <span>•</span>
+                    <span>Dest: ${v.dest}</span>
+                  </div>
+                </div>
+                <div>
+                  ${v.moored 
+                    ? `<span class="badge moored">⚓ Moored (${v.mooredDuration})</span>` 
+                    : `<span class="badge underway">⚡ Under way</span>`}
+                </div>
+              </div>
+              <div class="opt1-meta-row">
+                <span class="badge">${v.type}</span>
+                <span class="badge ${v.vesselClass === 'Class B' ? 'class-b' : ''}">${v.vesselClass}</span>
+              </div>
+              <div class="opt1-grid">
+                <div class="opt1-grid-item">
+                  <span class="opt1-grid-label">Speed</span>
+                  <span class="opt1-grid-value">${v.sog.toFixed(1)} <span style="font-size: 0.7rem; font-weight: normal; color: #64748b;">kn</span></span>
+                  <span class="opt1-grid-sub">max ${v.maxSog.toFixed(1)}</span>
+                </div>
+                <div class="opt1-grid-item">
+                  <span class="opt1-grid-label">Distance</span>
+                  <span class="opt1-grid-value">${v.dist.toFixed(2)} <span style="font-size: 0.7rem; font-weight: normal; color: #64748b;">km</span></span>
+                  <span class="opt1-grid-sub">CPA ${v.cpa.toFixed(2)}</span>
+                </div>
+                <div class="opt1-grid-item">
+                  <span class="opt1-grid-label">Length</span>
+                  <span class="opt1-grid-value">${v.length} <span style="font-size: 0.7rem; font-weight: normal; color: #64748b;">m</span></span>
+                </div>
+                <div class="opt1-grid-item">
+                  <span class="opt1-grid-label">Zone Time</span>
+                  <span class="opt1-grid-value">${v.duration}</span>
+                  <span class="opt1-grid-sub">${v.idle}</span>
+                </div>
+              </div>
+            </div>
+          `).join('')}
+        </div>
+      `;
+    }
+
+    function renderOption2(container) {
+      container.innerHTML = `
+        <table class="opt2-table">
+          <thead>
+            <tr>
+              <th style="width: 44%;">Vessel & Type</th>
+              <th style="width: 30%;">Speed & CPA</th>
+              <th style="width: 26%;">Time & Ping</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${sampleVessels.map(v => `
+              <tr>
+                <td>
+                  <div class="opt2-cell-block">
+                    <div class="vessel-primary" style="font-size: 0.88rem;">${v.name}</div>
+                    <div class="vessel-sub">MMSI ${v.mmsi}</div>
+                    <div style="display: flex; gap: 0.3rem; flex-wrap: wrap; margin-top: 0.15rem;">
+                      <span class="badge" style="font-size: 0.65rem; padding: 0.1rem 0.35rem;">${v.type}</span>
+                      ${v.moored 
+                        ? `<span class="badge moored" style="font-size: 0.65rem; padding: 0.1rem 0.35rem;">⚓ Moored</span>` 
+                        : `<span class="badge underway" style="font-size: 0.65rem; padding: 0.1rem 0.35rem;">Under way</span>`}
+                    </div>
+                  </div>
+                </td>
+                <td>
+                  <div class="opt2-cell-block mono">
+                    <div><strong>${v.sog.toFixed(1)} kn</strong></div>
+                    <div class="vessel-sub">${v.dist.toFixed(2)} km</div>
+                    <div class="vessel-sub">${v.length}m</div>
+                  </div>
+                </td>
+                <td>
+                  <div class="opt2-cell-block mono">
+                    <div><strong>${v.duration}</strong></div>
+                    <div class="vessel-sub">${v.idle}</div>
+                  </div>
+                </td>
+              </tr>
+            `).join('')}
+          </tbody>
+        </table>
+      `;
+    }
+
+    function renderCurrent(container) {
+      container.innerHTML = `
+        <div class="baseline-table-wrap">
+          <table class="baseline-table">
+            <thead>
+              <tr>
+                <th>Vessel</th>
+                <th>Type / Class</th>
+                <th>Speed (SOG)</th>
+                <th>Length</th>
+                <th>Distance (CPA)</th>
+                <th>Status / Moored</th>
+                <th>Time in Zone</th>
+                <th>Last Ping</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${sampleVessels.map(v => `
+                <tr>
+                  <td>
+                    <div class="vessel-primary">${v.name}</div>
+                    <div class="vessel-sub">MMSI ${v.mmsi} • Dest: ${v.dest}</div>
+                  </td>
+                  <td>
+                    <span class="badge">${v.type}</span>
+                    <span class="badge ${v.vesselClass === 'Class B' ? 'class-b' : ''}">${v.vesselClass}</span>
+                  </td>
+                  <td class="mono">
+                    <div><strong>${v.sog.toFixed(1)} kn</strong></div>
+                    <div class="vessel-sub">max ${v.maxSog.toFixed(1)} kn</div>
+                  </td>
+                  <td class="mono"><strong>${v.length}m</strong></td>
+                  <td class="mono">
+                    <div><strong>${v.dist.toFixed(2)} km</strong></div>
+                    <div class="vessel-sub">CPA: ${v.cpa.toFixed(2)} km</div>
+                  </td>
+                  <td>
+                    ${v.moored 
+                      ? `<span class="badge moored">⚓ Moored (${v.mooredDuration})</span>` 
+                      : `<span class="badge underway">Under way</span>`}
+                  </td>
+                  <td class="mono">${v.duration}</td>
+                  <td class="mono vessel-sub">${v.idle}</td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+        </div>
+      `;
+    }
+
+    // Initial render
+    render();
+  </script>
+</body>
+</html>

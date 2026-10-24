@@ -144,6 +144,108 @@ class _SettingsMixin:
         valid, _ = parse_watchlist_mmsis(self.vessel_watchlist)
         return valid
 
+    def apply_overrides(self, overrides: dict[str, Any]) -> None:
+        """Apply runtime configuration overrides from database or API."""
+        float_fields = {
+            "home_lat",
+            "home_lon",
+            "radius_km",
+            "lat_min",
+            "lat_max",
+            "lon_min",
+            "lon_max",
+            "exit_hysteresis_factor",
+            "moored_sog_threshold_knots",
+            "session_timeout_minutes",
+        }
+        for k, v in overrides.items():
+            k_lower = k.lower()
+            if not hasattr(self, k_lower):
+                continue
+            if k_lower in float_fields:
+                val = _parse_optional_float(v)
+                if val is None and k_lower in (
+                    "radius_km",
+                    "exit_hysteresis_factor",
+                    "moored_sog_threshold_knots",
+                    "session_timeout_minutes",
+                ):
+                    continue
+                setattr(self, k_lower, val)
+            elif k_lower == "include_class_b":
+                setattr(self, k_lower, _parse_bool(v, default=True))
+            elif k_lower == "vessel_watchlist":
+                setattr(self, k_lower, str(v or "").strip())
+            elif k_lower == "geofence_mode":
+                mode = str(v or "AUTO").strip().upper()
+                if mode in ("AUTO", "RADIUS", "BBOX", "NONE"):
+                    setattr(self, k_lower, mode)
+
+
+def sync_to_env_file(updates: dict[str, Any], env_path: Path | str = ".env") -> bool:
+    """Synchronize configuration key-value pairs back to .env file on disk if it exists."""
+    p = Path(env_path)
+    if not p.is_file():
+        return False
+
+    key_map = {
+        "geofence_mode": "GEOFENCE_MODE",
+        "home_lat": "HOME_LAT",
+        "home_lon": "HOME_LON",
+        "radius_km": "RADIUS_KM",
+        "lat_min": "LAT_MIN",
+        "lat_max": "LAT_MAX",
+        "lon_min": "LON_MIN",
+        "lon_max": "LON_MAX",
+        "exit_hysteresis_factor": "EXIT_HYSTERESIS_FACTOR",
+        "moored_sog_threshold_knots": "MOORED_SOG_THRESHOLD_KNOTS",
+        "include_class_b": "INCLUDE_CLASS_B",
+        "session_timeout_minutes": "SESSION_TIMEOUT_MINUTES",
+        "vessel_watchlist": "VESSEL_WATCHLIST",
+        "ingest_mode": "INGEST_MODE",
+    }
+
+    try:
+        content = p.read_text(encoding="utf-8")
+        lines = content.splitlines()
+        found_keys: set[str] = set()
+        new_lines: list[str] = []
+
+        env_updates: dict[str, str] = {}
+        for k, v in updates.items():
+            env_k = key_map.get(k.lower(), k.upper())
+            if env_k not in key_map.values():
+                continue
+            if v is None:
+                val_str = ""
+            elif isinstance(v, bool):
+                val_str = "true" if v else "false"
+            else:
+                val_str = str(v)
+            env_updates[env_k] = val_str
+
+        for line in lines:
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#") or "=" not in stripped:
+                new_lines.append(line)
+                continue
+            current_k, _ = stripped.split("=", 1)
+            current_k = current_k.strip()
+            if current_k in env_updates:
+                new_lines.append(f"{current_k}={env_updates[current_k]}")
+                found_keys.add(current_k)
+            else:
+                new_lines.append(line)
+
+        for env_k, val_str in env_updates.items():
+            if env_k not in found_keys:
+                new_lines.append(f"{env_k}={val_str}")
+
+        p.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
+        return True
+    except Exception:
+        return False
+
 
 if _HAS_PYDANTIC_SETTINGS:
 

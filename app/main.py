@@ -6,16 +6,20 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 import json
 import logging
+import os
 from pathlib import Path
 import random
+import signal
+import sys
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
+from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from . import __version__
-from .config import Settings
+from .config import Settings, sync_to_env_file
 from .database import Database
 from .geofence import Geofence
 from .ingestor import IngestionManager
@@ -25,6 +29,7 @@ from .tracker import TransitTracker
 _LOGGER = logging.getLogger("shipsy.main")
 
 TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
+FRONTEND_DIST_DIR = Path(__file__).resolve().parent.parent / "frontend" / "dist"
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 
 # Curated realistic vessel fleet for the Debug Simulator (with varied lengths & IMOs for Daily Report testing)
@@ -62,6 +67,14 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
     async def lifespan(app: FastAPI):
         """Manage startup and graceful shutdown of DB, ingestor, and session sweeper."""
         await database.connect()
+
+        # Load and apply persistent system overrides saved via Web UI
+        db_settings = await database.get_system_settings()
+        if db_settings:
+            settings.apply_overrides(db_settings)
+            geofence.reload(settings)
+            tracker.geofence = geofence
+
         await ingestor.start()
 
         stop_sweeper = asyncio.Event()
@@ -120,9 +133,20 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
                 detail="Debug mode is disabled. Set ENABLE_DEBUG=true in .env to enable.",
             )
 
+    if (FRONTEND_DIST_DIR / "assets").is_dir():
+        app.mount(
+            "/assets",
+            StaticFiles(directory=str(FRONTEND_DIST_DIR / "assets")),
+            name="frontend_assets",
+        )
+
     @app.get("/", response_class=HTMLResponse)
-    async def index(request: Request) -> HTMLResponse:
-        """Render the dark-mode single-page maritime dashboard."""
+    async def index(request: Request) -> Response:
+        """Render the dark-mode single-page maritime dashboard (React SPA or Jinja fallback)."""
+        spa_index = FRONTEND_DIST_DIR / "index.html"
+        if spa_index.is_file() and request.query_params.get("legacy") != "1":
+            return FileResponse(path=str(spa_index), media_type="text/html")
+
         ui_settings = await database.get_ui_settings()
         return templates.TemplateResponse(
             request=request,
@@ -136,9 +160,22 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
             },
         )
 
+    @app.get("/poc-tables", response_class=HTMLResponse)
+    async def poc_tables_page(request: Request) -> HTMLResponse:
+        """Render the Mobile Tables Proof-of-Concept comparison page."""
+        return templates.TemplateResponse(
+            request=request,
+            name="poc_tables.html",
+            context={"request": request},
+        )
+
     @app.get("/settings", response_class=HTMLResponse)
-    async def settings_page(request: Request) -> HTMLResponse:
+    async def settings_page(request: Request) -> Response:
         """Render the combined Settings, Image Library, System Info, and Debug Simulator page."""
+        spa_index = FRONTEND_DIST_DIR / "index.html"
+        if spa_index.is_file() and request.query_params.get("legacy") != "1":
+            return FileResponse(path=str(spa_index), media_type="text/html")
+
         inside_lat, inside_lon = geofence.sample_point(inside=True)
         ui_settings = await database.get_ui_settings()
         photo_stats = photo_manager.get_library_stats()
@@ -148,6 +185,7 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
             context={
                 "version": __version__,
                 "geofence": geofence.describe(),
+                "settings": settings,
                 "session_timeout_minutes": settings.session_timeout_minutes,
                 "moored_sog_threshold_knots": settings.moored_sog_threshold_knots,
                 "include_class_b": settings.include_class_b,
@@ -203,7 +241,7 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
     async def get_stats_leaderboards(
         limit: int = Query(default=10, ge=1, le=50),
     ) -> dict[str, Any]:
-        """Return leaderboards for most frequent, fastest, longest moored, and peak concurrency."""
+        """Return leaderboards for most frequent, fastest, longest moored, longest ships, closest CPA, and peak concurrency."""
         return await database.get_leaderboards(
             limit=limit, current_live_count=len(tracker.active_transits)
         )
@@ -304,6 +342,24 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
         return {
             "ui_settings": ui_settings,
             "photo_library": photo_manager.get_library_stats(),
+            "config": {
+                "geofence_mode": settings.geofence_mode,
+                "effective_geofence_mode": settings.effective_geofence_mode,
+                "home_lat": settings.home_lat,
+                "home_lon": settings.home_lon,
+                "radius_km": settings.radius_km,
+                "lat_min": settings.lat_min,
+                "lat_max": settings.lat_max,
+                "lon_min": settings.lon_min,
+                "lon_max": settings.lon_max,
+                "exit_hysteresis_factor": settings.exit_hysteresis_factor,
+                "moored_sog_threshold_knots": settings.moored_sog_threshold_knots,
+                "include_class_b": settings.include_class_b,
+                "session_timeout_minutes": settings.session_timeout_minutes,
+                "vessel_watchlist": settings.vessel_watchlist,
+                "ingest_mode": settings.ingest_mode.upper(),
+                "enable_debug": settings.enable_debug,
+            },
             "system": {
                 "version": __version__,
                 "geofence": geofence.describe(),
@@ -317,22 +373,114 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
 
     @app.post("/api/settings")
     async def update_settings_api(request: Request) -> dict[str, Any]:
-        """Update configurable frontend settings (e.g. Daily Ship Report ship count)."""
+        """Update configurable frontend settings (e.g. Daily Ship Report ship count, Bounding Box, Home coords)."""
         payload = await request.json()
-        updates: dict[str, Any] = {}
+
+        ui_updates: dict[str, Any] = {}
         if "daily_report_ship_count" in payload:
-            updates["daily_report_ship_count"] = max(
+            ui_updates["daily_report_ship_count"] = max(
                 1, min(50, int(payload["daily_report_ship_count"]))
             )
         if "daily_report_largest_pool" in payload:
-            updates["daily_report_largest_pool"] = max(
+            ui_updates["daily_report_largest_pool"] = max(
                 1, min(50, int(payload["daily_report_largest_pool"]))
             )
-        ui_settings = await database.update_ui_settings(updates)
+        if ui_updates:
+            await database.update_ui_settings(ui_updates)
+
+        sys_keys = {
+            "geofence_mode",
+            "home_lat",
+            "home_lon",
+            "radius_km",
+            "lat_min",
+            "lat_max",
+            "lon_min",
+            "lon_max",
+            "exit_hysteresis_factor",
+            "moored_sog_threshold_knots",
+            "include_class_b",
+            "session_timeout_minutes",
+            "vessel_watchlist",
+        }
+        sys_updates = {k: payload[k] for k in sys_keys if k in payload}
+        if sys_updates:
+            await database.update_system_settings(sys_updates)
+            sync_to_env_file(sys_updates)
+            settings.apply_overrides(sys_updates)
+            geofence.reload(settings)
+            tracker.geofence = geofence
+
+        ui_settings = await database.get_ui_settings()
         return {
             "status": "ok",
+            "message": "Settings saved and applied live! (No restart required)",
             "ui_settings": ui_settings,
+            "config": {
+                "geofence_mode": settings.geofence_mode,
+                "effective_geofence_mode": settings.effective_geofence_mode,
+                "home_lat": settings.home_lat,
+                "home_lon": settings.home_lon,
+                "radius_km": settings.radius_km,
+                "lat_min": settings.lat_min,
+                "lat_max": settings.lat_max,
+                "lon_min": settings.lon_min,
+                "lon_max": settings.lon_max,
+                "exit_hysteresis_factor": settings.exit_hysteresis_factor,
+                "moored_sog_threshold_knots": settings.moored_sog_threshold_knots,
+                "include_class_b": settings.include_class_b,
+                "session_timeout_minutes": settings.session_timeout_minutes,
+                "vessel_watchlist": settings.vessel_watchlist,
+                "ingest_mode": settings.ingest_mode.upper(),
+                "enable_debug": settings.enable_debug,
+            },
+            "system": {
+                "version": __version__,
+                "geofence": geofence.describe(),
+                "session_timeout_minutes": settings.session_timeout_minutes,
+                "moored_sog_threshold_knots": settings.moored_sog_threshold_knots,
+                "include_class_b": settings.include_class_b,
+                "ingest_mode": settings.ingest_mode.upper(),
+                "enable_debug": settings.enable_debug,
+            },
             "photo_library": photo_manager.get_library_stats(),
+        }
+
+    @app.post("/api/system/restart")
+    async def restart_system_api() -> dict[str, Any]:
+        """Trigger a graceful restart of the Shipsy server."""
+        async def _do_restart() -> None:
+            await asyncio.sleep(0.5)  # Allow HTTP response to be transmitted first
+            _LOGGER.info("🔄 Initiating Shipsy server restart requested from Web UI...")
+            try:
+                flushed = await tracker.flush_all_active(reason="restart")
+                if flushed:
+                    _LOGGER.info("Flushed %d active vessel session(s) before restart.", flushed)
+            except Exception as err:
+                _LOGGER.warning("Error during active vessel flush: %s", err)
+
+            try:
+                await ingestor.stop()
+            except Exception:
+                pass
+
+            try:
+                await database.close()
+            except Exception:
+                pass
+
+            if os.path.exists("/.dockerenv") or os.environ.get("CONTAINER"):
+                os.kill(os.getpid(), signal.SIGTERM)
+            else:
+                try:
+                    os.execv(sys.argv[0], sys.argv)
+                except Exception:
+                    os.kill(os.getpid(), signal.SIGTERM)
+
+        asyncio.create_task(_do_restart(), name="shipsy_restart_task")
+        return {
+            "status": "restarting",
+            "message": "Shipsy server is restarting. Automatically reconnecting...",
         }
 
     @app.post("/api/photos/backfill")

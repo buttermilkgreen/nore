@@ -268,6 +268,7 @@
       position: relative;
       overflow: hidden;
       transition: border-color 0.2s ease;
+      min-width: 0;
     }
 
     .metric-card:hover {
@@ -288,6 +289,26 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
+      min-width: 0;
+    }
+
+    .metric-icon {
+      font-size: 0.85rem;
+      flex-shrink: 0;
+    }
+
+    .sub-label {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .label-short {
+      display: none;
+    }
+
+    .label-full {
+      display: inline;
     }
 
     .metric-value {
@@ -297,6 +318,9 @@
       margin-top: 0.35rem;
       color: var(--text-primary);
       line-height: 1.1;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
     }
 
     .metric-card.live-highlight .metric-value {
@@ -310,11 +334,125 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
+      min-width: 0;
+      white-space: nowrap;
     }
 
     .metric-sub span.highlight {
       color: var(--text-secondary);
       font-weight: 500;
+      flex-shrink: 0;
+    }
+
+    @media (max-width: 768px) {
+      main {
+        padding: 0 0.5rem;
+        margin-top: 0.85rem;
+        gap: 0.85rem;
+      }
+
+      .metrics-grid {
+        grid-template-columns: repeat(5, minmax(0, 1fr));
+        gap: 0.35rem;
+      }
+
+      .metric-card {
+        padding: 0.5rem 0.35rem;
+        border-radius: 8px;
+        min-width: 0;
+      }
+
+      .metric-label {
+        font-size: 0.62rem;
+        letter-spacing: 0;
+        gap: 2px;
+      }
+
+      .metric-icon {
+        font-size: 0.65rem;
+      }
+
+      .metric-value {
+        font-size: 1.25rem;
+        margin-top: 0.2rem;
+        letter-spacing: -0.02em;
+      }
+
+      .metric-sub {
+        margin-top: 0.25rem;
+        font-size: 0.58rem;
+        gap: 2px;
+      }
+
+      .label-full {
+        display: none !important;
+      }
+
+      .label-short {
+        display: inline !important;
+      }
+    }
+
+    @media (max-width: 480px) {
+      main {
+        padding: 0 0.35rem;
+      }
+
+      .metrics-grid {
+        gap: 0.25rem;
+      }
+
+      .metric-card {
+        padding: 0.45rem 0.25rem;
+      }
+
+      .metric-label {
+        font-size: 0.58rem;
+      }
+
+      .metric-icon {
+        font-size: 0.6rem;
+      }
+
+      .metric-value {
+        font-size: 1.15rem;
+        margin-top: 0.15rem;
+      }
+
+      .metric-sub {
+        font-size: 0.52rem;
+        margin-top: 0.15rem;
+      }
+    }
+
+    @media (max-width: 360px) {
+      main {
+        padding: 0 0.2rem;
+      }
+
+      .metrics-grid {
+        gap: 0.18rem;
+      }
+
+      .metric-card {
+        padding: 0.4rem 0.18rem;
+      }
+
+      .metric-label {
+        font-size: 0.5rem;
+      }
+
+      .metric-icon {
+        font-size: 0.52rem;
+      }
+
+      .metric-value {
+        font-size: 1rem;
+      }
+
+      .metric-sub {
+        font-size: 0.46rem;
+      }
     }
 
     /* Panels & Tables */
@@ -1066,61 +1204,61 @@
     <section class="metrics-grid">
       <div class="metric-card live-highlight">
         <div class="metric-label">
-          <span>Currently in View</span>
-          <span>📡 LIVE</span>
+          <span class="sub-label"><span class="label-full">Currently in View</span><span class="label-short">Live</span></span>
+          <span class="metric-icon"><span class="label-full">📡 LIVE</span><span class="label-short">📡</span></span>
         </div>
         <div class="metric-value" id="metric-live-count">0</div>
         <div class="metric-sub">
-          <span>Peak Simultaneous</span>
-          <span class="highlight mono" id="metric-peak-concurrent">0 ships</span>
+          <span class="sub-label"><span class="label-full">Peak Simultaneous</span><span class="label-short">Peak</span></span>
+          <span class="highlight mono"><span id="metric-peak-concurrent">0</span><span class="label-full" id="metric-peak-concurrent-unit"> ships</span></span>
         </div>
       </div>
 
       <div class="metric-card">
         <div class="metric-label">
-          <span>Today (UTC)</span>
-          <span>📅</span>
+          <span class="sub-label"><span class="label-full">Today (UTC)</span><span class="label-short">Today</span></span>
+          <span class="metric-icon">📅</span>
         </div>
-        <div class="metric-value" id="metric-today">0</div>
+        <div class="metric-value" id="metric-today-unique">0</div>
         <div class="metric-sub">
-          <span>Unique Vessels</span>
-          <span class="highlight mono" id="metric-today-unique">0</span>
+          <span class="sub-label"><span class="label-full">Total Vessels</span><span class="label-short">Total</span></span>
+          <span class="highlight mono" id="metric-today-total">0</span>
         </div>
       </div>
 
       <div class="metric-card">
         <div class="metric-label">
-          <span>Past 7 Days</span>
-          <span>📊</span>
+          <span class="sub-label"><span class="label-full">Past 7 Days</span><span class="label-short">7 Days</span></span>
+          <span class="metric-icon">📊</span>
         </div>
-        <div class="metric-value" id="metric-week">0</div>
+        <div class="metric-value" id="metric-week-unique">0</div>
         <div class="metric-sub">
-          <span>Unique Vessels</span>
-          <span class="highlight mono" id="metric-week-unique">0</span>
+          <span class="sub-label"><span class="label-full">Total Vessels</span><span class="label-short">Total</span></span>
+          <span class="highlight mono" id="metric-week-total">0</span>
         </div>
       </div>
 
       <div class="metric-card">
         <div class="metric-label">
-          <span>This Month</span>
-          <span>🗓️</span>
+          <span class="sub-label"><span class="label-full">This Month</span><span class="label-short">Month</span></span>
+          <span class="metric-icon">🗓️</span>
         </div>
-        <div class="metric-value" id="metric-month">0</div>
+        <div class="metric-value" id="metric-month-unique">0</div>
         <div class="metric-sub">
-          <span>Unique Vessels</span>
-          <span class="highlight mono" id="metric-month-unique">0</span>
+          <span class="sub-label"><span class="label-full">Total Vessels</span><span class="label-short">Total</span></span>
+          <span class="highlight mono" id="metric-month-total">0</span>
         </div>
       </div>
 
       <div class="metric-card">
         <div class="metric-label">
-          <span>All-Time Total</span>
-          <span>🏆</span>
+          <span class="sub-label"><span class="label-full">All-Time Total</span><span class="label-short">All-Time</span></span>
+          <span class="metric-icon">🏆</span>
         </div>
-        <div class="metric-value" id="metric-alltime">0</div>
+        <div class="metric-value" id="metric-alltime-unique">0</div>
         <div class="metric-sub">
-          <span>Unique Vessels</span>
-          <span class="highlight mono" id="metric-alltime-unique">0</span>
+          <span class="sub-label"><span class="label-full">Total Vessels</span><span class="label-short">Total</span></span>
+          <span class="highlight mono" id="metric-alltime-total">0</span>
         </div>
       </div>
     </section>
@@ -1265,6 +1403,60 @@
             <tbody id="lb-concurrency-body">
               <tr>
                 <td colspan="4" class="empty-state">No concurrency records yet.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- 5. Longest Ships -->
+      <div class="panel">
+        <div class="panel-header">
+          <div class="panel-title">📏 Longest Ships</div>
+          <span class="panel-badge">Length</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>Vessel</th>
+                <th>Length</th>
+                <th>Type</th>
+                <th>Max Speed</th>
+                <th>Date (UTC)</th>
+              </tr>
+            </thead>
+            <tbody id="lb-longest-body">
+              <tr>
+                <td colspan="6" class="empty-state">No ship length records yet.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- 6. Closest Point of Approach (CPA) -->
+      <div class="panel">
+        <div class="panel-header">
+          <div class="panel-title">🎯 Closest CPA</div>
+          <span class="panel-badge">Distance</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>Vessel</th>
+                <th>Closest CPA</th>
+                <th>Type</th>
+                <th>Max Speed</th>
+                <th>Date (UTC)</th>
+              </tr>
+            </thead>
+            <tbody id="lb-cpa-body">
+              <tr>
+                <td colspan="6" class="empty-state">No CPA records yet.</td>
               </tr>
             </tbody>
           </table>
@@ -1549,24 +1741,45 @@
     }
 
     function renderCounts(countsData) {
-      document.getElementById("metric-today").textContent = countsData.today ?? 0;
-      document.getElementById("metric-week").textContent = countsData.this_week ?? 0;
-      document.getElementById("metric-month").textContent = countsData.this_month ?? 0;
-      document.getElementById("metric-alltime").textContent = countsData.all_time ?? 0;
+      const b = countsData.breakdown || {};
+      const todayUnique = b.today?.unique_vessels ?? countsData.today_unique ?? countsData.today ?? 0;
+      const todayTotal = countsData.today ?? b.today?.transits ?? 0;
+      const weekUnique = b.this_week?.unique_vessels ?? countsData.this_week_unique ?? countsData.this_week ?? 0;
+      const weekTotal = countsData.this_week ?? b.this_week?.transits ?? 0;
+      const monthUnique = b.this_month?.unique_vessels ?? countsData.this_month_unique ?? countsData.this_month ?? 0;
+      const monthTotal = countsData.this_month ?? b.this_month?.transits ?? 0;
+      const alltimeUnique = b.all_time?.unique_vessels ?? countsData.all_time_unique ?? countsData.all_time ?? 0;
+      const alltimeTotal = countsData.all_time ?? b.all_time?.transits ?? 0;
 
-      if (countsData.breakdown) {
-        document.getElementById("metric-today-unique").textContent = countsData.breakdown.today?.unique_vessels ?? 0;
-        document.getElementById("metric-week-unique").textContent = countsData.breakdown.this_week?.unique_vessels ?? 0;
-        document.getElementById("metric-month-unique").textContent = countsData.breakdown.this_month?.unique_vessels ?? 0;
-        document.getElementById("metric-alltime-unique").textContent = countsData.breakdown.all_time?.unique_vessels ?? 0;
-      }
+      // Unique vessels (large headline numbers)
+      const elTodayU = document.getElementById("metric-today-unique");
+      if (elTodayU) elTodayU.textContent = todayUnique;
+      const elWeekU = document.getElementById("metric-week-unique");
+      if (elWeekU) elWeekU.textContent = weekUnique;
+      const elMonthU = document.getElementById("metric-month-unique");
+      if (elMonthU) elMonthU.textContent = monthUnique;
+      const elAlltimeU = document.getElementById("metric-alltime-unique");
+      if (elAlltimeU) elAlltimeU.textContent = alltimeUnique;
+
+      // Total vessels (smaller numbers)
+      const elTodayT = document.getElementById("metric-today-total") || document.getElementById("metric-today");
+      if (elTodayT) elTodayT.textContent = todayTotal;
+      const elWeekT = document.getElementById("metric-week-total") || document.getElementById("metric-week");
+      if (elWeekT) elWeekT.textContent = weekTotal;
+      const elMonthT = document.getElementById("metric-month-total") || document.getElementById("metric-month");
+      if (elMonthT) elMonthT.textContent = monthTotal;
+      const elAlltimeT = document.getElementById("metric-alltime-total") || document.getElementById("metric-alltime");
+      if (elAlltimeT) elAlltimeT.textContent = alltimeTotal;
 
       updateStoryAvatar(countsData);
     }
 
     function renderLeaderboards(lb) {
       const peak = lb.peak_concurrency?.all_time_peak ?? 0;
-      document.getElementById("metric-peak-concurrent").textContent = `${peak} ${peak === 1 ? "ship" : "ships"}`;
+      const peakEl = document.getElementById("metric-peak-concurrent");
+      if (peakEl) peakEl.textContent = peak;
+      const unitEl = document.getElementById("metric-peak-concurrent-unit");
+      if (unitEl) unitEl.textContent = peak === 1 ? " ship" : " ships";
 
       // 1. Most frequent
       const freqBody = document.getElementById("lb-frequent-body");
@@ -1644,6 +1857,52 @@
             <td class="mono vessel-sub">${formatShortTime(r.peak_timestamp)}</td>
           </tr>
         `).join("");
+      }
+
+      // 5. Longest ships
+      const longestBody = document.getElementById("lb-longest-body");
+      if (longestBody) {
+        const longestRows = lb.longest_ships || [];
+        if (!longestRows.length) {
+          longestBody.innerHTML = `<tr><td colspan="6" class="empty-state">No ship length records yet.</td></tr>`;
+        } else {
+          longestBody.innerHTML = longestRows.map((r, i) => `
+            <tr>
+              <td><span class="rank-num">${i + 1}</span></td>
+              <td>
+                <div class="vessel-primary">${escapeHtml(r.vessel_name)}</div>
+                <div class="vessel-sub">MMSI ${escapeHtml(r.mmsi)}</div>
+              </td>
+              <td class="mono"><strong>${r.ship_length ? `${r.ship_length} m` : "—"}</strong></td>
+              <td><span class="badge">${escapeHtml(formatVesselType(r.vessel_type))}</span></td>
+              <td class="mono">${r.max_sog_knots !== null ? Number(r.max_sog_knots).toFixed(1) + " kn" : "—"}</td>
+              <td class="mono vessel-sub">${formatShortTime(r.end_time || r.start_time)}</td>
+            </tr>
+          `).join("");
+        }
+      }
+
+      // 6. Closest CPA
+      const cpaBody = document.getElementById("lb-cpa-body");
+      if (cpaBody) {
+        const cpaRows = lb.closest_cpa || lb.cpa_leaderboard || [];
+        if (!cpaRows.length) {
+          cpaBody.innerHTML = `<tr><td colspan="6" class="empty-state">No CPA records yet.</td></tr>`;
+        } else {
+          cpaBody.innerHTML = cpaRows.map((r, i) => `
+            <tr>
+              <td><span class="rank-num">${i + 1}</span></td>
+              <td>
+                <div class="vessel-primary">${escapeHtml(r.vessel_name)}</div>
+                <div class="vessel-sub">MMSI ${escapeHtml(r.mmsi)}${r.ship_length ? ` • ${r.ship_length}m` : ""}</div>
+              </td>
+              <td class="mono"><strong>${r.min_distance_km !== null ? Number(r.min_distance_km).toFixed(2) + " km" : "—"}</strong></td>
+              <td><span class="badge">${escapeHtml(formatVesselType(r.vessel_type))}</span></td>
+              <td class="mono">${r.max_sog_knots !== null ? Number(r.max_sog_knots).toFixed(1) + " kn" : "—"}</td>
+              <td class="mono vessel-sub">${formatShortTime(r.end_time || r.start_time)}</td>
+            </tr>
+          `).join("");
+        }
       }
     }
 

@@ -1,0 +1,339 @@
+export interface LiveVessel {
+  mmsi: number;
+  vessel_name: string;
+  vessel_type: string;
+  vessel_class: string;
+  latitude: number;
+  longitude: number;
+  sog: number | null;
+  cog: number | null;
+  heading: number | null;
+  nav_status_string: string;
+  icon: string;
+  first_seen: string;
+  last_seen: string;
+  spotted_time: string;
+  duration_seconds: number;
+  idle_seconds: number;
+  max_sog_knots: number;
+  min_distance_km: number;
+  current_distance_km: number;
+  was_moored: boolean;
+  moored_seconds: number;
+  ping_count: number;
+  destination?: string | null;
+  eta?: string | null;
+  call_sign?: string | null;
+  imo_number?: string | null;
+  ship_length?: number | null;
+  photo_urls?: string[];
+}
+
+export interface LastPassingShip {
+  name: string;
+  ship_name: string;
+  mmsi: number;
+  spotted_time: string;
+  latitude: number;
+  longitude: number;
+  sog: number | null;
+  speed_knots: number | null;
+  cog: number | null;
+  course: number | null;
+  heading: number | null;
+  nav_status_string: string;
+  navigational_status: string;
+  vessel_class: string;
+  icon: string;
+  min_distance_km: number;
+  max_sog_knots: number;
+  moored_seconds: number;
+  destination?: string;
+  eta?: string;
+  ship_length?: number;
+  imo_number?: string;
+  call_sign?: string;
+  vessel_type?: string;
+}
+
+export interface GeofenceInfo {
+  mode: string;
+  effective_mode: string;
+  label: string;
+  home_lat: number;
+  home_lon: number;
+  radius_km: number;
+  lat_min?: number | null;
+  lat_max?: number | null;
+  lon_min?: number | null;
+  lon_max?: number | null;
+  exit_hysteresis_factor?: number;
+}
+
+export interface IngestionStatus {
+  mode: string;
+  status: string;
+  details: string;
+  total_messages_received: number;
+  position_messages_processed: number;
+  outside_geofence_dropped: number;
+  completed_transits_flushed: number;
+  last_message_time: string | null;
+}
+
+export interface LiveSnapshot {
+  count: number;
+  peak_concurrent_session: number;
+  vessels: LiveVessel[];
+  last_passing_ship: LastPassingShip | null;
+  geofence: GeofenceInfo;
+  ingestion: IngestionStatus;
+}
+
+export interface CountPeriodBreakdown {
+  transits: number;
+  unique_vessels: number;
+}
+
+export interface StoryPreview {
+  count: number;
+  preview_mmsi: number | null;
+  latest_time: string | null;
+  has_live?: boolean;
+  preview_photo_url?: string | null;
+}
+
+export interface StatsCounts {
+  today: number;
+  this_week: number;
+  this_month: number;
+  all_time: number;
+  past_24h: number;
+  currently_in_view?: number;
+  story_preview: StoryPreview;
+  story_preview_photo?: string | null;
+  breakdown: {
+    today: CountPeriodBreakdown;
+    this_week: CountPeriodBreakdown;
+    this_month: CountPeriodBreakdown;
+    all_time: CountPeriodBreakdown;
+    past_24h: CountPeriodBreakdown;
+  };
+}
+
+export interface FrequentVesselRow {
+  mmsi: number;
+  vessel_name: string;
+  vessel_type: string;
+  transit_count: number;
+  total_duration_seconds: number;
+  top_speed_knots: number;
+  closest_approach_km: number;
+  last_seen: string;
+}
+
+export interface FastestTransitRow {
+  id: number;
+  mmsi: number;
+  vessel_name: string;
+  vessel_type: string;
+  max_sog_knots: number;
+  min_distance_km: number | null;
+  duration_seconds: number;
+  start_time: string;
+  end_time: string;
+}
+
+export interface MooredVesselRow {
+  id: number;
+  mmsi: number;
+  vessel_name: string;
+  vessel_type: string;
+  moored_duration_seconds: number;
+  duration_seconds: number;
+  min_distance_km: number | null;
+  start_time: string;
+  end_time: string;
+}
+
+export interface LongestShipRow {
+  id: number;
+  mmsi: number;
+  vessel_name: string;
+  vessel_type: string;
+  ship_length: number;
+  max_sog_knots: number | null;
+  min_distance_km: number | null;
+  duration_seconds: number;
+  start_time: string;
+  end_time: string;
+}
+
+export interface ClosestCpaRow {
+  id: number;
+  mmsi: number;
+  vessel_name: string;
+  vessel_type: string;
+  ship_length: number | null;
+  max_sog_knots: number | null;
+  min_distance_km: number;
+  duration_seconds: number;
+  start_time: string;
+  end_time: string;
+}
+
+export interface HourlyPeakRow {
+  hour_start: string;
+  max_concurrent: number;
+  peak_timestamp: string;
+}
+
+export interface LeaderboardsData {
+  most_frequent_vessels: FrequentVesselRow[];
+  fastest_transits: FastestTransitRow[];
+  longest_moored_vessels: MooredVesselRow[];
+  longest_ships: LongestShipRow[];
+  closest_cpa: ClosestCpaRow[];
+  cpa_leaderboard?: ClosestCpaRow[];
+  peak_concurrency: {
+    all_time_peak: number;
+    all_time_peak_timestamp: string | null;
+    hourly_peaks: HourlyPeakRow[];
+  };
+}
+
+export interface CompletedTransit {
+  id: number;
+  mmsi: number;
+  vessel_name: string;
+  vessel_type: string;
+  vessel_class: string;
+  imo_number?: string | null;
+  ship_length?: number | null;
+  destination?: string | null;
+  start_time: string;
+  end_time: string;
+  duration_seconds: number;
+  max_sog_knots: number | null;
+  min_distance_km: number | null;
+  was_moored: number | boolean;
+  moored_duration_seconds: number;
+  photo_urls?: string[];
+}
+
+export interface RecentTransitsResponse {
+  count: number;
+  transits: CompletedTransit[];
+}
+
+export interface DailyReportShip {
+  mmsi: number;
+  vessel_name: string;
+  vessel_type: string;
+  vessel_class: string;
+  call_sign?: string | null;
+  imo_number?: string | null;
+  ship_length: number;
+  destination?: string | null;
+  first_start_time?: string;
+  start_time: string;
+  end_time: string;
+  duration_seconds: number;
+  max_sog_knots: number;
+  min_distance_km: number | null;
+  was_moored: boolean;
+  moored_duration_seconds: number;
+  is_live: boolean;
+  transit_count_today?: number;
+  in_story?: boolean;
+  story_slide_idx?: number | null;
+  photo_urls?: string[];
+}
+
+export interface DailyReportResponse {
+  date: string;
+  period: string;
+  is_rolling_24h: boolean;
+  ship_count_setting: number;
+  largest_pool_setting: number;
+  total_unique_vessels_day: number;
+  total_transits_day: number;
+  ships: DailyReportShip[];
+  all_unique_ships: DailyReportShip[];
+  all_transits: DailyReportShip[];
+  summary: {
+    featured_count: number;
+    total_unique_vessels: number;
+    total_transits: number;
+    all_unique_ships: DailyReportShip[];
+    all_transits: DailyReportShip[];
+    largest_ship: {
+      vessel_name: string;
+      mmsi: number;
+      ship_length: number;
+      vessel_type: string;
+    } | null;
+    fastest_ship: {
+      vessel_name: string;
+      mmsi: number;
+      max_sog_knots: number;
+      vessel_type: string;
+    } | null;
+    closest_ship: {
+      vessel_name: string;
+      mmsi: number;
+      min_distance_km: number;
+      vessel_type: string;
+    } | null;
+  };
+}
+
+export interface SettingsResponse {
+  ui_settings: {
+    daily_report_ship_count: number;
+    daily_report_largest_pool: number;
+    [key: string]: unknown;
+  };
+  photo_library: {
+    total_images: number;
+    vessels_with_photos: number;
+    total_bytes: number;
+    total_size_human: string;
+    photos_dir: string;
+  };
+  config: {
+    geofence_mode: string;
+    effective_geofence_mode: string;
+    home_lat: number;
+    home_lon: number;
+    radius_km: number;
+    lat_min: number | null;
+    lat_max: number | null;
+    lon_min: number | null;
+    lon_max: number | null;
+    exit_hysteresis_factor: number;
+    moored_sog_threshold_knots: number;
+    include_class_b: boolean;
+    session_timeout_minutes: number;
+    vessel_watchlist: string;
+    ingest_mode: string;
+    enable_debug: boolean;
+  };
+  system: {
+    version: string;
+    geofence: GeofenceInfo;
+    session_timeout_minutes: number;
+    moored_sog_threshold_knots: number;
+    include_class_b: boolean;
+    ingest_mode: string;
+    enable_debug: boolean;
+  };
+}
+
+export type WsConnectionStatus = "connecting" | "connected" | "reconnecting" | "disconnected";
+
+export interface WsEventPayload {
+  event: "snapshot" | "vessel_entered" | "vessel_updated" | "transit_completed" | "purged";
+  timestamp?: string;
+  data: unknown;
+}

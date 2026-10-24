@@ -22,7 +22,7 @@ It includes a responsive dark-mode web dashboard, REST/WebSocket APIs, and built
   - `GET /` — Real-time dark-mode web UI (Currently in View, Today/Week/Month/All-Time counters, and Leaderboards).
   - `GET /api/live` — Active vessels currently inside the geofence.
   - `GET /api/stats/counts` — Transit and unique vessel totals for Today, This Week, This Month, and All-Time.
-  - `GET /api/stats/leaderboards` — Most Frequent Vessels, Fastest Transits, Longest Moored Vessels, and Peak Simultaneous Concurrency.
+  - `GET /api/stats/leaderboards` — Most Frequent Vessels, Fastest Transits, Longest Moored Vessels, Longest Ships, Closest CPA, and Peak Simultaneous Concurrency.
   - `GET /api/ha/state` & `WS /ws/live` — Companion endpoints for Home Assistant integration.
 
 ---
@@ -156,3 +156,22 @@ In Shipsy:
 Shipsy exposes `/api/ha/state` and `/ws/live` with 100% attribute parity (`name`, `mmsi`, `spotted_time`, `latitude`, `longitude`, `sog`, `cog`, `heading`, `nav_status_string`, `vessel_class`, `icon`, `destination`, `eta`, `ship_length`, `imo_number`, `call_sign`, `vessel_type`) for the `ais_ship_tracker` integration, plus live `counts` and `leaderboards`.
 
 You can also embed Shipsy's dark-mode dashboard directly into any Home Assistant Lovelace view using a **Webpage (`iframe`) Card** pointing to `http://<SHIPSY_HOST_IP>:8000`.
+
+---
+
+## ⚙️ 5. Web-Based Settings & Live Configuration
+
+You can configure Shipsy directly from the web interface at **`http://<SHIPSY_HOST_IP>:8000/settings`** without needing to manually edit the `.env` file or recreate containers:
+
+* **Geofence Mode & Boundary Coordinates**:
+  * Switch between **Bounding Box (`BBOX`)**, **Radial (`RADIUS`)**, **Automatic (`AUTO`)**, and **None (`NONE`)**.
+  * Adjust bounding box coordinates: **Lat Min (South)**, **Lat Max (North)**, **Lon Min (West)**, and **Lon Max (East)** in decimal degrees.
+  * Adjust **Home Reference Point** (`HOME_LAT`, `HOME_LON`) and **Radius (km)** for Closest Point of Approach (CPA) calculations.
+* **Vessel Filtering & Transit Rules**:
+  * **Moored Speed Threshold**: Adjust speed (in knots, default `0.5 kn`) below which vessels accumulate moored duration.
+  * **Class B Vessel Ingestion**: Toggle between tracking all vessels (Commercial Class A + Pleasure / Recreational Class B) or filtering out Class B small craft.
+  * **Inactivity Session Timeout**: Number of minutes without an AIS ping before concluding and archiving the transit to SQLite (default `15 min`).
+  * **Exclusive Watchlist**: Filter down to specific 9-digit MMSIs.
+* **Instant Live Application & Persistence**:
+  * Clicking **💾 Save Configuration** persists settings to SQLite (`/data/ais_records.db`), syncs values to `.env`, and **applies them live in-memory immediately** without downtime.
+  * An explicit **🔄 Restart Server** button is provided if you wish to trigger a full process/container reboot. Active vessel sessions are safely flushed to SQLite before restart, and the web interface automatically reconnects once the server is back online.

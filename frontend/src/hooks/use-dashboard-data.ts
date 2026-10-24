@@ -1,0 +1,158 @@
+import { useState, useEffect, useCallback } from "react";
+import { toast } from "sonner";
+import { useLiveWebSocket } from "@/hooks/use-live-ws";
+import type {
+  LiveSnapshot,
+  LiveVessel,
+  StatsCounts,
+  LeaderboardsData,
+  RecentTransitsResponse,
+  SettingsResponse,
+} from "@/types/shipsy";
+
+export function useDashboardData() {
+  const [live, setLive] = useState<LiveSnapshot | null>(null);
+  const [counts, setCounts] = useState<StatsCounts | null>(null);
+  const [leaderboards, setLeaderboards] = useState<LeaderboardsData | null>(
+    null
+  );
+  const [recentTransits, setRecentTransits] =
+    useState<RecentTransitsResponse | null>(null);
+  const [settingsData, setSettingsData] = useState<SettingsResponse | null>(
+    null
+  );
+  const [isLoading, setIsLoading] = useState(true);
+  const [isRefreshing, setIsRefreshing] = useState(false);
+
+  const fetchAll = useCallback(async (silent = false) => {
+    if (!silent) setIsRefreshing(true);
+    try {
+      const [liveRes, countsRes, lbRes, recentRes] = await Promise.all([
+        fetch("/api/live"),
+        fetch("/api/stats/counts"),
+        fetch("/api/stats/leaderboards"),
+        fetch("/api/transits/recent?limit=15"),
+      ]);
+
+      if (liveRes.ok) {
+        const data = (await liveRes.json()) as LiveSnapshot;
+        setLive(data);
+      }
+      if (countsRes.ok) {
+        const data = (await countsRes.json()) as StatsCounts;
+        setCounts(data);
+      }
+      if (lbRes.ok) {
+        const data = (await lbRes.json()) as LeaderboardsData;
+        setLeaderboards(data);
+      }
+      if (recentRes.ok) {
+        const data = (await recentRes.json()) as RecentTransitsResponse;
+        setRecentTransits(data);
+      }
+    } catch (err) {
+      console.error("Error refreshing dashboard data:", err);
+    } finally {
+      setIsLoading(false);
+      setIsRefreshing(false);
+    }
+  }, []);
+
+  const fetchSettings = useCallback(async () => {
+    try {
+      const res = await fetch("/api/settings");
+      if (res.ok) {
+        const data = (await res.json()) as SettingsResponse;
+        setSettingsData(data);
+      }
+    } catch (err) {
+      console.error("Error fetching settings:", err);
+    }
+  }, []);
+
+  const { wsStatus } = useLiveWebSocket({
+    onSnapshot: (snapshot) => {
+      setLive((prev) => {
+        // Preserve existing photo_urls if present
+        const prevMap = new Map(
+          (prev?.vessels || []).map((v) => [v.mmsi, v.photo_urls])
+        );
+        const enriched = (snapshot.vessels || []).map((v) => ({
+          ...v,
+          photo_urls: v.photo_urls || prevMap.get(v.mmsi),
+        }));
+        return { ...snapshot, vessels: enriched };
+      });
+    },
+    onVesselUpsert: (vessel, isNew) => {
+      setLive((prev) => {
+        if (!prev) return prev;
+        const existingIdx = prev.vessels.findIndex(
+          (v) => v.mmsi === vessel.mmsi
+        );
+        let nextVessels: LiveVessel[];
+        if (existingIdx >= 0) {
+          nextVessels = [...prev.vessels];
+          nextVessels[existingIdx] = {
+            ...nextVessels[existingIdx],
+            ...vessel,
+            photo_urls:
+              vessel.photo_urls || nextVessels[existingIdx].photo_urls,
+          };
+        } else {
+          nextVessels = [vessel, ...prev.vessels];
+        }
+        nextVessels.sort((a, b) =>
+          String(b.first_seen).localeCompare(String(a.first_seen))
+        );
+        return {
+          ...prev,
+          count: nextVessels.length,
+          vessels: nextVessels,
+          ingestion: {
+            ...prev.ingestion,
+            total_messages_received:
+              (prev.ingestion?.total_messages_received || 0) + 1,
+          },
+        };
+      });
+
+      if (isNew) {
+        toast.info(`🚢 Vessel Entered Zone: ${vessel.vessel_name}`, {
+          description: `MMSI ${vessel.mmsi} • ${vessel.vessel_type} • ${
+            vessel.sog !== null ? `${vessel.sog.toFixed(1)} kn` : "N/A"
+          }`,
+        });
+        fetchAll(true);
+      }
+    },
+    onTransitCompleted: () => {
+      fetchAll(true);
+    },
+    onPurged: () => {
+      fetchAll(true);
+    },
+  });
+
+  useEffect(() => {
+    fetchAll(false);
+    fetchSettings();
+    const interval = window.setInterval(() => {
+      fetchAll(true);
+    }, 5000);
+    return () => window.clearInterval(interval);
+  }, [fetchAll, fetchSettings]);
+
+  return {
+    live,
+    counts,
+    leaderboards,
+    recentTransits,
+    settingsData,
+    wsStatus,
+    isLoading,
+    isRefreshing,
+    refreshAll: () => fetchAll(false),
+    refreshSettings: fetchSettings,
+  };
+}

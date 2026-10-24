@@ -23,6 +23,11 @@
       --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
     }
 
+    @keyframes pulse-slow {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.65; transform: scale(0.96); }
+    }
+
     * { box-sizing: border-box; margin: 0; padding: 0; }
 
     body {
@@ -449,36 +454,185 @@
         </div>
       </div>
 
-      <!-- 3. System, Geofence, Timeout & Version Info (Moved from Main Header) -->
+      <!-- 3. System Status & Live Boundary Telemetry -->
       <div class="panel">
         <div class="panel-title">
-          <span>🧭 Geofence, Timeout &amp; Version Info</span>
+          <span>ℹ️ System Status &amp; Live Boundary</span>
+          <span class="version-badge">v{{ version }}</span>
         </div>
         <div class="kv-list">
           <div class="kv-row">
-            <span class="kv-key">Shipsy Version</span>
-            <span class="kv-val" style="color: var(--accent-cyan);">v{{ version }}</span>
-          </div>
-          <div class="kv-row">
-            <span class="kv-key">Geofence Boundary</span>
-            <span class="kv-val">{{ geofence.label }}</span>
+            <span class="kv-key">Active Boundary</span>
+            <span class="kv-val" id="status-geofence-label" style="color: var(--accent-cyan);">{{ geofence.label }}</span>
           </div>
           <div class="kv-row">
             <span class="kv-key">Home Reference Point</span>
-            <span class="kv-val">{{ geofence.home_lat }}, {{ geofence.home_lon }}</span>
+            <span class="kv-val" id="status-home-coords">{{ geofence.home_lat }}, {{ geofence.home_lon }}</span>
           </div>
           <div class="kv-row">
             <span class="kv-key">Session Inactivity Timeout</span>
-            <span class="kv-val">{{ session_timeout_minutes }} minutes</span>
+            <span class="kv-val" id="status-timeout-val">{{ settings.session_timeout_minutes }} min</span>
           </div>
           <div class="kv-row">
             <span class="kv-key">Moored Speed Threshold</span>
-            <span class="kv-val">&lt; {{ moored_sog_threshold_knots }} knots</span>
+            <span class="kv-val" id="status-moored-val">&lt; {{ settings.moored_sog_threshold_knots }} kn</span>
           </div>
           <div class="kv-row">
-            <span class="kv-key">Ingestion Mode / Class B</span>
-            <span class="kv-val">{{ ingest_mode }} • Class B {{ "ON" if include_class_b else "OFF" }}</span>
+            <span class="kv-key">Ingestion / Class B</span>
+            <span class="kv-val" id="status-class-b-val">{{ ingest_mode }} • Class B {{ "ON" if settings.include_class_b else "OFF" }}</span>
           </div>
+        </div>
+        <button class="btn-amber btn-sm" style="width: 100%; margin-top: auto;" onclick="restartServer()">
+          🔄 Restart Shipsy Server
+        </button>
+      </div>
+    </section>
+
+    <!-- Main Maritime Tracking, Geofence & Vessel Filtering Configuration Panel -->
+    <section class="panel" id="maritime-config-panel">
+      <div class="panel-title" style="flex-wrap: wrap; gap: 0.6rem;">
+        <div style="display: flex; align-items: center; gap: 0.6rem;">
+          <span style="font-size: 1.35rem;">🧭</span>
+          <div>
+            <div style="font-size: 1.05rem; font-weight: 700;">Maritime Tracking, Geofence &amp; Vessel Rules</div>
+            <div style="font-size: 0.78rem; color: var(--text-secondary); font-weight: normal;">
+              Live-configurable options saved to SQLite (<code class="mono">/data/ais_records.db</code>) and synced to <code class="mono">.env</code>. Changes apply immediately upon saving.
+            </div>
+          </div>
+        </div>
+        <div style="display: flex; gap: 0.5rem; align-items: center; margin-left: auto;">
+          <span class="version-badge" style="background: rgba(16, 185, 129, 0.15); border-color: rgba(16, 185, 129, 0.4); color: var(--accent-emerald);">
+            ⚡ Live Hot-Reload Active
+          </span>
+          <button class="btn-amber btn-sm" onclick="restartServer()" title="Flush sessions and restart server process">
+            🔄 Restart Server
+          </button>
+        </div>
+      </div>
+
+      <div class="grid-2col" style="gap: 1.35rem;">
+        <!-- Column 1: Geofence & Coordinate Inputs -->
+        <div style="display: flex; flex-direction: column; gap: 0.9rem;">
+          <div style="font-size: 0.8rem; font-weight: 700; color: var(--accent-cyan); text-transform: uppercase; letter-spacing: 0.05em; border-bottom: 1px solid var(--border); padding-bottom: 0.35rem;">
+            🌐 1. Geofence Boundary &amp; Reference Location
+          </div>
+
+          <div class="form-field">
+            <label for="cfg-geofence-mode">Geofence Tracking Mode</label>
+            <select id="cfg-geofence-mode">
+              <option value="BBOX" {% if settings.geofence_mode == "BBOX" %}selected{% endif %}>BBOX — Bounding Box (Only track vessels inside Lat/Lon box)</option>
+              <option value="RADIUS" {% if settings.geofence_mode == "RADIUS" %}selected{% endif %}>RADIUS — Circular Radius from Home Location</option>
+              <option value="AUTO" {% if settings.geofence_mode == "AUTO" %}selected{% endif %}>AUTO — Automatic (Bounding Box if set, else Radius)</option>
+              <option value="NONE" {% if settings.geofence_mode == "NONE" %}selected{% endif %}>NONE — Track All Received Vessels (No Geofence Filter)</option>
+            </select>
+          </div>
+
+          <div style="background: rgba(15, 23, 42, 0.6); padding: 0.85rem; border-radius: 8px; border: 1px solid var(--border);">
+            <div style="font-size: 0.76rem; font-weight: 600; color: var(--text-secondary); margin-bottom: 0.6rem; display: flex; justify-content: space-between;">
+              <span>BOUNDING BOX COORDINATES (WGS84 DEGREES)</span>
+              <span class="mono" style="font-size: 0.72rem; color: var(--accent-cyan);">Used when Mode = BBOX</span>
+            </div>
+            <div class="form-grid">
+              <div class="form-field">
+                <label for="cfg-lat-min">Lat Min (South)</label>
+                <input type="number" step="0.000001" id="cfg-lat-min" value="{{ settings.lat_min if settings.lat_min is not none else '' }}" placeholder="e.g. 51.474444" />
+              </div>
+              <div class="form-field">
+                <label for="cfg-lat-max">Lat Max (North)</label>
+                <input type="number" step="0.000001" id="cfg-lat-max" value="{{ settings.lat_max if settings.lat_max is not none else '' }}" placeholder="e.g. 51.550556" />
+              </div>
+              <div class="form-field">
+                <label for="cfg-lon-min">Lon Min (West)</label>
+                <input type="number" step="0.000001" id="cfg-lon-min" value="{{ settings.lon_min if settings.lon_min is not none else '' }}" placeholder="e.g. -2.836999" />
+              </div>
+              <div class="form-field">
+                <label for="cfg-lon-max">Lon Max (East)</label>
+                <input type="number" step="0.000001" id="cfg-lon-max" value="{{ settings.lon_max if settings.lon_max is not none else '' }}" placeholder="e.g. -2.773557" />
+              </div>
+            </div>
+          </div>
+
+          <div style="background: rgba(15, 23, 42, 0.6); padding: 0.85rem; border-radius: 8px; border: 1px solid var(--border);">
+            <div style="font-size: 0.76rem; font-weight: 600; color: var(--text-secondary); margin-bottom: 0.6rem; display: flex; justify-content: space-between;">
+              <span>HOME REFERENCE POINT &amp; CPA DISTANCE</span>
+              <span class="mono" style="font-size: 0.72rem; color: var(--accent-emerald);">Closest Approach Base</span>
+            </div>
+            <div class="form-grid">
+              <div class="form-field">
+                <label for="cfg-home-lat">Home Latitude</label>
+                <input type="number" step="0.000001" id="cfg-home-lat" value="{{ settings.home_lat if settings.home_lat is not none else '' }}" placeholder="e.g. 51.512500" />
+              </div>
+              <div class="form-field">
+                <label for="cfg-home-lon">Home Longitude</label>
+                <input type="number" step="0.000001" id="cfg-home-lon" value="{{ settings.home_lon if settings.home_lon is not none else '' }}" placeholder="e.g. -2.805278" />
+              </div>
+            </div>
+            <div class="form-field" style="margin-top: 0.6rem;">
+              <label for="cfg-radius-km">Radius (km) — Used for RADIUS mode &amp; range circle</label>
+              <input type="number" step="0.1" min="0.5" max="500" id="cfg-radius-km" value="{{ settings.radius_km }}" />
+            </div>
+          </div>
+        </div>
+
+        <!-- Column 2: Vessel Filtering & Transit Session Rules -->
+        <div style="display: flex; flex-direction: column; gap: 0.9rem;">
+          <div style="font-size: 0.8rem; font-weight: 700; color: var(--accent-emerald); text-transform: uppercase; letter-spacing: 0.05em; border-bottom: 1px solid var(--border); padding-bottom: 0.35rem;">
+            ⚓ 2. Vessel Filtering &amp; Transit Rules
+          </div>
+
+          <div class="form-field">
+            <label for="cfg-moored-sog">Moored Speed Threshold (Knots)</label>
+            <input type="number" step="0.1" min="0.0" max="15.0" id="cfg-moored-sog" value="{{ settings.moored_sog_threshold_knots }}" />
+            <span style="font-size: 0.74rem; color: var(--text-muted);">
+              Vessels moving at or below this speed accumulate "Moored Duration" in the zone. Default: 0.5 kn.
+            </span>
+          </div>
+
+          <div class="form-field">
+            <label for="cfg-class-b">Class B Vessel Ingestion</label>
+            <select id="cfg-class-b">
+              <option value="true" {% if settings.include_class_b %}selected{% endif %}>
+                Include Class B (Track all vessels: Commercial Class A + Pleasure / Recreational Class B)
+              </option>
+              <option value="false" {% if not settings.include_class_b %}selected{% endif %}>
+                Commercial Class A Only (Filter out Class B pleasure craft &amp; small boats)
+              </option>
+            </select>
+            <span style="font-size: 0.74rem; color: var(--text-muted);">
+              Filtering Class B excludes pleasure craft (types 36/37) and small recreational vessels from reports and live tracking.
+            </span>
+          </div>
+
+          <div class="form-field">
+            <label for="cfg-session-timeout">Inactivity Session Timeout (Minutes)</label>
+            <input type="number" step="1" min="1" max="1440" id="cfg-session-timeout" value="{{ settings.session_timeout_minutes }}" />
+            <span style="font-size: 0.74rem; color: var(--text-muted);">
+              Number of minutes without an AIS ping before concluding and archiving the transit to SQLite. Default: 15m.
+            </span>
+          </div>
+
+          <div class="form-field">
+            <label for="cfg-watchlist">Exclusive MMSI Watchlist (Optional)</label>
+            <input type="text" id="cfg-watchlist" value="{{ settings.vessel_watchlist }}" placeholder="e.g. 235081100, 235092211 (leave blank to track all vessels)" />
+            <span style="font-size: 0.74rem; color: var(--text-muted);">
+              Comma-separated list of 9-digit MMSIs. If set, only these vessels will be tracked.
+            </span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Action Bar -->
+      <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 1rem; padding-top: 1rem; border-top: 1px solid var(--border); margin-top: 0.5rem;">
+        <div style="font-size: 0.78rem; color: var(--text-secondary); display: flex; align-items: center; gap: 0.5rem;">
+          <span>💾 Database: <strong class="mono" style="color: var(--text-primary);">{{ settings.db_path }}</strong></span>
+        </div>
+        <div style="display: flex; gap: 0.75rem;">
+          <button class="btn-amber" onclick="restartServer()">
+            🔄 Restart Server
+          </button>
+          <button class="btn-cyan" style="min-width: 220px;" onclick="saveSystemConfig()">
+            💾 Save Configuration
+          </button>
         </div>
       </div>
     </section>
@@ -943,6 +1097,118 @@
 
     refreshStats();
     setInterval(refreshStats, 4000);
+
+    async function saveSystemConfig() {
+      const geofenceMode = document.getElementById("cfg-geofence-mode").value;
+      const latMin = document.getElementById("cfg-lat-min").value.trim();
+      const latMax = document.getElementById("cfg-lat-max").value.trim();
+      const lonMin = document.getElementById("cfg-lon-min").value.trim();
+      const lonMax = document.getElementById("cfg-lon-max").value.trim();
+      const homeLat = document.getElementById("cfg-home-lat").value.trim();
+      const homeLon = document.getElementById("cfg-home-lon").value.trim();
+      const radiusKm = document.getElementById("cfg-radius-km").value.trim();
+      const mooredSog = document.getElementById("cfg-moored-sog").value.trim();
+      const classB = document.getElementById("cfg-class-b").value === "true";
+      const sessionTimeout = document.getElementById("cfg-session-timeout").value.trim();
+      const watchlist = document.getElementById("cfg-watchlist").value.trim();
+
+      const payload = {
+        geofence_mode: geofenceMode,
+        lat_min: latMin !== "" ? Number(latMin) : null,
+        lat_max: latMax !== "" ? Number(latMax) : null,
+        lon_min: lonMin !== "" ? Number(lonMin) : null,
+        lon_max: lonMax !== "" ? Number(lonMax) : null,
+        home_lat: homeLat !== "" ? Number(homeLat) : null,
+        home_lon: homeLon !== "" ? Number(homeLon) : null,
+        radius_km: radiusKm !== "" ? Number(radiusKm) : 15.0,
+        moored_sog_threshold_knots: mooredSog !== "" ? Number(mooredSog) : 0.5,
+        include_class_b: classB,
+        session_timeout_minutes: sessionTimeout !== "" ? Number(sessionTimeout) : 15.0,
+        vessel_watchlist: watchlist,
+      };
+
+      try {
+        const res = await fetch("/api/settings", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json();
+        if (res.ok) {
+          showToast("✅ Settings saved to SQLite & applied live! (No restart required)");
+          if (data.system?.geofence?.label) {
+            const bEl = document.getElementById("status-geofence-label");
+            if (bEl) bEl.textContent = data.system.geofence.label;
+          }
+          if (data.system?.geofence?.home_lat !== undefined) {
+            const hEl = document.getElementById("status-home-coords");
+            if (hEl) hEl.textContent = `${data.system.geofence.home_lat}, ${data.system.geofence.home_lon}`;
+          }
+          const tEl = document.getElementById("status-timeout-val");
+          if (tEl && data.system?.session_timeout_minutes) {
+            tEl.textContent = `${data.system.session_timeout_minutes} min`;
+          }
+          const mEl = document.getElementById("status-moored-val");
+          if (mEl && data.system?.moored_sog_threshold_knots) {
+            mEl.textContent = `< ${data.system.moored_sog_threshold_knots} kn`;
+          }
+          const cEl = document.getElementById("status-class-b-val");
+          if (cEl && data.system) {
+            cEl.textContent = `${data.system.ingest_mode} • Class B ${data.system.include_class_b ? "ON" : "OFF"}`;
+          }
+        } else {
+          showToast("❌ Error saving settings: " + (data.detail || "Server error"));
+        }
+      } catch (err) {
+        showToast("❌ Network error saving settings: " + err);
+      }
+    }
+
+    async function restartServer() {
+      if (!confirm("Are you sure you want to restart Shipsy?\n\nActive vessel transits will be flushed to SQLite before the restart.")) {
+        return;
+      }
+
+      const overlay = document.getElementById("reconnect-overlay");
+      const counterEl = document.getElementById("reconnect-counter");
+      if (overlay) overlay.style.display = "flex";
+
+      try {
+        await fetch("/api/system/restart", { method: "POST" });
+      } catch (e) {
+        // If the server terminates fast, fetch may throw network error - this is expected
+      }
+
+      let attempts = 0;
+      const pollTimer = setInterval(async () => {
+        attempts++;
+        if (counterEl) counterEl.textContent = `Pinging /api/health (attempt ${attempts})...`;
+        try {
+          const res = await fetch("/api/health", { cache: "no-store" });
+          if (res.ok) {
+            clearInterval(pollTimer);
+            if (counterEl) counterEl.textContent = "✅ Server back online! Reloading...";
+            setTimeout(() => {
+              window.location.reload();
+            }, 600);
+          }
+        } catch (err) {
+          // Keep polling until online
+        }
+      }, 1000);
+    }
   </script>
+
+  <!-- Reconnect Overlay -->
+  <div id="reconnect-overlay" style="display: none; position: fixed; inset: 0; background: rgba(11, 17, 32, 0.94); z-index: 9999; backdrop-filter: blur(10px); flex-direction: column; align-items: center; justify-content: center; gap: 1.1rem; text-align: center; padding: 2rem;">
+    <div style="font-size: 3.5rem; animation: pulse-slow 1.6s infinite ease-in-out;">🚢</div>
+    <h2 style="font-size: 1.4rem; font-weight: 700; color: var(--accent-cyan);">Restarting Shipsy Server...</h2>
+    <p style="color: var(--text-secondary); max-width: 480px; font-size: 0.9rem;">
+      Active transits are saved to the database, connections are closed, and the server is restarting. The web page will automatically reconnect as soon as Shipsy is back online.
+    </p>
+    <div class="mono" style="font-size: 0.88rem; color: var(--accent-emerald); background: rgba(16, 185, 129, 0.12); border: 1px solid rgba(16, 185, 129, 0.35); padding: 0.4rem 1rem; border-radius: 999px;" id="reconnect-counter">
+      Connecting to /api/health...
+    </div>
+  </div>
 </body>
 </html>

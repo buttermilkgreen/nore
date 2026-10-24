@@ -355,7 +355,7 @@ class Database:
     async def get_leaderboards(
         self, limit: int = 10, current_live_count: int = 0
     ) -> dict[str, Any]:
-        """Return historical leaderboards for most frequent, fastest, longest moored, and peak concurrency."""
+        """Return historical leaderboards for most frequent, fastest, longest moored, longest ships, closest CPA, and peak concurrency."""
         freq_cur = await self.conn.execute(
             """
             SELECT
@@ -422,6 +422,137 @@ class Database:
         )
         longest_moored = [dict(r) for r in await moored_cur.fetchall()]
 
+        longest_cur = await self.conn.execute(
+            """
+            WITH ranked_longest AS (
+                SELECT
+                    id,
+                    mmsi,
+                    COALESCE(
+                        NULLIF(vessel_name, 'Unknown Ship Name'),
+                        (
+                            SELECT t2.vessel_name FROM transits t2
+                            WHERE t2.mmsi = transits.mmsi
+                              AND t2.vessel_name IS NOT NULL
+                              AND t2.vessel_name != 'Unknown Ship Name'
+                            ORDER BY t2.end_time DESC LIMIT 1
+                        ),
+                        'Unknown Vessel'
+                    ) AS vessel_name,
+                    COALESCE(
+                        NULLIF(vessel_type, 'Unknown'),
+                        (
+                            SELECT t2.vessel_type FROM transits t2
+                            WHERE t2.mmsi = transits.mmsi
+                              AND t2.vessel_type IS NOT NULL
+                              AND t2.vessel_type != 'Unknown'
+                            ORDER BY t2.end_time DESC LIMIT 1
+                        ),
+                        'Unknown'
+                    ) AS vessel_type,
+                    ship_length,
+                    max_sog_knots,
+                    min_distance_km,
+                    duration_seconds,
+                    start_time,
+                    end_time,
+                    ROW_NUMBER() OVER (
+                        PARTITION BY mmsi
+                        ORDER BY ship_length DESC, end_time DESC
+                    ) AS rn
+                FROM transits
+                WHERE ship_length IS NOT NULL AND ship_length > 0
+            )
+            SELECT
+                id,
+                mmsi,
+                vessel_name,
+                vessel_type,
+                ship_length,
+                max_sog_knots,
+                min_distance_km,
+                duration_seconds,
+                start_time,
+                end_time
+            FROM ranked_longest
+            WHERE rn = 1
+            ORDER BY ship_length DESC, end_time DESC
+            LIMIT ?
+            """,
+            (limit,),
+        )
+        longest_ships = [dict(r) for r in await longest_cur.fetchall()]
+
+        cpa_cur = await self.conn.execute(
+            """
+            WITH ranked_cpa AS (
+                SELECT
+                    id,
+                    mmsi,
+                    COALESCE(
+                        NULLIF(vessel_name, 'Unknown Ship Name'),
+                        (
+                            SELECT t2.vessel_name FROM transits t2
+                            WHERE t2.mmsi = transits.mmsi
+                              AND t2.vessel_name IS NOT NULL
+                              AND t2.vessel_name != 'Unknown Ship Name'
+                            ORDER BY t2.end_time DESC LIMIT 1
+                        ),
+                        'Unknown Vessel'
+                    ) AS vessel_name,
+                    COALESCE(
+                        NULLIF(vessel_type, 'Unknown'),
+                        (
+                            SELECT t2.vessel_type FROM transits t2
+                            WHERE t2.mmsi = transits.mmsi
+                              AND t2.vessel_type IS NOT NULL
+                              AND t2.vessel_type != 'Unknown'
+                            ORDER BY t2.end_time DESC LIMIT 1
+                        ),
+                        'Unknown'
+                    ) AS vessel_type,
+                    COALESCE(
+                        ship_length,
+                        (
+                            SELECT t2.ship_length FROM transits t2
+                            WHERE t2.mmsi = transits.mmsi
+                              AND t2.ship_length IS NOT NULL
+                              AND t2.ship_length > 0
+                            ORDER BY t2.end_time DESC LIMIT 1
+                        )
+                    ) AS ship_length,
+                    max_sog_knots,
+                    min_distance_km,
+                    duration_seconds,
+                    start_time,
+                    end_time,
+                    ROW_NUMBER() OVER (
+                        PARTITION BY mmsi
+                        ORDER BY min_distance_km ASC, end_time DESC
+                    ) AS rn
+                FROM transits
+                WHERE min_distance_km IS NOT NULL AND min_distance_km >= 0
+            )
+            SELECT
+                id,
+                mmsi,
+                vessel_name,
+                vessel_type,
+                ship_length,
+                max_sog_knots,
+                min_distance_km,
+                duration_seconds,
+                start_time,
+                end_time
+            FROM ranked_cpa
+            WHERE rn = 1
+            ORDER BY min_distance_km ASC, end_time DESC
+            LIMIT ?
+            """,
+            (limit,),
+        )
+        closest_cpa = [dict(r) for r in await cpa_cur.fetchall()]
+
         peak_cur = await self.conn.execute(
             """
             SELECT hour_start, max_concurrent, peak_timestamp
@@ -447,6 +578,9 @@ class Database:
             "most_frequent_vessels": most_frequent,
             "fastest_transits": fastest_transits,
             "longest_moored_vessels": longest_moored,
+            "longest_ships": longest_ships,
+            "closest_cpa": closest_cpa,
+            "cpa_leaderboard": closest_cpa,
             "peak_concurrency": {
                 "all_time_peak": all_time_peak,
                 "all_time_peak_timestamp": all_time_peak_ts,
@@ -519,6 +653,71 @@ class Database:
         await self.conn.execute("DELETE FROM vessel_photos;")
         await self.conn.commit()
 
+    async def get_system_settings(self) -> dict[str, Any]:
+        """Return persistent system and geofencing configuration from app_settings."""
+        cur = await self.conn.execute("SELECT key, value FROM app_settings;")
+        rows = await cur.fetchall()
+        settings: dict[str, Any] = {}
+        float_keys = {
+            "home_lat",
+            "home_lon",
+            "radius_km",
+            "lat_min",
+            "lat_max",
+            "lon_min",
+            "lon_max",
+            "exit_hysteresis_factor",
+            "moored_sog_threshold_knots",
+            "session_timeout_minutes",
+        }
+        bool_keys = {"include_class_b"}
+        int_keys = {"daily_report_ship_count", "daily_report_largest_pool"}
+
+        for row in rows:
+            k = row["key"]
+            v = row["value"]
+            if v is None or v == "" or v.lower() == "none" or v.lower() == "null":
+                settings[k] = None
+                continue
+
+            if k in float_keys:
+                try:
+                    settings[k] = float(v)
+                except (ValueError, TypeError):
+                    settings[k] = None
+            elif k in bool_keys:
+                s = str(v).strip().lower()
+                settings[k] = s in ("1", "true", "yes", "on")
+            elif k in int_keys:
+                try:
+                    settings[k] = int(v)
+                except (ValueError, TypeError):
+                    pass
+            else:
+                settings[k] = v
+        return settings
+
+    async def update_system_settings(self, updates: dict[str, Any]) -> dict[str, Any]:
+        """Persist updated system configuration into app_settings."""
+        for k, v in updates.items():
+            key_str = str(k).strip()
+            if v is None:
+                val_str = ""
+            elif isinstance(v, bool):
+                val_str = "true" if v else "false"
+            else:
+                val_str = str(v).strip()
+
+            await self.conn.execute(
+                """
+                INSERT INTO app_settings (key, value) VALUES (?, ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                """,
+                (key_str, val_str),
+            )
+        await self.conn.commit()
+        return await self.get_system_settings()
+
     async def get_ui_settings(self) -> dict[str, Any]:
         """Return persistent frontend settings with sensible defaults."""
         defaults: dict[str, Any] = {
@@ -564,6 +763,7 @@ class Database:
         ship_count: int | None = None,
         largest_pool: int | None = None,
         target_date: str | None = None,
+        now: datetime | None = None,
     ) -> dict[str, Any]:
         """Build the Daily Ship Report ('Wrapped' style) covering the last 24 hours (or a specific date).
 
@@ -592,7 +792,7 @@ class Database:
             else max(effective_count, int(ui_cfg.get("daily_report_largest_pool", 7)))
         )
 
-        now_utc = datetime.now(timezone.utc)
+        now_utc = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
         is_rolling_24h = target_date is None
 
         if target_date:
