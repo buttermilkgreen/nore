@@ -40,6 +40,7 @@ export const DailyReportModal: React.FC<DailyReportModalProps> = ({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [slideIdx, setSlideIdx] = useState(0);
+  const [heroNaturalHeight, setHeroNaturalHeight] = useState<number | null>(null);
   const [showFullRunningOrder, setShowFullRunningOrder] = useState(false);
   const [touchStartX, setTouchStartX] = useState<number | null>(null);
 
@@ -98,6 +99,10 @@ export const DailyReportModal: React.FC<DailyReportModalProps> = ({
   const isSummarySlide = ships.length > 0 && slideIdx === ships.length;
   const currentShip: DailyReportShip | undefined =
     slideIdx < ships.length ? ships[slideIdx] : undefined;
+
+  useEffect(() => {
+    setHeroNaturalHeight(null);
+  }, [slideIdx]);
 
   const nextSlide = useCallback(() => {
     if (slideIdx < totalSlides - 1) {
@@ -218,20 +223,6 @@ export const DailyReportModal: React.FC<DailyReportModalProps> = ({
             /* FINAL SLIDE: 24-Hour Maritime Highlights Summary Page          */
             /* ============================================================== */
             <div className="p-4 space-y-3">
-              {/* Header Titles */}
-              <div className="text-center pt-1 pb-1">
-                <div className="text-[11px] font-bold uppercase tracking-wider text-sky-600 dark:text-sky-400">
-                  24-Hour Maritime Story • {data?.date || "Last 24 Hours"}
-                </div>
-                <h2 className="text-xl font-extrabold text-foreground tracking-tight mt-0.5">
-                  24-Hour Maritime Highlights
-                </h2>
-                <p className="text-xs text-muted-foreground mt-0.5">
-                  {allUnique.length} unique vessels •{" "}
-                  {allTransits.length || allUnique.length} total passages recorded
-                </p>
-              </div>
-
               {/* Largest & Fastest Highlight Stat Boxes */}
               <div className="grid grid-cols-2 gap-2.5">
                 <div className="rounded-xl border border-border bg-muted/40 p-3 flex flex-col justify-between">
@@ -267,22 +258,8 @@ export const DailyReportModal: React.FC<DailyReportModalProps> = ({
                 </div>
               </div>
 
-              {/* Section Header & Toggle Group */}
-              <div className="space-y-2 pt-1">
-                <div>
-                  <div className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
-                    {showFullRunningOrder
-                      ? "FULL RUNNING ORDER"
-                      : "ALL SHIPS (LAST 24H)"}
-                  </div>
-                  <div className="text-[11px] text-muted-foreground">
-                    {showFullRunningOrder
-                      ? "Chronological sequence of all passages with timestamps"
-                      : "Chronological by first appearance (each ship shown once)"}
-                  </div>
-                </div>
-
-                {/* Pill Switcher */}
+              {/* Pill Switcher */}
+              <div className="pt-1">
                 <div className="inline-flex rounded-full border border-border bg-muted/80 p-0.5">
                   <button
                     type="button"
@@ -351,10 +328,7 @@ export const DailyReportModal: React.FC<DailyReportModalProps> = ({
                             alt={item.vessel_name}
                             className="h-full w-full object-cover"
                             onError={(e) => {
-                              const target = e.currentTarget;
-                              if (!target.src.endsWith("/2")) {
-                                target.src = `/api/photos/${item.mmsi}/2`;
-                              }
+                              e.currentTarget.style.display = "none";
                             }}
                           />
                         </div>
@@ -425,17 +399,33 @@ export const DailyReportModal: React.FC<DailyReportModalProps> = ({
             /* SINGLE FEATURED SHIP SLIDE                                     */
             /* ============================================================== */
             <div className="flex flex-col">
-              {/* Ship Hero Photo */}
-              <div className="relative h-56 w-full bg-muted overflow-hidden border-b border-border">
+              {/* Ship Hero Photo (Dynamic height, never exceeding natural height or 340px) */}
+              <div
+                className="relative w-full bg-muted overflow-hidden border-b border-border flex items-center justify-center transition-all duration-200"
+                style={{
+                  height: heroNaturalHeight
+                    ? `${Math.min(heroNaturalHeight, 340)}px`
+                    : "260px",
+                  maxHeight: heroNaturalHeight
+                    ? `${Math.min(heroNaturalHeight, 340)}px`
+                    : "340px",
+                }}
+              >
                 <img
                   src={`/api/photos/${currentShip.mmsi}/1`}
                   alt={currentShip.vessel_name}
-                  className="h-full w-full object-cover"
+                  className="w-full h-full object-cover object-center"
+                  style={{
+                    maxHeight: heroNaturalHeight
+                      ? `${Math.min(heroNaturalHeight, 340)}px`
+                      : "340px",
+                  }}
+                  onLoad={(e) => {
+                    const h = e.currentTarget.naturalHeight;
+                    if (h > 0) setHeroNaturalHeight(h);
+                  }}
                   onError={(e) => {
-                    const target = e.currentTarget;
-                    if (!target.src.endsWith("/2")) {
-                      target.src = `/api/photos/${currentShip.mmsi}/2`;
-                    }
+                    e.currentTarget.style.display = "none";
                   }}
                 />
                 <div className="absolute left-3 top-3 flex items-center gap-1.5">
@@ -490,7 +480,7 @@ export const DailyReportModal: React.FC<DailyReportModalProps> = ({
                   <div className="rounded-lg border border-border bg-muted/40 p-2.5">
                     <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase text-muted-foreground">
                       <MapPin className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />
-                      Closest CPA
+                      Closest Distance
                     </div>
                     <div className="mt-1 font-mono text-sm font-bold text-foreground">
                       {currentShip.min_distance_km !== null
@@ -547,8 +537,11 @@ export const DailyReportModal: React.FC<DailyReportModalProps> = ({
               </div>
             </div>
           ) : (
-            <div className="p-8 text-center text-xs text-muted-foreground">
-              No ship records found for this period.
+            <div className="flex h-80 flex-col items-center justify-center gap-2 p-6 text-center">
+              <div className="text-4xl mb-1">🌊</div>
+              <div className="text-sm font-semibold text-foreground">
+                No ships seen in the last 24 hours
+              </div>
             </div>
           )}
         </div>
@@ -568,11 +561,7 @@ export const DailyReportModal: React.FC<DailyReportModalProps> = ({
             </Button>
 
             <span className="font-mono text-xs text-muted-foreground">
-              {isSummarySlide
-                ? showFullRunningOrder
-                  ? `Full Running Order (${allTransits.length} Passages)`
-                  : `24-Hour Summary (${allUnique.length} Unique Ships)`
-                : `Ship ${slideIdx + 1} of ${ships.length}`}
+              {isSummarySlide ? null : `Ship ${slideIdx + 1} of ${ships.length}`}
             </span>
 
             {isSummarySlide ? (

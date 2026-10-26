@@ -634,7 +634,7 @@
           <span class="shadcn-stat-val mono" id="dlg-sog">14.2 kn</span>
         </div>
         <div class="shadcn-stat-col">
-          <span class="shadcn-stat-label">Closest CPA</span>
+          <span class="shadcn-stat-label">Closest Distance</span>
           <span class="shadcn-stat-val mono" id="dlg-cpa">0.85 km</span>
         </div>
         <div class="shadcn-stat-col">
@@ -881,7 +881,7 @@
                       <th>Type / Class</th>
                       <th>Speed</th>
                       <th>Length</th>
-                      <th>CPA Dist</th>
+                      <th>Distance</th>
                       <th>Status</th>
                       <th>Dwell</th>
                       <th style="text-align: right;">Action</th>
@@ -961,7 +961,7 @@
                     <div style="display: flex; gap: 0.35rem; align-items: center;">
                       <span class="sc-badge sc-badge-secondary">${v.type}</span>
                       <span class="sc-badge sc-badge-outline">${v.length}m</span>
-                      <span class="sc-badge sc-badge-outline">CPA ${v.cpa.toFixed(2)}km</span>
+                      <span class="sc-badge sc-badge-outline">Min ${v.cpa.toFixed(2)}km</span>
                     </div>
                     <div class="shadcn-stats-grid">
                       <div class="shadcn-stat-col">
@@ -1003,7 +1003,7 @@
                     <th>Vessel</th>
                     <th>Max Speed</th>
                     <th>Type</th>
-                    <th>CPA Dist</th>
+                    <th>Distance</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -1048,7 +1048,7 @@
                     <th>Entered - Exited</th>
                     <th>Duration</th>
                     <th>Max SOG</th>
-                    <th>CPA</th>
+                    <th>Distance</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -1109,7 +1109,7 @@
                 <div class="opt1-grid-item">
                   <span class="opt1-grid-label">Distance</span>
                   <span class="opt1-grid-value">${v.dist.toFixed(2)} <span style="font-size: 0.7rem; font-weight: normal; color: #64748b;">km</span></span>
-                  <span class="opt1-grid-sub">CPA ${v.cpa.toFixed(2)}</span>
+                  <span class="opt1-grid-sub">Min ${v.cpa.toFixed(2)}</span>
                 </div>
                 <div class="opt1-grid-item">
                   <span class="opt1-grid-label">Length</span>
@@ -1133,7 +1133,7 @@
           <thead>
             <tr>
               <th style="width: 44%;">Vessel & Type</th>
-              <th style="width: 30%;">Speed & CPA</th>
+              <th style="width: 30%;">Speed & Distance</th>
               <th style="width: 26%;">Time & Ping</th>
             </tr>
           </thead>
@@ -1182,7 +1182,7 @@
                 <th>Type / Class</th>
                 <th>Speed (SOG)</th>
                 <th>Length</th>
-                <th>Distance (CPA)</th>
+                <th>Distance</th>
                 <th>Status / Moored</th>
                 <th>Time in Zone</th>
                 <th>Last Ping</th>
@@ -1206,7 +1206,7 @@
                   <td class="mono"><strong>${v.length}m</strong></td>
                   <td class="mono">
                     <div><strong>${v.dist.toFixed(2)} km</strong></div>
-                    <div class="vessel-sub">CPA: ${v.cpa.toFixed(2)} km</div>
+                    <div class="vessel-sub">Min: ${v.cpa.toFixed(2)} km</div>
                   </td>
                   <td>
                     ${v.moored 

@@ -435,7 +435,7 @@
 
         <div class="coord-presets">
           <button class="btn-sm" onclick="setCoordPreset('inside')">📍 Place Inside Geofence</button>
-          <button class="btn-sm" onclick="setCoordPreset('home')">🎯 Place at Home Centre (0.0 km CPA)</button>
+          <button class="btn-sm" onclick="setCoordPreset('home')">🎯 Place at Home Centre (0.0 km Distance)</button>
           <button class="btn-sm btn-amber" onclick="setCoordPreset('outside')">🚫 Place Outside Geofence (Test Drop/Exit)</button>
         </div>
 
@@ -509,7 +509,7 @@
               <th>Type</th>
               <th>Position</th>
               <th>Speed / Max</th>
-              <th>CPA Distance</th>
+              <th>Distance</th>
               <th>Moored Time</th>
               <th>Time in Zone</th>
               <th>Simulate Update for This Ship</th>
@@ -698,7 +698,7 @@
           <td class="mono">${formatDuration(v.duration_seconds)}</td>
           <td>
             <div style="display: flex; gap: 0.35rem; flex-wrap: wrap;">
-              <button class="btn-sm btn-cyan" onclick="shipQuickUpdate(${v.mmsi}, '${v.vessel_name.replace(/'/g, "")}', 'cpa')">🎯 0km CPA</button>
+              <button class="btn-sm btn-cyan" onclick="shipQuickUpdate(${v.mmsi}, '${v.vessel_name.replace(/'/g, "")}', 'cpa')">🎯 0km Dist</button>
               <button class="btn-sm btn-amber" onclick="shipQuickUpdate(${v.mmsi}, '${v.vessel_name.replace(/'/g, "")}', 'moor')">⚓ Moor</button>
               <button class="btn-sm btn-purple" onclick="shipQuickUpdate(${v.mmsi}, '${v.vessel_name.replace(/'/g, "")}', 'speed')">⚡ 29.5kn</button>
               <button class="btn-sm btn-emerald" onclick="shipQuickUpdate(${v.mmsi}, '${v.vessel_name.replace(/'/g, "")}', 'exit')">🚪 Exit &amp; Flush</button>

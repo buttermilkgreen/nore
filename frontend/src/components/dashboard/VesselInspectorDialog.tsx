@@ -39,11 +39,18 @@ export const VesselInspectorDialog: React.FC<VesselInspectorDialogProps> = ({
 }) => {
   const [activePhotoIdx, setActivePhotoIdx] = useState(0);
   const [failedPhotos, setFailedPhotos] = useState<Record<number, boolean>>({});
+  const [naturalHeight, setNaturalHeight] = useState<number | null>(null);
 
   useEffect(() => {
     setActivePhotoIdx(0);
     setFailedPhotos({});
+    setNaturalHeight(null);
   }, [vessel?.mmsi]);
+
+  const handleSelectPhoto = (idx: number) => {
+    setActivePhotoIdx(idx);
+    setNaturalHeight(null);
+  };
 
   if (!vessel) return null;
 
@@ -54,25 +61,40 @@ export const VesselInspectorDialog: React.FC<VesselInspectorDialogProps> = ({
   const photoUrls =
     vessel.photo_urls && vessel.photo_urls.length > 0
       ? vessel.photo_urls
-      : [
-          `/api/photos/${vessel.mmsi}/1`,
-          `/api/photos/${vessel.mmsi}/2`,
-          `/api/photos/${vessel.mmsi}/3`,
-        ];
+      : [`/api/photos/${vessel.mmsi}/1`];
 
   const validPhotoUrls = photoUrls.filter((_, idx) => !failedPhotos[idx]);
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-xl p-0 overflow-hidden">
-        {/* Top Photo Banner */}
-        <div className="relative h-52 w-full bg-zinc-900 border-b border-border overflow-hidden">
+      <DialogContent className="max-w-xl p-0 overflow-hidden max-h-[92vh] flex flex-col">
+        {/* Top Photo Banner (Expanded dynamic height, never exceeding natural image height or 384px) */}
+        <div
+          className="relative w-full bg-zinc-900 border-b border-border overflow-hidden flex items-center justify-center transition-all duration-200"
+          style={{
+            height: naturalHeight
+              ? `${Math.min(naturalHeight, 384)}px`
+              : "280px",
+            maxHeight: naturalHeight
+              ? `${Math.min(naturalHeight, 384)}px`
+              : "384px",
+          }}
+        >
           {validPhotoUrls.length > 0 ? (
             <>
               <img
                 src={photoUrls[activePhotoIdx] || photoUrls[0]}
                 alt={vessel.vessel_name}
-                className="h-full w-full object-cover"
+                className="w-full h-full object-cover object-center"
+                style={{
+                  maxHeight: naturalHeight
+                    ? `${Math.min(naturalHeight, 384)}px`
+                    : "384px",
+                }}
+                onLoad={(e) => {
+                  const h = e.currentTarget.naturalHeight;
+                  if (h > 0) setNaturalHeight(h);
+                }}
                 onError={() =>
                   setFailedPhotos((prev) => ({
                     ...prev,
@@ -87,7 +109,7 @@ export const VesselInspectorDialog: React.FC<VesselInspectorDialogProps> = ({
                     <button
                       key={idx}
                       type="button"
-                      onClick={() => setActivePhotoIdx(idx)}
+                      onClick={() => handleSelectPhoto(idx)}
                       className={`h-2 w-2 rounded-full transition-all ${
                         activePhotoIdx === idx
                           ? "bg-sky-400 w-4"
@@ -100,7 +122,7 @@ export const VesselInspectorDialog: React.FC<VesselInspectorDialogProps> = ({
               )}
             </>
           ) : (
-            <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-gradient-to-br from-sky-500/10 via-zinc-900 to-emerald-500/10 text-muted-foreground">
+            <div className="flex h-56 w-full flex-col items-center justify-center gap-2 bg-gradient-to-br from-sky-500/10 via-zinc-900 to-emerald-500/10 text-muted-foreground">
               <Ship className="h-10 w-10 text-sky-400/50" />
               <span className="text-xs font-mono">
                 MMSI {vessel.mmsi} • Telemetry View
@@ -128,7 +150,7 @@ export const VesselInspectorDialog: React.FC<VesselInspectorDialogProps> = ({
           </div>
         </div>
 
-        <div className="p-6 pt-4 space-y-4">
+        <div className="p-6 pt-4 space-y-4 overflow-y-auto flex-1">
           <DialogHeader>
             <div className="flex items-start justify-between gap-2">
               <div>
@@ -171,7 +193,7 @@ export const VesselInspectorDialog: React.FC<VesselInspectorDialogProps> = ({
                 {vessel.current_distance_km.toFixed(2)} km
               </div>
               <div className="font-mono text-[10px] text-muted-foreground">
-                CPA {vessel.min_distance_km.toFixed(2)} km
+                Min Distance {vessel.min_distance_km.toFixed(2)} km
               </div>
             </div>
 

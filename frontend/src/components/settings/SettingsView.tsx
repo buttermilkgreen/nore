@@ -221,14 +221,36 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     try {
       await fetch("/api/system/restart", { method: "POST" });
       toast.info("Shipsy server is restarting. Automatically reconnecting...");
-      setTimeout(() => {
-        window.location.reload();
-      }, 4000);
     } catch {
-      setTimeout(() => {
-        window.location.reload();
-      }, 4000);
+      toast.info("Restart command sent. Waiting for Shipsy to reconnect...");
     }
+
+    // Wait 2 seconds before beginning health polling to allow old process to exit and restart
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+
+    let attempts = 0;
+    const maxAttempts = 30;
+    const interval = setInterval(async () => {
+      attempts++;
+      try {
+        const res = await fetch("/api/health", { cache: "no-store" });
+        if (res.ok) {
+          clearInterval(interval);
+          toast.success("Shipsy is back online! Refreshing dashboard...");
+          setTimeout(() => {
+            window.location.reload();
+          }, 800);
+        }
+      } catch {
+        // Keep waiting for server to come back up
+      }
+
+      if (attempts >= maxAttempts) {
+        clearInterval(interval);
+        setRestarting(false);
+        toast.error("Restart taking longer than expected. Please refresh page manually.");
+      }
+    }, 1000);
   };
 
   const photoStats = settingsData?.photo_library;
@@ -539,7 +561,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </Badge>
               </CardTitle>
               <CardDescription>
-                Shipsy stores up to 3 high-resolution photos per vessel locally on disk for zero-latency presentation.
+                Shipsy stores a verified photo per vessel locally on disk for zero-latency presentation.
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
@@ -802,7 +824,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <CardTitle className="text-base flex items-center justify-between">
                 <span>System Runtime &amp; Server Control</span>
                 <Badge variant="outline" className="font-mono text-xs">
-                  Shipsy v{settingsData?.system?.version || "1.2.0"}
+                  Shipsy v{settingsData?.system?.version || "1.0.3"}
                 </Badge>
               </CardTitle>
               <CardDescription>
@@ -814,7 +836,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <div>
                   <span className="text-muted-foreground">Version: </span>
                   <span className="font-semibold text-foreground">
-                    Shipsy v{settingsData?.system?.version || "1.2.0"}
+                    Shipsy v{settingsData?.system?.version || "1.0.3"}
                   </span>
                 </div>
                 <div>

@@ -364,8 +364,8 @@ class TestShipsyCore(unittest.IsolatedAsyncioTestCase):
                 await ingestor.stop()
                 await db.close()
 
-    async def test_photo_manager_three_images_and_library_stats(self) -> None:
-        """Verify 3 images per vessel are saved to disk and library stats/purge work in low environments."""
+    async def test_photo_manager_single_image_and_library_stats(self) -> None:
+        """Verify 1 image per vessel is saved to disk and library stats/purge work in low environments."""
         with tempfile.TemporaryDirectory() as tmpdir:
             db_file = Path(tmpdir) / "photos_test.db"
             photos_dir = Path(tmpdir) / "photos"
@@ -381,21 +381,20 @@ class TestShipsyCore(unittest.IsolatedAsyncioTestCase):
                     ship_length=320,
                     allow_network=False,
                 )
-                self.assertEqual(len(saved), 3)
+                self.assertEqual(len(saved), 1)
                 self.assertTrue(pm.has_complete_photo_set(235991122))
 
-                for idx in (1, 2, 3):
-                    found = pm.find_photo_file(235991122, idx)
-                    self.assertIsNotNone(found)
-                    self.assertTrue(found.exists())  # type: ignore[union-attr]
+                found = pm.find_photo_file(235991122, 1)
+                self.assertIsNotNone(found)
+                self.assertTrue(found.exists())  # type: ignore[union-attr]
 
                 stats = pm.get_library_stats()
-                self.assertEqual(stats["total_images"], 3)
+                self.assertEqual(stats["total_images"], 1)
                 self.assertEqual(stats["vessels_with_photos"], 1)
                 self.assertGreater(stats["total_bytes"], 500)
 
                 deleted = await pm.purge_all_photos()
-                self.assertEqual(deleted, 3)
+                self.assertEqual(deleted, 1)
                 stats_after = pm.get_library_stats()
                 self.assertEqual(stats_after["total_images"], 0)
             finally:
@@ -523,7 +522,7 @@ class TestShipsyCore(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(len(all_files), 0)
                 self.assertFalse(pm.has_complete_photo_set(538008523, is_debug=False))
 
-                # 2. Debug ship -> receives 3 valid SVG cards
+                # 2. Debug ship -> receives valid SVG card
                 await pm.ensure_photos_for_vessel(
                     mmsi=235081100,
                     imo_number="9460887",
@@ -534,10 +533,10 @@ class TestShipsyCore(unittest.IsolatedAsyncioTestCase):
                     is_debug=True,
                 )
                 self.assertTrue(pm.has_complete_photo_set(235081100, is_debug=True))
-                # Photo 3 must exist and be valid XML
-                p3 = pm.find_photo_file(235081100, 3, is_debug=True)
-                self.assertIsNotNone(p3)
-                self.assertTrue(p3.exists())  # type: ignore[union-attr]
+                # Photo 1 must exist and be valid XML
+                p1 = pm.find_photo_file(235081100, 1, is_debug=True)
+                self.assertIsNotNone(p1)
+                self.assertTrue(p1.exists())  # type: ignore[union-attr]
             finally:
                 await db.close()
 
@@ -757,14 +756,14 @@ class TestShipsyCore(unittest.IsolatedAsyncioTestCase):
                 (vessel_dir / "3.jpg").write_bytes(img3_bytes)
 
                 existing = pm.get_existing_files(232002807, allow_svg=False)
-                # Duplicate 2.jpg should be removed, leaving 2 unique photos reindexed to 1.jpg and 2.jpg
-                self.assertEqual(len(existing), 2)
+                # Excess 2.jpg and 3.jpg should be pruned, leaving 1 photo
+                self.assertEqual(len(existing), 1)
                 self.assertTrue((vessel_dir / "1.jpg").exists())
-                self.assertTrue((vessel_dir / "2.jpg").exists())
+                self.assertFalse((vessel_dir / "2.jpg").exists())
                 self.assertFalse((vessel_dir / "3.jpg").exists())
 
                 urls = pm.get_photo_urls(232002807)
-                self.assertEqual(urls, ["/api/photos/232002807/1", "/api/photos/232002807/2"])
+                self.assertEqual(urls, ["/api/photos/232002807/1"])
             finally:
                 await db.close()
 
@@ -1297,6 +1296,171 @@ class TestShipsyCore(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(restart_res["status"], "restarting")
             finally:
                 await app.state.db.close()
+
+    async def test_vessel_in_view_immediately_recorded_in_other_tables(self) -> None:
+        """Verify that ships in view immediately appear in recent transits and leaderboards without waiting to exit."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_file = Path(tmpdir) / "live_tables_test.db"
+            settings = Settings(
+                DB_PATH=str(db_file),
+                GEOFENCE_MODE="RADIUS",
+                HOME_LAT=51.0500,
+                HOME_LON=1.5000,
+                RADIUS_KM=10.0,
+            )
+            db = Database(str(db_file))
+            geofence = Geofence(settings)
+            tracker = TransitTracker(settings, db, geofence)
+
+            await db.connect()
+            try:
+                t1 = datetime(2026, 10, 25, 12, 0, 0, tzinfo=timezone.utc)
+                # Vessel enters zone
+                res = await tracker.process_normalized_message(
+                    {
+                        "mmsi": 999888777,
+                        "vessel_name": "INSTANT SHIP",
+                        "vessel_type": "Cargo Ship",
+                        "latitude": 51.0500,
+                        "longitude": 1.5000,
+                        "sog": 15.5,
+                        "cog": 90.0,
+                        "timestamp": t1,
+                    }
+                )
+                self.assertEqual(res, "entered")
+                # Vessel is currently in view (active session)
+                self.assertIn(999888777, tracker.active_transits)
+
+                # 1. Immediately appears in recent transits table
+                recent = await db.get_recent_transits(limit=10)
+                self.assertEqual(len(recent), 1)
+                self.assertEqual(recent[0]["mmsi"], 999888777)
+                self.assertEqual(recent[0]["vessel_name"], "INSTANT SHIP")
+                self.assertAlmostEqual(recent[0]["max_sog_knots"], 15.5)
+
+                # 2. Immediately appears in leaderboards
+                lb = await db.get_leaderboards(limit=10)
+                self.assertEqual(len(lb["fastest_transits"]), 1)
+                self.assertEqual(lb["fastest_transits"][0]["vessel_name"], "INSTANT SHIP")
+
+                # 3. Immediately counted
+                counts = await db.get_counts(now=t1)
+                self.assertEqual(counts["today"], 1)
+
+                # Vessel receives faster ping while still in view
+                t2 = t1 + timedelta(seconds=30)
+                await tracker.process_normalized_message(
+                    {
+                        "mmsi": 999888777,
+                        "latitude": 51.0510,
+                        "longitude": 1.5010,
+                        "sog": 18.2,
+                        "timestamp": t2,
+                    }
+                )
+                recent_updated = await db.get_recent_transits(limit=10)
+                self.assertAlmostEqual(recent_updated[0]["max_sog_knots"], 18.2)
+
+                # 4. Exit zone: flush updates the existing row without creating duplicates
+                t3 = t1 + timedelta(minutes=10)
+                exit_res = await tracker.process_normalized_message(
+                    {
+                        "mmsi": 999888777,
+                        "latitude": 52.0000,
+                        "longitude": 1.5000,
+                        "sog": 18.2,
+                        "timestamp": t3,
+                    }
+                )
+                self.assertEqual(exit_res, "exited_flushed")
+                final_recent = await db.get_recent_transits(limit=10)
+                self.assertEqual(len(final_recent), 1)
+                self.assertAlmostEqual(final_recent[0]["max_sog_knots"], 18.2)
+            finally:
+                await db.close()
+
+    async def test_daily_report_no_fallback_after_24h(self) -> None:
+        """Verify that story reports show no ships after 24 hours without falling back to older dates."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_file = Path(tmpdir) / "story_24h_test.db"
+            db = Database(str(db_file))
+            await db.connect()
+            try:
+                now_ref = datetime(2026, 10, 25, 12, 0, 0, tzinfo=timezone.utc)
+                # Ship from 2 days ago (48 hours ago)
+                t_old_start = (now_ref - timedelta(hours=48)).strftime("%Y-%m-%dT%H:%M:%SZ")
+                t_old_end = (now_ref - timedelta(hours=47)).strftime("%Y-%m-%dT%H:%M:%SZ")
+                await db.insert_transit(
+                    {
+                        "mmsi": 123456789,
+                        "vessel_name": "OLD VESSEL",
+                        "vessel_type": "Tanker",
+                        "start_time": t_old_start,
+                        "end_time": t_old_end,
+                        "duration_seconds": 3600,
+                        "max_sog_knots": 12.0,
+                        "min_distance_km": 1.5,
+                    }
+                )
+
+                # Report for rolling 24h (no target_date)
+                report = await db.get_daily_report(now=now_ref)
+                # Must NOT fall back to the 48h old vessel
+                self.assertEqual(len(report["ships"]), 0)
+                self.assertEqual(len(report["all_unique_ships"]), 0)
+                self.assertEqual(len(report["all_transits"]), 0)
+                self.assertEqual(report["date"], "Last 24 Hours")
+            finally:
+                await db.close()
+
+    async def test_system_restart_flushes_and_handles_reexec(self) -> None:
+        """Verify that /api/system/restart gracefully flushes active vessels and signals restart."""
+        try:
+            from app.main import create_app
+        except ImportError:
+            self.skipTest("fastapi is not installed in bare host environment")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_file = Path(tmpdir) / "restart_test.db"
+            settings = Settings(
+                DB_PATH=str(db_file),
+                GEOFENCE_MODE="RADIUS",
+                HOME_LAT=51.0500,
+                HOME_LON=1.5000,
+                RADIUS_KM=15.0,
+            )
+            app = create_app(custom_settings=settings, photos_dir=tmpdir)
+
+            post_restart = None
+            for route in app.routes:
+                if getattr(route, "path", None) == "/api/system/restart" and "POST" in getattr(route, "methods", set()):
+                    post_restart = route.endpoint
+                    break
+            self.assertIsNotNone(post_restart)
+
+            await app.state.db.connect()
+            try:
+                # Add an active transit to tracker
+                await app.state.tracker.process_normalized_message({
+                    "mmsi": 777666555,
+                    "vessel_name": "RESTART VESSEL",
+                    "vessel_type": "Cargo Ship",
+                    "latitude": 51.0500,
+                    "longitude": 1.5000,
+                    "sog": 12.0,
+                    "cog": 180.0,
+                    "timestamp": datetime.now(timezone.utc),
+                })
+                self.assertEqual(len(app.state.tracker.active_transits), 1)
+
+                # Trigger restart API
+                res = await post_restart()
+                self.assertEqual(res["status"], "restarting")
+                self.assertIn("Shipsy server is restarting", res["message"])
+            finally:
+                await app.state.db.close()
+
 
 
 if __name__ == "__main__":

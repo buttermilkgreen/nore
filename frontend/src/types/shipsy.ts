@@ -27,6 +27,7 @@ export interface LiveVessel {
   imo_number?: string | null;
   ship_length?: number | null;
   photo_urls?: string[];
+  is_live?: boolean;
 }
 
 export interface LastPassingShip {
@@ -219,6 +220,7 @@ export interface CompletedTransit {
   was_moored: number | boolean;
   moored_duration_seconds: number;
   photo_urls?: string[];
+  is_live?: boolean;
 }
 
 export interface RecentTransitsResponse {

@@ -893,14 +893,17 @@
       overflow: hidden;
       border: 1px solid rgba(56, 189, 248, 0.28);
       background: #060a12;
-      aspect-ratio: 16 / 10;
+      aspect-ratio: 3 / 2;
+      max-height: 384px;
       margin-bottom: 0.65rem;
     }
 
     .photo-showcase img {
       width: 100%;
       height: 100%;
+      max-height: 384px;
       object-fit: cover;
+      object-position: center;
       display: block;
     }
 
@@ -1286,7 +1289,7 @@
               <th>Type / Class</th>
               <th>Speed (SOG)</th>
               <th>Length</th>
-              <th>Distance (CPA)</th>
+              <th>Distance</th>
               <th>Status / Moored</th>
               <th>Time in Zone</th>
               <th>Last Ping</th>
@@ -1344,7 +1347,7 @@
                 <th>Vessel</th>
                 <th>Max Speed</th>
                 <th>Type</th>
-                <th>CPA Dist</th>
+                <th>Distance</th>
                 <th>Date (UTC)</th>
               </tr>
             </thead>
@@ -1436,10 +1439,10 @@
         </div>
       </div>
 
-      <!-- 6. Closest Point of Approach (CPA) -->
+      <!-- 6. Closest Distance -->
       <div class="panel">
         <div class="panel-header">
-          <div class="panel-title">🎯 Closest CPA</div>
+          <div class="panel-title">🎯 Closest Distance</div>
           <span class="panel-badge">Distance</span>
         </div>
         <div class="table-wrap">
@@ -1448,7 +1451,7 @@
               <tr>
                 <th>#</th>
                 <th>Vessel</th>
-                <th>Closest CPA</th>
+                <th>Closest Distance</th>
                 <th>Type</th>
                 <th>Max Speed</th>
                 <th>Date (UTC)</th>
@@ -1456,7 +1459,7 @@
             </thead>
             <tbody id="lb-cpa-body">
               <tr>
-                <td colspan="6" class="empty-state">No CPA records yet.</td>
+                <td colspan="6" class="empty-state">No distance records yet.</td>
               </tr>
             </tbody>
           </table>
@@ -1479,14 +1482,13 @@
               <th>Exited (UTC)</th>
               <th>Duration</th>
               <th>Max SOG</th>
-              <th>Closest CPA</th>
+              <th>Distance</th>
               <th>Moored</th>
             </tr>
           </thead>
           <tbody id="recent-transits-body">
             <tr>
-              <td colspan="8" class="empty-state">Completed transits will appear here once a vessel leaves the zone or
-                times out.</td>
+              <td colspan="8" class="empty-state">Transits will appear here as vessels are recorded.</td>
             </tr>
           </tbody>
         </table>
@@ -1730,7 +1732,7 @@
             <td class="mono"><strong>${lengthDisplay}</strong></td>
             <td class="mono">
               <div><strong>${Number(v.current_distance_km).toFixed(2)} km</strong></div>
-              <div class="vessel-sub">CPA: ${Number(v.min_distance_km).toFixed(2)} km</div>
+              <div class="vessel-sub">Min: ${Number(v.min_distance_km).toFixed(2)} km</div>
             </td>
             <td><span class="${statusBadgeClass}">${statusLabel}</span></td>
             <td class="mono">${formatDuration(v.duration_seconds)}</td>
@@ -1882,12 +1884,12 @@
         }
       }
 
-      // 6. Closest CPA
+      // 6. Closest Distance
       const cpaBody = document.getElementById("lb-cpa-body");
       if (cpaBody) {
         const cpaRows = lb.closest_cpa || lb.cpa_leaderboard || [];
         if (!cpaRows.length) {
-          cpaBody.innerHTML = `<tr><td colspan="6" class="empty-state">No CPA records yet.</td></tr>`;
+          cpaBody.innerHTML = `<tr><td colspan="6" class="empty-state">No distance records yet.</td></tr>`;
         } else {
           cpaBody.innerHTML = cpaRows.map((r, i) => `
             <tr>
@@ -1910,7 +1912,7 @@
       const tbody = document.getElementById("recent-transits-body");
       const rows = recentData.transits || [];
       if (!rows.length) {
-        tbody.innerHTML = `<tr><td colspan="8" class="empty-state">Completed transits will appear here once a vessel leaves the zone or times out.</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="8" class="empty-state">Transits will appear here as vessels are recorded.</td></tr>`;
         return;
       }
 
@@ -1922,7 +1924,7 @@
           </td>
           <td><span class="badge">${escapeHtml(formatVesselType(r.vessel_type))}</span></td>
           <td class="mono vessel-sub">${formatShortTime(r.start_time)}</td>
-          <td class="mono vessel-sub">${formatShortTime(r.end_time)}</td>
+          <td class="mono vessel-sub">${r.is_live ? '<span class="badge" style="color: var(--accent-emerald); border-color: rgba(16, 185, 129, 0.4);">In View</span>' : formatShortTime(r.end_time)}</td>
           <td class="mono">${formatDuration(r.duration_seconds)}</td>
           <td class="mono">${r.max_sog_knots !== null ? Number(r.max_sog_knots).toFixed(1) + " kn" : "—"}</td>
           <td class="mono">${r.min_distance_km !== null ? Number(r.min_distance_km).toFixed(2) + " km" : "—"}</td>
@@ -2048,20 +2050,16 @@
       dateLabel.textContent = `• ${dailyReportData.date || "Last 24 Hours"}`;
 
       if (!ships.length) {
-        barsEl.innerHTML = `<div class="story-bar active"><div class="story-bar-fill"></div></div>`;
+        barsEl.innerHTML = "";
         prevBtn.disabled = true;
         nextBtn.disabled = true;
-        indicator.textContent = "No ships recorded in the last 24h";
+        indicator.textContent = "";
         body.innerHTML = `
-          <div class="empty-state" style="padding: 2.5rem 1rem;">
-            <div style="font-size: 2.4rem; margin-bottom: 0.6rem;">🌊</div>
-            <div style="font-weight: 700; color: var(--text-primary); font-size: 1.05rem; margin-bottom: 0.4rem;">
-              No Ship Transits in the Last 24 Hours
+          <div class="empty-state" style="padding: 3rem 1.5rem; text-align: center;">
+            <div style="font-size: 2.5rem; margin-bottom: 0.5rem;">🌊</div>
+            <div style="font-weight: 700; color: var(--text-primary); font-size: 1rem;">
+              No ships seen in the last 24 hours
             </div>
-            <p style="margin-bottom: 1.1rem;">
-              Once vessels pass through your geofence (or you spawn/seed ships in Settings), your Instagram-style 24-Hour Ship Story will appear here!
-            </p>
-            <a href="/settings" class="header-btn" style="display: inline-flex;">⚙️ Open Settings &amp; Simulator</a>
           </div>
         `;
         return;
@@ -2150,7 +2148,7 @@
               <div class="wrapped-stat-val" style="color: var(--accent-emerald);">${lengthTxt}</div>
             </div>
             <div class="wrapped-stat-box">
-              <div class="wrapped-stat-label">🎯 Closest CPA</div>
+              <div class="wrapped-stat-label">🎯 Closest Distance</div>
               <div class="wrapped-stat-val">${cpaTxt}</div>
             </div>
             <div class="wrapped-stat-box">
@@ -2182,9 +2180,7 @@
       const largest = sum.largest_ship;
       const fastest = sum.fastest_ship;
 
-      indicator.textContent = showFullRunningOrder
-        ? `Full Running Order (${allTransits.length} Passages)`
-        : `24-Hour Summary (${allUnique.length} Unique Ships)`;
+      indicator.textContent = "";
 
       const listHtml = showFullRunningOrder
         ? allTransits.map((t, idx) => {
@@ -2274,18 +2270,6 @@
           }).join("");
 
       body.innerHTML = `
-        <div style="text-align: center; margin-bottom: 0.85rem;">
-          <div style="font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.08em; color: var(--accent-cyan); font-weight: 700;">
-            24-Hour Maritime Story • ${escapeHtml(dailyReportData.date || "Last 24 Hours")}
-          </div>
-          <div style="font-size: 1.35rem; font-weight: 800; margin-top: 0.15rem;">
-            24-Hour Maritime Highlights
-          </div>
-          <div class="vessel-sub" style="margin-top: 0.2rem;">
-            ${allUnique.length} unique vessels • ${allTransits.length || allUnique.length} total passages recorded
-          </div>
-        </div>
-
         <div class="wrapped-stats-grid" style="margin-bottom: 0.85rem;">
           <div class="wrapped-stat-box">
             <div class="wrapped-stat-label">🐋 Largest Vessel</div>
@@ -2302,14 +2286,6 @@
         </div>
 
         <div class="summary-toggle-bar">
-          <div>
-            <div class="wrapped-stat-label" style="margin-bottom: 0.15rem;">
-              ${showFullRunningOrder ? 'Full Running Order' : 'All Ships (Last 24h)'}
-            </div>
-            <div style="font-size: 0.75rem; color: var(--text-secondary);">
-              ${showFullRunningOrder ? 'Chronological sequence of all passages with timestamps' : 'Chronological by first appearance (each ship shown once)'}
-            </div>
-          </div>
           <div class="summary-toggle-group">
             <button type="button" class="summary-toggle-btn ${!showFullRunningOrder ? 'active' : ''}" onclick="setSummaryRunningOrder(false)">
               Unique Ships (${allUnique.length})
@@ -2391,7 +2367,7 @@
           fetch("/api/live"),
           fetch("/api/stats/counts"),
           fetch("/api/stats/leaderboards"),
-          fetch("/api/transits/recent?limit=15")
+          fetch("/api/transits/recent?limit=50")
         ]);
 
         if (liveRes.ok) renderLiveTable(await liveRes.json());

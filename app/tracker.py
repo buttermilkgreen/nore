@@ -46,6 +46,8 @@ class TransitSession:
     call_sign: str | None = None
     imo_number: str | None = None
     ship_length: int | None = None
+    db_id: int | None = None
+    _last_db_save: datetime | None = None
 
     def current_duration_seconds(self, ref_time: datetime | None = None) -> int:
         """Return the transit duration in seconds up to last_seen (or ref_time if live)."""
@@ -304,6 +306,13 @@ class TransitTracker:
             lat = msg.get("latitude")
             lon = msg.get("longitude")
             if lat is None or lon is None:
+                if mmsi in self.active_transits:
+                    session = self.active_transits[mmsi]
+                    if session.db_id is not None:
+                        try:
+                            await self.db.update_transit(session.db_id, session.to_db_row())
+                        except Exception as err:
+                            _LOGGER.debug("Error updating static metadata for transit #%s: %s", session.db_id, err)
                 return "static_only"
 
             lat_f = float(lat)
@@ -377,6 +386,12 @@ class TransitTracker:
                     imo_number=known_static.get("imo_number"),
                     ship_length=known_static.get("ship_length"),
                 )
+                try:
+                    session.db_id = await self.db.insert_transit(session.to_db_row())
+                    session._last_db_save = now_utc
+                except Exception as err:
+                    _LOGGER.error("Error inserting initial transit for MMSI %s: %s", mmsi, err)
+
                 self.active_transits[mmsi] = session
                 self.last_passing_ship = session.to_ha_vessel_dict()
 
@@ -405,6 +420,9 @@ class TransitTracker:
 
             # Existing active transit session update
             session = self.active_transits[mmsi]
+            prev_max_sog = session.max_sog
+            prev_min_dist = session.min_distance_km
+            prev_name = session.vessel_name
             delta_sec = max(0.0, (now_utc - session.last_seen).total_seconds())
 
             # Accumulate moored_seconds if vessel speed is below threshold (< 0.5 knots)
@@ -468,6 +486,24 @@ class TransitTracker:
             ):
                 self.last_passing_ship = session.to_ha_vessel_dict()
 
+            # Persist live updates to SQLite so vessel is immediately recorded in all tables
+            db_needs_update = (
+                session.max_sog > prev_max_sog
+                or session.min_distance_km < prev_min_dist
+                or session.vessel_name != prev_name
+                or session._last_db_save is None
+                or (now_utc - session._last_db_save).total_seconds() >= 10.0
+            )
+            if db_needs_update:
+                try:
+                    if session.db_id is not None:
+                        await self.db.update_transit(session.db_id, session.to_db_row())
+                    else:
+                        session.db_id = await self.db.insert_transit(session.to_db_row())
+                    session._last_db_save = now_utc
+                except Exception as err:
+                    _LOGGER.error("Error updating transit for MMSI %s: %s", mmsi, err)
+
             self._broadcast_ws("vessel_updated", session.to_live_dict(now_utc))
             return "updated"
 
@@ -490,10 +526,15 @@ class TransitTracker:
     async def _flush_session(self, session: TransitSession, reason: str) -> int:
         """Persist a completed transit session to SQLite."""
         row = session.to_db_row()
-        row_id = await self.db.insert_transit(row)
+        if session.db_id is not None:
+            await self.db.update_transit(session.db_id, row)
+            row_id = session.db_id
+        else:
+            row_id = await self.db.insert_transit(row)
+            session.db_id = row_id
         self.completed_transits_flushed += 1
         _LOGGER.info(
-            "✅ Flushed transit #%d (%s): %s (MMSI: %s | Duration: %ds | Max SOG: %.1f kn | CPA: %.2f km | Moored: %ds)",
+            "✅ Flushed transit #%d (%s): %s (MMSI: %s | Duration: %ds | Max SOG: %.1f kn | Distance: %.2f km | Moored: %ds)",
             row_id,
             reason,
             session.vessel_name or "Unknown",

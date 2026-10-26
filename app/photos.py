@@ -1,4 +1,4 @@
-"""Vessel photo fetcher and persistent 3-image library manager (/data/photos)."""
+"""Vessel photo fetcher and persistent photo library manager (/data/photos)."""
 from __future__ import annotations
 
 import asyncio
@@ -20,7 +20,7 @@ from .database import Database
 
 _LOGGER = logging.getLogger("shipsy.photos")
 
-PHOTOS_PER_VESSEL = 3
+PHOTOS_PER_VESSEL = 1
 USER_AGENT = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
     "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
@@ -41,7 +41,7 @@ _CATEGORY_QUERIES: dict[str, list[str]] = {
 
 
 class PhotoManager:
-    """Manages fetching, storing, and serving up to 3 photos per vessel in /data/photos."""
+    """Manages fetching, storing, and serving a verified photo per vessel in /data/photos."""
 
     def __init__(
         self,
@@ -97,7 +97,7 @@ class PhotoManager:
         ship_length: int | None = None,
         is_debug: bool = False,
     ) -> None:
-        """Schedule a non-blocking background task to ensure 3 photos exist for `mmsi`."""
+        """Schedule a non-blocking background task to ensure a photo exists for `mmsi`."""
         mmsi_int = int(mmsi)
         if mmsi_int in self._in_flight:
             return
@@ -124,10 +124,20 @@ class PhotoManager:
         self._tasks.clear()
 
     def _deduplicate_and_reindex_vessel(self, mmsi: int, allow_svg: bool = True) -> list[Path]:
-        """Inspect stored files for `mmsi`, remove identical duplicates, and ensure indices 1..N are contiguous."""
+        """Inspect stored files for `mmsi`, remove identical duplicates, prune excess files, and ensure index 1 exists."""
         vessel_dir = self.photos_dir / str(int(mmsi))
         if not vessel_dir.is_dir():
             return []
+
+        # Remove any legacy files exceeding PHOTOS_PER_VESSEL (e.g. 2.jpg, 3.jpg)
+        for candidate in list(vessel_dir.iterdir()):
+            if candidate.is_file() and candidate.stem.isdigit():
+                if int(candidate.stem) > PHOTOS_PER_VESSEL:
+                    try:
+                        candidate.unlink()
+                    except OSError:
+                        pass
+
         extensions = (
             (".jpg", ".jpeg", ".png", ".webp", ".svg")
             if allow_svg
@@ -171,7 +181,7 @@ class PhotoManager:
         return cleaned
 
     def get_existing_files(self, mmsi: int, allow_svg: bool = True) -> list[Path]:
-        """Return existing unique local image files for `mmsi` sorted by index (1..3)."""
+        """Return existing unique local image files for `mmsi` sorted by index."""
         return self._deduplicate_and_reindex_vessel(mmsi, allow_svg=allow_svg)
 
     def has_resolved_photos(self, mmsi: int, is_debug: bool | None = None) -> bool:
@@ -188,9 +198,9 @@ class PhotoManager:
         return len(self.get_existing_files(mmsi, allow_svg=dbg)) > 0
 
     def get_photo_file_for_index(
-        self, mmsi: int, index: int, is_debug: bool | None = None
+        self, mmsi: int, index: int = 1, is_debug: bool | None = None
     ) -> Path | None:
-        """Return the file path for a specific photo index (1..3) if it exists on disk."""
+        """Return the file path for a specific photo index if it exists on disk."""
         dbg = is_debug if is_debug is not None else self.is_debug_vessel(mmsi)
         vessel_dir = self.photos_dir / str(int(mmsi))
         if not vessel_dir.is_dir():
@@ -340,9 +350,13 @@ class PhotoManager:
         vessel_name: str | None,
         vessel_type: str | None,
     ) -> list[tuple[bytes, str, str]]:
-        """Fetch real vessel photographs from VesselFinder, Wikimedia Commons, and ShipSpotting."""
+        """Fetch real vessel photograph from VesselFinder, with fallback to Wikimedia Commons or ShipSpotting."""
         results: list[tuple[bytes, str, str]] = []
         seen_hashes: set[str] = set()
+
+        # Sanitize IMO number (strip quotes or whitespace from raw broadcasts)
+        raw_imo_str = str(imo_number).strip().strip("'\"") if imo_number else ""
+        clean_imo = raw_imo_str if raw_imo_str.isdigit() and len(raw_imo_str) == 7 else None
 
         def add_blob(blob_bytes: bytes, ext: str, src: str) -> bool:
             if not blob_bytes or len(blob_bytes) <= 2048:
@@ -355,7 +369,7 @@ class PhotoManager:
             return True
 
         # 1. Tier 1: VesselFinder (best coverage for commercial ships by IMO or MMSI)
-        vf_urls = self._scrape_vesselfinder_urls(imo_number, mmsi, vessel_name)
+        vf_urls = self._scrape_vesselfinder_urls(clean_imo, mmsi, vessel_name)
         for url in vf_urls:
             if len(results) >= PHOTOS_PER_VESSEL:
                 break
@@ -365,8 +379,8 @@ class PhotoManager:
         # 2. Tier 2: Wikimedia Commons API (by IMO or exact vessel name)
         if len(results) < PHOTOS_PER_VESSEL:
             queries: list[str] = []
-            if imo_number and str(imo_number).strip().isdigit() and len(str(imo_number).strip()) == 7:
-                queries.append(f"{str(imo_number).strip()}")
+            if clean_imo:
+                queries.append(f"{clean_imo}")
             if vessel_name and vessel_name.upper() not in (
                 "UNKNOWN",
                 "UNKNOWN VESSEL",
@@ -390,7 +404,7 @@ class PhotoManager:
 
         # 3. Tier 3: ShipSpotting gallery (by IMO or MMSI)
         if len(results) < PHOTOS_PER_VESSEL:
-            candidate_urls = self._scrape_shipspotting_urls(imo_number, mmsi, vessel_name)
+            candidate_urls = self._scrape_shipspotting_urls(clean_imo, mmsi, vessel_name)
             for url in candidate_urls:
                 if len(results) >= PHOTOS_PER_VESSEL:
                     break
@@ -419,9 +433,10 @@ class PhotoManager:
     ) -> list[str]:
         """Scrape high-resolution ship photo URLs from VesselFinder."""
         search_urls: list[str] = []
-        if imo_number and str(imo_number).strip().isdigit() and len(str(imo_number).strip()) == 7:
+        clean_imo = str(imo_number).strip().strip("'\"") if imo_number else ""
+        if clean_imo.isdigit() and len(clean_imo) == 7:
             search_urls.append(
-                f"https://www.vesselfinder.com/vessels/details/{str(imo_number).strip()}"
+                f"https://www.vesselfinder.com/vessels/details/{clean_imo}"
             )
 
         if mmsi and int(mmsi) > 0:
@@ -457,11 +472,12 @@ class PhotoManager:
     def _scrape_shipspotting_urls(
         self, imo_number: str | None, mmsi: int, vessel_name: str | None
     ) -> list[str]:
-        """Attempt to extract up to 3 photo URLs from ShipSpotting gallery HTML."""
+        """Attempt to extract photo URLs from ShipSpotting gallery HTML."""
         search_urls: list[str] = []
-        if imo_number and str(imo_number).isdigit():
+        clean_imo = str(imo_number).strip().strip("'\"") if imo_number else ""
+        if clean_imo.isdigit() and len(clean_imo) == 7:
             search_urls.append(
-                f"https://www.shipspotting.com/photos/gallery?imo={imo_number}&sortBy=newest"
+                f"https://www.shipspotting.com/photos/gallery?imo={clean_imo}&sortBy=newest"
             )
         if mmsi:
             search_urls.append(
@@ -488,15 +504,15 @@ class PhotoManager:
                     return found_urls
         return found_urls
 
-    def _search_wikimedia_image_urls(self, query: str, limit: int = 3) -> list[str]:
-        """Search Wikimedia Commons open API for ship photos matching `query`."""
+    def _search_wikimedia_image_urls(self, query: str, limit: int = 1) -> list[str]:
+        """Search Wikimedia Commons open API for ship photos matching `query`, filtering non-vessels."""
         params = urllib.parse.urlencode(
             {
                 "action": "query",
                 "generator": "search",
                 "gsrsearch": f"filetype:bitmap {query}",
                 "gsrnamespace": "6",
-                "gsrlimit": str(max(limit + 2, 5)),
+                "gsrlimit": str(max(limit + 3, 5)),
                 "prop": "imageinfo",
                 "iiprop": "url",
                 "iiurlwidth": "960",
@@ -510,11 +526,36 @@ class PhotoManager:
         raw = self._download_url_bytes(api_url, timeout=5.0, headers=wiki_headers)
         if not raw:
             return []
+        # Keywords indicating documents, drawings, badges, or portraits rather than real ships
+        disallowed_keywords = (
+            "portrait",
+            "diagram",
+            "document",
+            "map",
+            "flag",
+            "badge",
+            "chart",
+            "stamp",
+            "coin",
+            "monument",
+            "statue",
+            "poster",
+            "patent",
+            "sign",
+            "cover",
+            "receipt",
+            "page",
+            "certificate",
+            "letter",
+        )
         try:
             data = json.loads(raw.decode("utf-8", errors="ignore"))
             pages = data.get("query", {}).get("pages", {})
             urls: list[str] = []
             for page in pages.values():
+                title = str(page.get("title", "")).lower()
+                if any(bad in title for bad in disallowed_keywords):
+                    continue
                 info_list = page.get("imageinfo") or []
                 if info_list:
                     thumb = info_list[0].get("thumburl") or info_list[0].get("url")

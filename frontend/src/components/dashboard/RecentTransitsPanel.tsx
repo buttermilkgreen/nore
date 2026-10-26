@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { History, Download, Eye } from "lucide-react";
+import { History, Download, Eye, ChevronLeft, ChevronRight } from "lucide-react";
 import {
   Card,
   CardHeader,
@@ -33,9 +33,18 @@ export const RecentTransitsPanel: React.FC<RecentTransitsPanelProps> = ({
   recentTransits,
 }) => {
   const [selectedVessel, setSelectedVessel] = useState<LiveVessel | null>(null);
+  const [currentPage, setCurrentPage] = useState(1);
 
-  const transits = recentTransits?.transits || [];
-  const count = recentTransits?.count ?? transits.length;
+  const rawTransits = recentTransits?.transits || [];
+  // Cap to the last 50 ships
+  const transits = rawTransits.slice(0, 50);
+  const count = recentTransits?.count ?? rawTransits.length;
+
+  const PAGE_SIZE = 10;
+  const totalPages = Math.max(1, Math.ceil(transits.length / PAGE_SIZE));
+  const safePage = Math.min(Math.max(1, currentPage), totalPages);
+  const startIndex = (safePage - 1) * PAGE_SIZE;
+  const paginatedTransits = transits.slice(startIndex, startIndex + PAGE_SIZE);
 
   const exportCsv = () => {
     if (!transits.length) return;
@@ -49,7 +58,7 @@ export const RecentTransitsPanel: React.FC<RecentTransitsPanelProps> = ({
       "End Time",
       "Duration (s)",
       "Max SOG (kn)",
-      "CPA (km)",
+      "Distance (km)",
       "Was Moored",
       "Moored Sec",
     ];
@@ -111,8 +120,6 @@ export const RecentTransitsPanel: React.FC<RecentTransitsPanelProps> = ({
       ship_length: t.ship_length,
       photo_urls: t.photo_urls || [
         `/api/photos/${t.mmsi}/1`,
-        `/api/photos/${t.mmsi}/2`,
-        `/api/photos/${t.mmsi}/3`,
       ],
     });
   };
@@ -131,7 +138,7 @@ export const RecentTransitsPanel: React.FC<RecentTransitsPanelProps> = ({
                 </Badge>
               </CardTitle>
               <CardDescription className="text-xs">
-                Historical record of vessels that have completed a geofenced transit
+                Historical record of vessel transits
               </CardDescription>
             </div>
             {transits.length > 0 && (
@@ -150,7 +157,7 @@ export const RecentTransitsPanel: React.FC<RecentTransitsPanelProps> = ({
         <CardContent className="p-0">
           {transits.length === 0 ? (
             <div className="py-12 px-4 text-center text-xs text-muted-foreground">
-              Completed transits will appear here once a vessel leaves the zone or times out.
+              Transits will appear here as vessels are recorded.
             </div>
           ) : (
             <>
@@ -165,13 +172,13 @@ export const RecentTransitsPanel: React.FC<RecentTransitsPanelProps> = ({
                       <TableHead>Exited (UTC)</TableHead>
                       <TableHead>Duration</TableHead>
                       <TableHead>Max SOG</TableHead>
-                      <TableHead>Closest CPA</TableHead>
+                      <TableHead>Distance</TableHead>
                       <TableHead>Moored</TableHead>
                       <TableHead className="text-right">Action</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {transits.map((t) => (
+                    {paginatedTransits.map((t) => (
                       <TableRow
                         key={t.id}
                         onClick={() => openInspector(t)}
@@ -195,7 +202,13 @@ export const RecentTransitsPanel: React.FC<RecentTransitsPanelProps> = ({
                           {formatShortTime(t.start_time)}
                         </TableCell>
                         <TableCell className="font-mono text-xs text-muted-foreground">
-                          {formatShortTime(t.end_time)}
+                          {t.is_live ? (
+                            <Badge variant="outline" className="text-emerald-500 border-emerald-500/40 text-[10px]">
+                              In View
+                            </Badge>
+                          ) : (
+                            formatShortTime(t.end_time)
+                          )}
                         </TableCell>
                         <TableCell className="font-mono text-xs font-semibold text-foreground">
                           {formatDuration(t.duration_seconds)}
@@ -242,7 +255,7 @@ export const RecentTransitsPanel: React.FC<RecentTransitsPanelProps> = ({
 
               {/* Mobile Card Deck View */}
               <div className="flex flex-col gap-2.5 p-3 md:hidden">
-                {transits.map((t) => (
+                {paginatedTransits.map((t) => (
                   <div
                     key={t.id}
                     onClick={() => openInspector(t)}
@@ -290,7 +303,7 @@ export const RecentTransitsPanel: React.FC<RecentTransitsPanelProps> = ({
                       </div>
                       <div>
                         <div className="text-[9px] uppercase text-muted-foreground">
-                          CPA
+                          Distance
                         </div>
                         <div className="font-semibold text-muted-foreground">
                           {t.min_distance_km !== null
@@ -302,7 +315,7 @@ export const RecentTransitsPanel: React.FC<RecentTransitsPanelProps> = ({
 
                     <div className="flex items-center justify-between font-mono text-[10px] text-muted-foreground pt-0.5">
                       <span>Entered: {formatShortTime(t.start_time)}</span>
-                      <span>Exited: {formatShortTime(t.end_time)}</span>
+                      <span>Exited: {t.is_live ? "In View" : formatShortTime(t.end_time)}</span>
                     </div>
                   </div>
                 ))}
@@ -310,6 +323,59 @@ export const RecentTransitsPanel: React.FC<RecentTransitsPanelProps> = ({
             </>
           )}
         </CardContent>
+
+        {transits.length > PAGE_SIZE && (
+          <div className="flex flex-col sm:flex-row items-center justify-between gap-3 border-t border-border/60 px-4 py-3 sm:px-6 bg-muted/5">
+            <div className="font-mono text-xs text-muted-foreground">
+              Showing <span className="font-semibold text-foreground">{startIndex + 1}</span>–
+              <span className="font-semibold text-foreground">
+                {Math.min(startIndex + PAGE_SIZE, transits.length)}
+              </span> of{" "}
+              <span className="font-semibold text-foreground">{transits.length}</span> transits
+              {rawTransits.length > 50 && (
+                <span className="text-[11px] text-muted-foreground ml-1">(last 50)</span>
+              )}
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                disabled={safePage <= 1}
+                className="h-8 gap-1 text-xs"
+              >
+                <ChevronLeft className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Previous</span>
+              </Button>
+
+              <div className="flex items-center gap-1">
+                {Array.from({ length: totalPages }, (_, idx) => idx + 1).map((pageNum) => (
+                  <Button
+                    key={pageNum}
+                    variant={pageNum === safePage ? "default" : "outline"}
+                    size="sm"
+                    onClick={() => setCurrentPage(pageNum)}
+                    className="h-8 w-8 p-0 text-xs font-mono"
+                  >
+                    {pageNum}
+                  </Button>
+                ))}
+              </div>
+
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                disabled={safePage >= totalPages}
+                className="h-8 gap-1 text-xs"
+              >
+                <span className="hidden sm:inline">Next</span>
+                <ChevronRight className="h-3.5 w-3.5" />
+              </Button>
+            </div>
+          </div>
+        )}
       </Card>
 
       <VesselInspectorDialog

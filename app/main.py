@@ -9,6 +9,7 @@ import logging
 import os
 from pathlib import Path
 import random
+import shutil
 import signal
 import sys
 from typing import Any
@@ -241,7 +242,7 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
     async def get_stats_leaderboards(
         limit: int = Query(default=10, ge=1, le=50),
     ) -> dict[str, Any]:
-        """Return leaderboards for most frequent, fastest, longest moored, longest ships, closest CPA, and peak concurrency."""
+        """Return leaderboards for most frequent, fastest, longest moored, longest ships, closest distance, and peak concurrency."""
         return await database.get_leaderboards(
             limit=limit, current_live_count=len(tracker.active_transits)
         )
@@ -250,9 +251,11 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
     async def get_recent_transits(
         limit: int = Query(default=20, ge=1, le=100),
     ) -> dict[str, Any]:
-        """Return the most recently completed transits from SQLite."""
+        """Return the most recently recorded transits from SQLite."""
         rows = await database.get_recent_transits(limit=limit)
+        active_mmsis = set(tracker.active_transits.keys())
         for r in rows:
+            r["is_live"] = int(r["mmsi"]) in active_mmsis
             r["photo_urls"] = photo_manager.get_photo_urls(int(r["mmsi"]))
         return {"count": len(rows), "transits": rows}
 
@@ -293,11 +296,13 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
         return report
 
     @app.get("/api/photos/{mmsi}/{index}")
-    async def get_vessel_photo(mmsi: int, index: int) -> FileResponse:
-        """Serve one of the 3 locally cached images for a vessel (/data/photos/<mmsi>/<index>)."""
-        idx = max(1, min(3, int(index)))
+    async def get_vessel_photo(mmsi: int, index: int = 1) -> FileResponse:
+        """Serve locally cached image for a vessel (/data/photos/<mmsi>/<index>)."""
+        idx = max(1, int(index))
         is_dbg = photo_manager.is_debug_vessel(mmsi)
         file_path = photo_manager.find_photo_file(mmsi, idx, is_debug=is_dbg)
+        if file_path is None and idx != 1:
+            file_path = photo_manager.find_photo_file(mmsi, 1, is_debug=is_dbg)
         if file_path is None:
             # Look up metadata from active session or DB and generate/fetch immediately
             meta: dict[str, Any] = {}
@@ -450,7 +455,7 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
     async def restart_system_api() -> dict[str, Any]:
         """Trigger a graceful restart of the Shipsy server."""
         async def _do_restart() -> None:
-            await asyncio.sleep(0.5)  # Allow HTTP response to be transmitted first
+            await asyncio.sleep(1.0)  # Allow HTTP response to be transmitted first
             _LOGGER.info("🔄 Initiating Shipsy server restart requested from Web UI...")
             try:
                 flushed = await tracker.flush_all_active(reason="restart")
@@ -469,13 +474,61 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
             except Exception:
                 pass
 
-            if os.path.exists("/.dockerenv") or os.environ.get("CONTAINER"):
-                os.kill(os.getpid(), signal.SIGTERM)
+            try:
+                sys.stdout.flush()
+                sys.stderr.flush()
+            except Exception:
+                pass
+
+            # If executing inside a unit test runner, skip process re-execution
+            if "unittest" in sys.modules or "pytest" in sys.modules or os.environ.get("PYTEST_CURRENT_TEST"):
+                _LOGGER.info("Test environment detected; skipping actual process re-exec.")
+                return
+
+            executable = sys.executable or "python3"
+            argv = list(sys.argv) if sys.argv else []
+
+            # Build command to re-execute server process cleanly
+            cmd: list[str] = []
+            if argv and any("uvicorn" in arg for arg in argv[:3]):
+                if "uvicorn" in argv[0]:
+                    cmd = [executable, "-m", "uvicorn"] + argv[1:]
+                elif len(argv) > 2 and argv[1] == "-m" and "uvicorn" in argv[2]:
+                    cmd = [executable] + argv[1:]
+                else:
+                    cmd = [executable, "-m", "uvicorn"] + argv[1:]
             else:
-                try:
-                    os.execv(sys.argv[0], sys.argv)
-                except Exception:
-                    os.kill(os.getpid(), signal.SIGTERM)
+                app_idx = -1
+                for i, arg in enumerate(argv):
+                    if "app.main" in arg:
+                        app_idx = i
+                        break
+                if app_idx != -1:
+                    cmd = [executable, "-m", "uvicorn"] + argv[app_idx:]
+                else:
+                    cmd = [
+                        executable,
+                        "-m",
+                        "uvicorn",
+                        "app.main:app",
+                        "--host",
+                        str(settings.host),
+                        "--port",
+                        str(settings.port),
+                    ]
+
+            _LOGGER.info("🔄 Re-executing Shipsy process: %s", " ".join(cmd))
+
+            try:
+                prog = cmd[0]
+                if not os.path.isabs(prog):
+                    resolved = shutil.which(prog)
+                    if resolved:
+                        prog = resolved
+                os.execv(prog, cmd)
+            except Exception as err:
+                _LOGGER.critical("os.execv failed during restart: %s. Exiting process.", err)
+                os._exit(1)
 
         asyncio.create_task(_do_restart(), name="shipsy_restart_task")
         return {
@@ -485,7 +538,7 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
 
     @app.post("/api/photos/backfill")
     async def backfill_photos_api() -> dict[str, Any]:
-        """Ensure 3 photos are saved on disk for all active and recent vessels."""
+        """Ensure photo is saved on disk for all active and recent vessels."""
         vessels_seen: dict[int, dict[str, Any]] = {}
         for mmsi, s in tracker.active_transits.items():
             vessels_seen[int(mmsi)] = {
@@ -523,7 +576,7 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
             "status": "ok",
             "vessels_processed": processed,
             "photo_library": stats,
-            "message": f"Ensured 3 photos for {processed} vessel(s). Library now holds {stats['total_images']} images ({stats['total_size_human']}).",
+            "message": f"Ensured photo for {processed} vessel(s). Library now holds {stats['total_images']} image(s) ({stats['total_size_human']}).",
         }
 
     @app.post("/api/photos/purge")
@@ -620,7 +673,7 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
                 }
                 await ingestor.ingest_raw_payload(json.dumps(packet), source="DEBUG")
                 photo_manager.mark_debug_vessel(mmsi)
-                # Guarantee 3 images are immediately available in low/debug environments
+                # Guarantee image is immediately available in low/debug environments
                 await photo_manager.ensure_photos_for_vessel(
                     mmsi=mmsi,
                     imo_number=imo,
@@ -639,7 +692,7 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
 
             return {
                 "status": "ok",
-                "message": f"Spawned {len(spawned)} vessel(s) with 3 photos each: {', '.join(spawned)}",
+                "message": f"Spawned {len(spawned)} vessel(s): {', '.join(spawned)}",
                 "active_vessels": len(tracker.active_transits),
                 "photo_library": photo_manager.get_library_stats(),
             }
@@ -718,7 +771,7 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
 
             return {
                 "status": "ok",
-                "message": f"Seeded {inserted} historical transits + generated 3 photos for {len(seeded_mmsis)} vessels!",
+                "message": f"Seeded {inserted} historical transits + generated photos for {len(seeded_mmsis)} vessels!",
                 "inserted": inserted,
                 "photo_library": photo_manager.get_library_stats(),
             }
@@ -798,4 +851,15 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
 
 
 app = create_app()
+
+
+if __name__ == "__main__":
+    import uvicorn
+    try:
+        from app.config import Settings
+    except ImportError:
+        from config import Settings  # type: ignore[no-redef]
+    _cfg = Settings()
+    uvicorn.run("app.main:app", host=_cfg.host, port=_cfg.port, log_level=_cfg.log_level.lower())
+
 

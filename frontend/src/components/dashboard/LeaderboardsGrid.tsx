@@ -6,6 +6,8 @@ import {
   TrendingUp,
   Ruler,
   Crosshair,
+  ChevronDown,
+  ChevronUp,
 } from "lucide-react";
 import {
   Card,
@@ -22,6 +24,7 @@ import {
   TableCell,
 } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { VesselInspectorDialog } from "@/components/dashboard/VesselInspectorDialog";
 import {
   formatDuration,
@@ -38,6 +41,11 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
   leaderboards,
 }) => {
   const [selectedVessel, setSelectedVessel] = useState<LiveVessel | null>(null);
+  const [expandedCards, setExpandedCards] = useState<Record<string, boolean>>({});
+
+  const toggleCard = (id: string) => {
+    setExpandedCards((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
 
   const getRankBadge = (index: number) => {
     if (index === 0) {
@@ -102,8 +110,6 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
       ship_length: length,
       photo_urls: [
         `/api/photos/${mmsi}/1`,
-        `/api/photos/${mmsi}/2`,
-        `/api/photos/${mmsi}/3`,
       ],
     });
   };
@@ -114,6 +120,40 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
   const peaks = leaderboards?.peak_concurrency?.hourly_peaks || [];
   const longest = leaderboards?.longest_ships || [];
   const cpaList = leaderboards?.closest_cpa || leaderboards?.cpa_leaderboard || [];
+
+  const displayedFrequent = expandedCards["frequent"] ? frequent.slice(0, 10) : frequent.slice(0, 3);
+  const displayedFastest = expandedCards["fastest"] ? fastest.slice(0, 10) : fastest.slice(0, 3);
+  const displayedMoored = expandedCards["moored"] ? moored.slice(0, 10) : moored.slice(0, 3);
+  const displayedPeaks = expandedCards["peaks"] ? peaks.slice(0, 10) : peaks.slice(0, 3);
+  const displayedLongest = expandedCards["longest"] ? longest.slice(0, 10) : longest.slice(0, 3);
+  const displayedCpa = expandedCards["cpa"] ? cpaList.slice(0, 10) : cpaList.slice(0, 3);
+
+  const renderShowMoreButton = (id: string, totalCount: number) => {
+    if (totalCount <= 3) return null;
+    const isExpanded = Boolean(expandedCards[id]);
+    return (
+      <div className="border-t border-border/40 p-1.5 text-center bg-muted/10">
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={() => toggleCard(id)}
+          className="h-7 w-full text-xs text-muted-foreground hover:text-foreground flex items-center justify-center gap-1.5"
+        >
+          {isExpanded ? (
+            <>
+              <span>Show less</span>
+              <ChevronUp className="h-3.5 w-3.5" />
+            </>
+          ) : (
+            <>
+              <span>Show more</span>
+              <ChevronDown className="h-3.5 w-3.5" />
+            </>
+          )}
+        </Button>
+      </div>
+    );
+  };
 
   return (
     <>
@@ -149,7 +189,7 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
                     </TableCell>
                   </TableRow>
                 ) : (
-                  frequent.map((r, i) => (
+                  displayedFrequent.map((r, i) => (
                     <TableRow
                       key={r.mmsi}
                       className="cursor-pointer hover:bg-muted/40"
@@ -183,6 +223,7 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
               </TableBody>
             </Table>
           </CardContent>
+          {renderShowMoreButton("frequent", frequent.length)}
         </Card>
 
         {/* 2. Fastest Ships */}
@@ -205,7 +246,7 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
                   <TableHead className="w-8 sm:w-10">#</TableHead>
                   <TableHead>Vessel</TableHead>
                   <TableHead className="text-right">Max Speed</TableHead>
-                  <TableHead className="text-right hidden sm:table-cell">CPA</TableHead>
+                  <TableHead className="text-right hidden sm:table-cell">Distance</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -216,7 +257,7 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
                     </TableCell>
                   </TableRow>
                 ) : (
-                  fastest.map((r, i) => (
+                  displayedFastest.map((r, i) => (
                     <TableRow
                       key={r.id || `${r.mmsi}-${i}`}
                       className="cursor-pointer hover:bg-muted/40"
@@ -250,6 +291,7 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
               </TableBody>
             </Table>
           </CardContent>
+          {renderShowMoreButton("fastest", fastest.length)}
         </Card>
 
         {/* 3. Longest Moored Vessels */}
@@ -283,7 +325,7 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
                     </TableCell>
                   </TableRow>
                 ) : (
-                  moored.map((r, i) => (
+                  displayedMoored.map((r, i) => (
                     <TableRow
                       key={r.id || `${r.mmsi}-${i}`}
                       className="cursor-pointer hover:bg-muted/40"
@@ -315,6 +357,7 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
               </TableBody>
             </Table>
           </CardContent>
+          {renderShowMoreButton("moored", moored.length)}
         </Card>
 
         {/* 4. Peak Hourly Concurrency */}
@@ -348,7 +391,7 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
                     </TableCell>
                   </TableRow>
                 ) : (
-                  peaks.map((r, i) => (
+                  displayedPeaks.map((r, i) => (
                     <TableRow key={r.hour_start || i}>
                       <TableCell className="py-2 sm:py-2.5">{getRankBadge(i)}</TableCell>
                       <TableCell className="py-2 sm:py-2.5 font-mono text-xs">
@@ -369,6 +412,7 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
               </TableBody>
             </Table>
           </CardContent>
+          {renderShowMoreButton("peaks", peaks.length)}
         </Card>
 
         {/* 5. Longest Ships */}
@@ -402,7 +446,7 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
                     </TableCell>
                   </TableRow>
                 ) : (
-                  longest.map((r, i) => (
+                  displayedLongest.map((r, i) => (
                     <TableRow
                       key={r.id || `${r.mmsi}-${i}`}
                       className="cursor-pointer hover:bg-muted/40"
@@ -436,15 +480,16 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
               </TableBody>
             </Table>
           </CardContent>
+          {renderShowMoreButton("longest", longest.length)}
         </Card>
 
-        {/* 6. Closest Point of Approach (CPA) */}
+        {/* 6. Closest Distance */}
         <Card className="w-full min-w-0 max-w-full overflow-hidden">
           <CardHeader className="border-b border-border/60 py-3 px-4">
             <div className="flex items-center justify-between">
               <CardTitle className="flex items-center gap-2 text-sm font-semibold">
                 <Crosshair className="h-4 w-4 text-emerald-400" />
-                Closest CPA
+                Closest Distance
               </CardTitle>
               <Badge variant="secondary" className="font-mono text-[10px]">
                 Distance
@@ -457,7 +502,7 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
                 <TableRow>
                   <TableHead className="w-8 sm:w-10">#</TableHead>
                   <TableHead>Vessel</TableHead>
-                  <TableHead className="text-right">Closest CPA</TableHead>
+                  <TableHead className="text-right">Closest Distance</TableHead>
                   <TableHead className="text-right hidden sm:table-cell">Length</TableHead>
                 </TableRow>
               </TableHeader>
@@ -465,11 +510,11 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
                 {cpaList.length === 0 ? (
                   <TableRow>
                     <TableCell colSpan={4} className="py-6 text-center text-xs text-muted-foreground">
-                      No CPA records recorded yet.
+                      No distance records recorded yet.
                     </TableCell>
                   </TableRow>
                 ) : (
-                  cpaList.map((r, i) => (
+                  displayedCpa.map((r, i) => (
                     <TableRow
                       key={r.id || `${r.mmsi}-${i}`}
                       className="cursor-pointer hover:bg-muted/40"
@@ -503,6 +548,7 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
               </TableBody>
             </Table>
           </CardContent>
+          {renderShowMoreButton("cpa", cpaList.length)}
         </Card>
       </section>
 

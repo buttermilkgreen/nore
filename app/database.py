@@ -235,6 +235,51 @@ class Database:
         await self.conn.commit()
         return cursor.lastrowid or 0
 
+    async def update_transit(self, row_id: int, transit: dict[str, Any]) -> None:
+        """Update an existing vessel transit row in the database."""
+        raw_vtype = transit.get("vessel_type")
+        normalized_vtype = normalize_vessel_type(raw_vtype) if raw_vtype else None
+        await self.conn.execute(
+            """
+            UPDATE transits SET
+                vessel_name = COALESCE(?, vessel_name),
+                vessel_type = COALESCE(?, vessel_type),
+                vessel_class = COALESCE(?, vessel_class),
+                call_sign = COALESCE(?, call_sign),
+                imo_number = COALESCE(?, imo_number),
+                ship_length = COALESCE(?, ship_length),
+                destination = COALESCE(?, destination),
+                end_time = ?,
+                duration_seconds = ?,
+                max_sog_knots = ?,
+                min_distance_km = ?,
+                was_moored = ?,
+                moored_duration_seconds = ?
+            WHERE id = ?
+            """,
+            (
+                transit.get("vessel_name"),
+                normalized_vtype,
+                transit.get("vessel_class"),
+                transit.get("call_sign"),
+                transit.get("imo_number"),
+                transit.get("ship_length"),
+                transit.get("destination"),
+                transit["end_time"],
+                int(transit["duration_seconds"]),
+                round(float(transit["max_sog_knots"]), 2)
+                if transit.get("max_sog_knots") is not None
+                else 0.0,
+                round(float(transit["min_distance_km"]), 3)
+                if transit.get("min_distance_km") is not None
+                else None,
+                1 if transit.get("was_moored") else 0,
+                int(round(float(transit.get("moored_duration_seconds", 0)))),
+                int(row_id),
+            ),
+        )
+        await self.conn.commit()
+
     async def record_concurrency_peak(
         self, concurrent_count: int, timestamp: datetime | None = None
     ) -> None:
@@ -609,7 +654,7 @@ class Database:
                 was_moored,
                 moored_duration_seconds
             FROM transits
-            ORDER BY end_time DESC
+            ORDER BY start_time DESC, id DESC
             LIMIT ?
             """,
             (limit,),
@@ -833,34 +878,6 @@ class Database:
             )
 
         rows = [dict(r) for r in await cur.fetchall()]
-
-        # If no transits in 24h and no active sessions and no explicit target_date was forced,
-        # fall back to the most recent transit date so seeded/historical data works seamlessly.
-        if not rows and not active_sessions and target_date is None:
-            latest_cur = await self.conn.execute(
-                "SELECT substr(start_time, 1, 10) AS d FROM transits ORDER BY start_time DESC LIMIT 1;"
-            )
-            latest_row = await latest_cur.fetchone()
-            if latest_row and latest_row["d"]:
-                fallback_date = str(latest_row["d"])
-                day_prefix = f"{fallback_date}T"
-                cur = await self.conn.execute(
-                    """
-                    SELECT
-                        id, mmsi, vessel_name, vessel_type, vessel_class,
-                        call_sign, imo_number, ship_length, destination,
-                        start_time, end_time, duration_seconds,
-                        max_sog_knots, min_distance_km, was_moored,
-                        moored_duration_seconds
-                    FROM transits
-                    WHERE start_time LIKE ? OR end_time LIKE ?
-                    ORDER BY start_time ASC
-                    """,
-                    (f"{day_prefix}%", f"{day_prefix}%"),
-                )
-                rows = [dict(r) for r in await cur.fetchall()]
-                period_label = f"Latest Activity ({fallback_date})"
-                requested_date = fallback_date
 
         # Mark all database transits as completed (not live)
         for r in rows:

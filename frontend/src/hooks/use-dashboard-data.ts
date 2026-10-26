@@ -31,7 +31,7 @@ export function useDashboardData() {
         fetch("/api/live"),
         fetch("/api/stats/counts"),
         fetch("/api/stats/leaderboards"),
-        fetch("/api/transits/recent?limit=15"),
+        fetch("/api/transits/recent?limit=50"),
       ]);
 
       if (liveRes.ok) {

@@ -94,7 +94,7 @@ export const LiveVesselsPanel: React.FC<LiveVesselsPanelProps> = ({ live }) => {
                       <TableHead>Type / Class</TableHead>
                       <TableHead>Speed (SOG)</TableHead>
                       <TableHead>Length</TableHead>
-                      <TableHead>Distance (CPA)</TableHead>
+                      <TableHead>Distance</TableHead>
                       <TableHead>Status / Moored</TableHead>
                       <TableHead>Time in Zone</TableHead>
                       <TableHead className="text-right">Last Ping</TableHead>
@@ -159,7 +159,7 @@ export const LiveVesselsPanel: React.FC<LiveVesselsPanelProps> = ({ live }) => {
                               {Number(v.current_distance_km).toFixed(2)} km
                             </div>
                             <div className="text-xs text-muted-foreground">
-                              CPA: {Number(v.min_distance_km).toFixed(2)} km
+                              Min: {Number(v.min_distance_km).toFixed(2)} km
                             </div>
                           </TableCell>
 
@@ -275,12 +275,12 @@ export const LiveVesselsPanel: React.FC<LiveVesselsPanelProps> = ({ live }) => {
                         </div>
                         <div>
                           <div className="text-[10px] uppercase text-muted-foreground">
-                            Distance / CPA
+                            Distance
                           </div>
                           <div className="font-semibold text-foreground">
                             {Number(v.current_distance_km).toFixed(2)} km{" "}
                             <span className="text-[10px] font-normal text-muted-foreground">
-                              (CPA {Number(v.min_distance_km).toFixed(2)})
+                              (Min {Number(v.min_distance_km).toFixed(2)})
                             </span>
                           </div>
                         </div>

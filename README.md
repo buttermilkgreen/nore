@@ -4,6 +4,8 @@
 
 It includes a responsive dark-mode web dashboard, REST/WebSocket APIs, and built-in compatibility with the Home Assistant `ais_ship_tracker` custom integration.
 
+For detailed technical design, data flows, and subsystem specifications, see [ARCHITECTURE.md](ARCHITECTURE.md).
+
 ---
 
 ## ✨ Features
