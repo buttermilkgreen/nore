@@ -16,7 +16,7 @@ except ImportError:  # pragma: no cover - stdlib sqlite3 async wrapper fallback
     aiosqlite = None  # type: ignore[assignment]
     _HAS_AIOSQLITE = False
 
-from .ais_constants import normalize_vessel_type
+from .ais_constants import get_flag_for_mmsi, normalize_vessel_type
 
 _LOGGER = logging.getLogger("shipsy.database")
 
@@ -619,6 +619,194 @@ class Database:
             all_time_peak = int(peak_history[0]["max_concurrent"])
             all_time_peak_ts = peak_history[0]["peak_timestamp"]
 
+        # 7. Flag / Country Leaderboard
+        flag_cur = await self.conn.execute(
+            """
+            WITH ranked_vessels AS (
+                SELECT
+                    mmsi,
+                    COALESCE(
+                        NULLIF(vessel_name, 'Unknown Ship Name'),
+                        (
+                            SELECT t2.vessel_name FROM transits t2
+                            WHERE t2.mmsi = transits.mmsi
+                              AND t2.vessel_name IS NOT NULL
+                              AND t2.vessel_name != 'Unknown Ship Name'
+                            ORDER BY t2.end_time DESC LIMIT 1
+                        ),
+                        'Unknown Vessel'
+                    ) AS vessel_name,
+                    COALESCE(
+                        NULLIF(vessel_type, 'Unknown'),
+                        (
+                            SELECT t2.vessel_type FROM transits t2
+                            WHERE t2.mmsi = transits.mmsi
+                              AND t2.vessel_type IS NOT NULL
+                              AND t2.vessel_type != 'Unknown'
+                            ORDER BY t2.end_time DESC LIMIT 1
+                        ),
+                        'Unknown'
+                    ) AS vessel_type,
+                    COUNT(*) AS vessel_transit_count,
+                    MAX(end_time) AS last_seen
+                FROM transits
+                WHERE mmsi IS NOT NULL AND mmsi > 0
+                GROUP BY mmsi
+            )
+            SELECT mmsi, vessel_name, vessel_type, vessel_transit_count, last_seen
+            FROM ranked_vessels
+            ORDER BY vessel_transit_count DESC, last_seen DESC
+            """
+        )
+        flag_rows = [dict(r) for r in await flag_cur.fetchall()]
+        flags_map: dict[str, dict[str, Any]] = {}
+        for r in flag_rows:
+            f_info = get_flag_for_mmsi(r["mmsi"])
+            c_name = f_info["country"]
+            if c_name not in flags_map:
+                flags_map[c_name] = {
+                    "country_name": c_name,
+                    "flag_emoji": f_info["flag"],
+                    "iso_code": f_info["iso"],
+                    "transit_count": 0,
+                    "unique_vessels": 0,
+                    "top_vessel_mmsi": r["mmsi"],
+                    "top_vessel_name": r["vessel_name"],
+                    "top_vessel_type": r["vessel_type"],
+                    "top_vessel_transits": r["vessel_transit_count"],
+                }
+            flags_map[c_name]["transit_count"] += int(r["vessel_transit_count"])
+            flags_map[c_name]["unique_vessels"] += 1
+
+        top_flags = sorted(
+            flags_map.values(),
+            key=lambda x: (
+                1 if x["country_name"] == "Unknown" else 0,
+                -x["transit_count"],
+                -x["unique_vessels"],
+            ),
+        )[:limit]
+
+        # 8. Vessel Category Leaderboard
+        cat_cur = await self.conn.execute(
+            """
+            WITH cat_transits AS (
+                SELECT
+                    COALESCE(NULLIF(vessel_type, ''), 'Unknown') AS category,
+                    mmsi,
+                    COALESCE(
+                        NULLIF(vessel_name, 'Unknown Ship Name'),
+                        (
+                            SELECT t2.vessel_name FROM transits t2
+                            WHERE t2.mmsi = transits.mmsi
+                              AND t2.vessel_name IS NOT NULL
+                              AND t2.vessel_name != 'Unknown Ship Name'
+                            ORDER BY t2.end_time DESC LIMIT 1
+                        ),
+                        'Unknown Vessel'
+                    ) AS vessel_name,
+                    COUNT(*) AS vessel_transit_count,
+                    ROW_NUMBER() OVER (
+                        PARTITION BY COALESCE(NULLIF(vessel_type, ''), 'Unknown')
+                        ORDER BY COUNT(*) DESC, MAX(end_time) DESC
+                    ) AS rn
+                FROM transits
+                GROUP BY category, mmsi
+            ),
+            cat_totals AS (
+                SELECT
+                    COALESCE(NULLIF(vessel_type, ''), 'Unknown') AS category,
+                    COUNT(*) AS transit_count,
+                    COUNT(DISTINCT mmsi) AS unique_vessels
+                FROM transits
+                GROUP BY category
+            )
+            SELECT
+                t.category,
+                t.transit_count,
+                t.unique_vessels,
+                ct.mmsi AS top_vessel_mmsi,
+                ct.vessel_name AS top_vessel_name,
+                ct.vessel_transit_count AS top_vessel_transits
+            FROM cat_totals t
+            LEFT JOIN cat_transits ct ON t.category = ct.category AND ct.rn = 1
+            WHERE t.category IS NOT NULL AND t.category != ''
+            ORDER BY
+                CASE WHEN t.category = 'Unknown' THEN 1 ELSE 0 END,
+                t.transit_count DESC,
+                t.unique_vessels DESC
+            LIMIT ?
+            """,
+            (limit,),
+        )
+        top_categories = [dict(r) for r in await cat_cur.fetchall()]
+
+        # 9. Day of the Week Leaderboard
+        dow_cur = await self.conn.execute(
+            """
+            WITH day_transits AS (
+                SELECT
+                    strftime('%w', start_time) AS day_num,
+                    mmsi,
+                    COALESCE(
+                        NULLIF(vessel_name, 'Unknown Ship Name'),
+                        (
+                            SELECT t2.vessel_name FROM transits t2
+                            WHERE t2.mmsi = transits.mmsi
+                              AND t2.vessel_name IS NOT NULL
+                              AND t2.vessel_name != 'Unknown Ship Name'
+                            ORDER BY t2.end_time DESC LIMIT 1
+                        ),
+                        'Unknown Vessel'
+                    ) AS vessel_name,
+                    vessel_type,
+                    COUNT(*) AS vessel_transit_count,
+                    ROW_NUMBER() OVER (
+                        PARTITION BY strftime('%w', start_time)
+                        ORDER BY COUNT(*) DESC, MAX(end_time) DESC
+                    ) AS rn
+                FROM transits
+                WHERE start_time IS NOT NULL AND start_time != ''
+                GROUP BY strftime('%w', start_time), mmsi
+            ),
+            day_totals AS (
+                SELECT
+                    strftime('%w', start_time) AS day_num,
+                    COUNT(*) AS transit_count,
+                    COUNT(DISTINCT mmsi) AS unique_vessels
+                FROM transits
+                WHERE start_time IS NOT NULL AND start_time != ''
+                GROUP BY day_num
+            )
+            SELECT
+                t.day_num,
+                t.transit_count,
+                t.unique_vessels,
+                dt.mmsi AS top_vessel_mmsi,
+                dt.vessel_name AS top_vessel_name,
+                dt.vessel_type AS top_vessel_type,
+                dt.vessel_transit_count AS top_vessel_transits
+            FROM day_totals t
+            LEFT JOIN day_transits dt ON t.day_num = dt.day_num AND dt.rn = 1
+            ORDER BY t.transit_count DESC
+            """
+        )
+        dow_names = {
+            "0": "Sunday",
+            "1": "Monday",
+            "2": "Tuesday",
+            "3": "Wednesday",
+            "4": "Thursday",
+            "5": "Friday",
+            "6": "Saturday",
+        }
+        busiest_days = []
+        for r in await dow_cur.fetchall():
+            row_dict = dict(r)
+            d_str = str(row_dict.get("day_num", ""))
+            row_dict["day_name"] = dow_names.get(d_str, "Unknown")
+            busiest_days.append(row_dict)
+
         return {
             "most_frequent_vessels": most_frequent,
             "fastest_transits": fastest_transits,
@@ -631,6 +819,12 @@ class Database:
                 "all_time_peak_timestamp": all_time_peak_ts,
                 "hourly_peaks": peak_history,
             },
+            "top_flags": top_flags,
+            "flag_leaderboard": top_flags,
+            "top_categories": top_categories,
+            "category_leaderboard": top_categories,
+            "busiest_days_of_week": busiest_days,
+            "day_of_week_leaderboard": busiest_days,
         }
 
     async def get_recent_transits(self, limit: int = 20) -> list[dict[str, Any]]:
@@ -713,6 +907,7 @@ class Database:
             "lon_max",
             "exit_hysteresis_factor",
             "moored_sog_threshold_knots",
+            "moored_time_threshold_minutes",
             "session_timeout_minutes",
         }
         bool_keys = {"include_class_b"}
@@ -801,6 +996,41 @@ class Database:
             )
         await self.conn.commit()
         return await self.get_ui_settings()
+
+    async def get_database_stats(self) -> dict[str, Any]:
+        """Compute database file size on disk and total transit records."""
+        total_records = 0
+        try:
+            if self._conn is not None:
+                cursor = await self.conn.execute("SELECT COUNT(*) AS count FROM transits;")
+                row = await cursor.fetchone()
+                if row:
+                    total_records = int(row["count"])
+        except Exception as err:
+            _LOGGER.warning("Failed to count database records: %s", err)
+
+        total_bytes = 0
+        p = Path(self.db_path)
+        for target in [p, Path(str(p) + "-wal"), Path(str(p) + "-shm")]:
+            try:
+                if target.is_file():
+                    total_bytes += target.stat().st_size
+            except OSError:
+                pass
+
+        if total_bytes >= 1024 * 1024:
+            size_human = f"{total_bytes / (1024 * 1024):.2f} MB"
+        elif total_bytes >= 1024:
+            size_human = f"{total_bytes / 1024:.1f} KB"
+        else:
+            size_human = f"{total_bytes} B"
+
+        return {
+            "total_records": total_records,
+            "total_bytes": total_bytes,
+            "total_size_human": size_human,
+            "db_path": str(self.db_path),
+        }
 
     async def get_daily_report(
         self,

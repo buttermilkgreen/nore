@@ -20,10 +20,6 @@ export default defineConfig({
         target: "ws://127.0.0.1:8000",
         ws: true,
       },
-      "/poc-tables": {
-        target: "http://127.0.0.1:8000",
-        changeOrigin: true,
-      },
     },
   },
 });

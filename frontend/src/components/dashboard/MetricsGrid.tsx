@@ -54,12 +54,12 @@ export const MetricsGrid: React.FC<MetricsGridProps> = ({
         </CardContent>
       </Card>
 
-      {/* 2. Today (UTC) */}
+      {/* 2. Today */}
       <Card className="transition-colors hover:border-border/90">
         <CardContent className="flex flex-col justify-between p-3 sm:p-4">
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-medium text-muted-foreground">
-              Today (UTC)
+              Today
             </span>
             <Calendar className="h-3.5 w-3.5 text-sky-400/80" />
           </div>

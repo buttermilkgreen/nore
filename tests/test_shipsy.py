@@ -1084,6 +1084,88 @@ class TestShipsyCore(unittest.IsolatedAsyncioTestCase):
             finally:
                 await db.close()
 
+    async def test_leaderboards_flags_categories_and_day_of_week(self) -> None:
+        """Verify leaderboards for top flags, vessel categories, and busiest days of the week."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_file = Path(tmpdir) / "lb_new_test.db"
+            db = Database(str(db_file))
+            await db.connect()
+            try:
+                # Sunday = 2026-10-25, Monday = 2026-10-26
+                # 235 = United Kingdom, 351 = Panama, 636 = Liberia
+                await db.insert_transit({
+                    "mmsi": 235081100,
+                    "vessel_name": "UK QUEEN",
+                    "vessel_type": "Passenger Ship",
+                    "start_time": "2026-10-25T10:00:00Z",
+                    "end_time": "2026-10-25T10:30:00Z",
+                    "duration_seconds": 1800,
+                })
+                await db.insert_transit({
+                    "mmsi": 235081100,
+                    "vessel_name": "UK QUEEN",
+                    "vessel_type": "Passenger Ship",
+                    "start_time": "2026-10-25T14:00:00Z",
+                    "end_time": "2026-10-25T14:30:00Z",
+                    "duration_seconds": 1800,
+                })
+                await db.insert_transit({
+                    "mmsi": 351111222,
+                    "vessel_name": "PANAMA BULKER",
+                    "vessel_type": "Cargo Ship",
+                    "start_time": "2026-10-25T12:00:00Z",
+                    "end_time": "2026-10-25T12:45:00Z",
+                    "duration_seconds": 2700,
+                })
+                await db.insert_transit({
+                    "mmsi": 636333444,
+                    "vessel_name": "LIBERIA TANKER",
+                    "vessel_type": "Tanker",
+                    "start_time": "2026-10-26T08:00:00Z",
+                    "end_time": "2026-10-26T08:40:00Z",
+                    "duration_seconds": 2400,
+                })
+
+                lb = await db.get_leaderboards(limit=10)
+
+                # 1. Top Flags
+                flags = lb["top_flags"]
+                self.assertGreaterEqual(len(flags), 3)
+                self.assertEqual(flags[0]["country_name"], "United Kingdom")
+                self.assertEqual(flags[0]["flag_emoji"], "🇬🇧")
+                self.assertEqual(flags[0]["transit_count"], 2)
+                self.assertEqual(flags[0]["top_vessel_name"], "UK QUEEN")
+                self.assertEqual(flags[0]["top_vessel_mmsi"], 235081100)
+
+                # Alias check
+                self.assertEqual(lb["flag_leaderboard"], flags)
+
+                # 2. Top Categories
+                cats = lb["top_categories"]
+                self.assertGreaterEqual(len(cats), 3)
+                self.assertEqual(cats[0]["category"], "Passenger Ship")
+                self.assertEqual(cats[0]["transit_count"], 2)
+                self.assertEqual(cats[0]["top_vessel_name"], "UK QUEEN")
+                self.assertEqual(cats[0]["top_vessel_mmsi"], 235081100)
+
+                # Alias check
+                self.assertEqual(lb["category_leaderboard"], cats)
+
+                # 3. Busiest Days of the Week (Sunday has 3, Monday has 1)
+                dow = lb["busiest_days_of_week"]
+                self.assertGreaterEqual(len(dow), 2)
+                self.assertEqual(dow[0]["day_name"], "Sunday")
+                self.assertEqual(dow[0]["transit_count"], 3)
+                self.assertEqual(dow[0]["top_vessel_name"], "UK QUEEN")
+                self.assertEqual(dow[1]["day_name"], "Monday")
+                self.assertEqual(dow[1]["transit_count"], 1)
+                self.assertEqual(dow[1]["top_vessel_name"], "LIBERIA TANKER")
+
+                # Alias check
+                self.assertEqual(lb["day_of_week_leaderboard"], dow)
+            finally:
+                await db.close()
+
     async def test_system_settings_db_persistence(self) -> None:
         """Verify saving and retrieving system settings to/from SQLite app_settings."""
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -1138,6 +1220,41 @@ class TestShipsyCore(unittest.IsolatedAsyncioTestCase):
                     self.assertAlmostEqual(reloaded["moored_sog_threshold_knots"], 0.8)
                 finally:
                     await db2.close()
+            finally:
+                if db._conn:
+                    await db.close()
+
+    async def test_database_stats(self) -> None:
+        """Verify get_database_stats reports transit counts and human-readable file size."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = str(Path(tmpdir) / "test_stats.db")
+            db = Database(db_path)
+            await db.connect()
+            try:
+                stats = await db.get_database_stats()
+                self.assertEqual(stats["total_records"], 0)
+                self.assertIn("B", stats["total_size_human"])
+                self.assertEqual(stats["db_path"], db_path)
+
+                # Insert a dummy transit
+                dummy = {
+                    "mmsi": 235081100,
+                    "vessel_name": "TEST SHIP",
+                    "vessel_type": "Cargo Ship",
+                    "vessel_class": "A",
+                    "start_time": "2026-03-29T10:00:00+00:00",
+                    "end_time": "2026-03-29T10:15:00+00:00",
+                    "duration_seconds": 900,
+                    "max_sog_knots": 12.0,
+                    "min_distance_km": 3.5,
+                    "was_moored": 0,
+                    "moored_duration_seconds": 0,
+                }
+                await db.insert_transit(dummy)
+
+                updated_stats = await db.get_database_stats()
+                self.assertEqual(updated_stats["total_records"], 1)
+                self.assertGreater(updated_stats["total_bytes"], 0)
             finally:
                 if db._conn:
                     await db.close()
@@ -1460,6 +1577,112 @@ class TestShipsyCore(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("Shipsy server is restarting", res["message"])
             finally:
                 await app.state.db.close()
+
+    async def test_blacklist_filter(self) -> None:
+        """Verify MMSIs in vessel_blacklist are excluded from recording."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            settings = Settings(
+                DB_PATH=str(Path(tmpdir) / "test_bl.db"),
+                GEOFENCE_MODE="NONE",
+                VESSEL_BLACKLIST="235999000, 235999111",
+            )
+            db = Database(settings.db_path)
+            await db.connect()
+            try:
+                geofence = Geofence(settings)
+                tracker = TransitTracker(settings, db, geofence)
+
+                # Message from blacklisted vessel
+                res1 = await tracker.process_normalized_message(
+                    {
+                        "mmsi": 235999000,
+                        "vessel_name": "BLACKLISTED SHIP",
+                        "latitude": 51.05,
+                        "longitude": 1.50,
+                        "sog": 10.0,
+                    }
+                )
+                self.assertEqual(res1, "filtered_out")
+                self.assertNotIn(235999000, tracker.active_transits)
+
+                # Message from non-blacklisted vessel
+                res2 = await tracker.process_normalized_message(
+                    {
+                        "mmsi": 235123456,
+                        "vessel_name": "ALLOWED SHIP",
+                        "latitude": 51.05,
+                        "longitude": 1.50,
+                        "sog": 10.0,
+                    }
+                )
+                self.assertEqual(res2, "entered")
+                self.assertIn(235123456, tracker.active_transits)
+            finally:
+                if db._conn:
+                    await db.close()
+
+    async def test_moored_time_threshold_classification(self) -> None:
+        """Verify vessel is not counted as moored until low-speed duration satisfies moored_time_threshold_minutes."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            settings = Settings(
+                DB_PATH=str(Path(tmpdir) / "test_moor.db"),
+                GEOFENCE_MODE="NONE",
+                MOORED_SOG_THRESHOLD_KNOTS=1.0,
+                MOORED_TIME_THRESHOLD_MINUTES=5.0,  # 300 seconds
+            )
+            db = Database(settings.db_path)
+            await db.connect()
+            try:
+                geofence = Geofence(settings)
+                tracker = TransitTracker(settings, db, geofence)
+
+                t0 = datetime(2026, 4, 1, 12, 0, 0, tzinfo=timezone.utc)
+                # Initial ping at low speed (0.2 kn)
+                await tracker.process_normalized_message(
+                    {
+                        "mmsi": 235777888,
+                        "vessel_name": "SLOW DOCKER",
+                        "latitude": 51.05,
+                        "longitude": 1.50,
+                        "sog": 0.2,
+                        "timestamp": t0,
+                    }
+                )
+                session = tracker.active_transits[235777888]
+                # At entry with 0 elapsed seconds, was_moored must be False because threshold is 5 min
+                self.assertFalse(session.was_moored)
+                self.assertEqual(session.moored_seconds, 0.0)
+
+                # Ping 3 minutes later at low speed (180 sec < 300 sec)
+                t1 = t0 + timedelta(minutes=3)
+                await tracker.process_normalized_message(
+                    {
+                        "mmsi": 235777888,
+                        "latitude": 51.05,
+                        "longitude": 1.50,
+                        "sog": 0.3,
+                        "timestamp": t1,
+                    }
+                )
+                self.assertAlmostEqual(session.moored_seconds, 180.0)
+                self.assertFalse(session.was_moored)
+
+                # Ping 6 minutes after t0 (360 sec total >= 300 sec threshold)
+                t2 = t0 + timedelta(minutes=6)
+                await tracker.process_normalized_message(
+                    {
+                        "mmsi": 235777888,
+                        "latitude": 51.05,
+                        "longitude": 1.50,
+                        "sog": 0.1,
+                        "timestamp": t2,
+                    }
+                )
+                self.assertAlmostEqual(session.moored_seconds, 360.0)
+                self.assertTrue(session.was_moored)
+            finally:
+                if db._conn:
+                    await db.close()
 
 
 

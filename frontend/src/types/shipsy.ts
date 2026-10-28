@@ -189,6 +189,38 @@ export interface HourlyPeakRow {
   peak_timestamp: string;
 }
 
+export interface FlagLeaderboardRow {
+  country_name: string;
+  flag_emoji: string;
+  iso_code: string;
+  transit_count: number;
+  unique_vessels: number;
+  top_vessel_mmsi: number | null;
+  top_vessel_name: string | null;
+  top_vessel_type?: string | null;
+  top_vessel_transits: number;
+}
+
+export interface CategoryLeaderboardRow {
+  category: string;
+  transit_count: number;
+  unique_vessels: number;
+  top_vessel_mmsi: number | null;
+  top_vessel_name: string | null;
+  top_vessel_transits: number;
+}
+
+export interface DayOfWeekLeaderboardRow {
+  day_num: number;
+  day_name: string;
+  transit_count: number;
+  unique_vessels: number;
+  top_vessel_mmsi: number | null;
+  top_vessel_name: string | null;
+  top_vessel_type?: string | null;
+  top_vessel_transits: number;
+}
+
 export interface LeaderboardsData {
   most_frequent_vessels: FrequentVesselRow[];
   fastest_transits: FastestTransitRow[];
@@ -201,6 +233,12 @@ export interface LeaderboardsData {
     all_time_peak_timestamp: string | null;
     hourly_peaks: HourlyPeakRow[];
   };
+  top_flags?: FlagLeaderboardRow[];
+  flag_leaderboard?: FlagLeaderboardRow[];
+  top_categories?: CategoryLeaderboardRow[];
+  category_leaderboard?: CategoryLeaderboardRow[];
+  busiest_days_of_week?: DayOfWeekLeaderboardRow[];
+  day_of_week_leaderboard?: DayOfWeekLeaderboardRow[];
 }
 
 export interface CompletedTransit {
@@ -303,6 +341,12 @@ export interface SettingsResponse {
     total_size_human: string;
     photos_dir: string;
   };
+  database?: {
+    total_records: number;
+    total_bytes: number;
+    total_size_human: string;
+    db_path: string;
+  };
   config: {
     geofence_mode: string;
     effective_geofence_mode: string;
@@ -315,9 +359,12 @@ export interface SettingsResponse {
     lon_max: number | null;
     exit_hysteresis_factor: number;
     moored_sog_threshold_knots: number;
+    moored_time_threshold_minutes?: number;
     include_class_b: boolean;
     session_timeout_minutes: number;
     vessel_watchlist: string;
+    vessel_blacklist?: string;
+    timezone?: string;
     ingest_mode: string;
     enable_debug: boolean;
   };
@@ -326,7 +373,11 @@ export interface SettingsResponse {
     geofence: GeofenceInfo;
     session_timeout_minutes: number;
     moored_sog_threshold_knots: number;
+    moored_time_threshold_minutes?: number;
     include_class_b: boolean;
+    vessel_watchlist?: string;
+    vessel_blacklist?: string;
+    timezone?: string;
     ingest_mode: string;
     enable_debug: boolean;
   };

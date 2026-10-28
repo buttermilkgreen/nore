@@ -280,7 +280,12 @@ class TransitTracker:
             mmsi = int(msg["mmsi"])
             str_mmsi = f"{mmsi:09d}"
 
-            # 1. Watchlist filter
+            # 1. Blacklist filter (exclude explicitly blacklisted MMSIs)
+            blacklist = self.settings.blacklist_mmsis
+            if blacklist and (str_mmsi in blacklist or str(mmsi) in blacklist):
+                return "filtered_out"
+
+            # 2. Watchlist filter
             watchlist = self.settings.watchlist_mmsis
             if watchlist and str_mmsi not in watchlist and str(mmsi) not in watchlist:
                 return "filtered_out"
@@ -356,6 +361,9 @@ class TransitTracker:
                     if db_meta:
                         known_static = self.merge_static_metadata(mmsi, db_meta)
 
+                moored_time_thresh_sec = max(
+                    0.0, float(getattr(self.settings, "moored_time_threshold_minutes", 5.0)) * 60.0
+                )
                 is_currently_moored = (
                     sog is not None and sog < moored_threshold
                 ) or nav_status_string == "Moored"
@@ -378,7 +386,7 @@ class TransitTracker:
                     min_distance_km=distance_km,
                     current_distance_km=distance_km,
                     moored_seconds=0.0,
-                    was_moored=bool(is_currently_moored),
+                    was_moored=bool(is_currently_moored and moored_time_thresh_sec == 0.0),
                     ping_count=1,
                     destination=known_static.get("destination"),
                     eta=known_static.get("eta"),
@@ -425,11 +433,17 @@ class TransitTracker:
             prev_name = session.vessel_name
             delta_sec = max(0.0, (now_utc - session.last_seen).total_seconds())
 
-            # Accumulate moored_seconds if vessel speed is below threshold (< 0.5 knots)
+            # Accumulate moored_seconds if vessel speed is below threshold
             effective_sog = sog if sog is not None else session.sog
-            if effective_sog is not None and effective_sog < moored_threshold:
+            moored_time_thresh_sec = max(
+                0.0, float(getattr(self.settings, "moored_time_threshold_minutes", 5.0)) * 60.0
+            )
+            if (
+                effective_sog is not None and effective_sog < moored_threshold
+            ) or nav_status_string == "Moored":
                 session.moored_seconds += delta_sec
-                session.was_moored = True
+                if session.moored_seconds >= moored_time_thresh_sec:
+                    session.was_moored = True
 
             if now_utc > session.last_seen:
                 session.last_seen = now_utc
@@ -579,6 +593,9 @@ class TransitTracker:
             delta = timedelta(minutes=float(minutes))
             delta_sec = delta.total_seconds()
             moored_threshold = float(self.settings.moored_sog_threshold_knots)
+            moored_time_thresh_sec = max(
+                0.0, float(getattr(self.settings, "moored_time_threshold_minutes", 5.0)) * 60.0
+            )
             now_utc = datetime.now(timezone.utc)
 
             for session in self.active_transits.values():
@@ -588,7 +605,8 @@ class TransitTracker:
                     session.sog is not None and session.sog < moored_threshold
                 ) or session.nav_status_string == "Moored":
                     session.moored_seconds += delta_sec
-                    session.was_moored = True
+                    if session.moored_seconds >= moored_time_thresh_sec:
+                        session.was_moored = True
                 session.ping_count += 1
 
             return len(self.active_transits)

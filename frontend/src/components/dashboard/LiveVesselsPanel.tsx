@@ -77,10 +77,7 @@ export const LiveVesselsPanel: React.FC<LiveVesselsPanelProps> = ({ live }) => {
             <div className="flex flex-col items-center justify-center gap-2 py-12 px-4 text-center text-muted-foreground">
               <Radio className="h-7 w-7 text-muted-foreground/50 animate-pulse" />
               <p className="text-sm font-medium text-foreground/80">
-                No vessels currently inside the geofence
-              </p>
-              <p className="text-xs text-muted-foreground">
-                Waiting for incoming AIS position reports...
+                No vessels visible
               </p>
             </div>
           ) : (

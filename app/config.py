@@ -66,8 +66,11 @@ class _SettingsMixin:
     exit_hysteresis_factor: float
     session_timeout_minutes: float
     moored_sog_threshold_knots: float
+    moored_time_threshold_minutes: float
     include_class_b: bool
     vessel_watchlist: str
+    vessel_blacklist: str
+    timezone: str
     db_path: str
     host: str
     port: int
@@ -144,6 +147,12 @@ class _SettingsMixin:
         valid, _ = parse_watchlist_mmsis(self.vessel_watchlist)
         return valid
 
+    @property
+    def blacklist_mmsis(self) -> list[str]:
+        """Return validated list of 9-digit MMSI strings to exclude from tracking."""
+        valid, _ = parse_watchlist_mmsis(self.vessel_blacklist)
+        return valid
+
     def apply_overrides(self, overrides: dict[str, Any]) -> None:
         """Apply runtime configuration overrides from database or API."""
         float_fields = {
@@ -156,6 +165,7 @@ class _SettingsMixin:
             "lon_max",
             "exit_hysteresis_factor",
             "moored_sog_threshold_knots",
+            "moored_time_threshold_minutes",
             "session_timeout_minutes",
         }
         for k, v in overrides.items():
@@ -168,6 +178,7 @@ class _SettingsMixin:
                     "radius_km",
                     "exit_hysteresis_factor",
                     "moored_sog_threshold_knots",
+                    "moored_time_threshold_minutes",
                     "session_timeout_minutes",
                 ):
                     continue
@@ -176,6 +187,10 @@ class _SettingsMixin:
                 setattr(self, k_lower, _parse_bool(v, default=True))
             elif k_lower == "vessel_watchlist":
                 setattr(self, k_lower, str(v or "").strip())
+            elif k_lower == "vessel_blacklist":
+                setattr(self, k_lower, str(v or "").strip())
+            elif k_lower == "timezone":
+                setattr(self, k_lower, str(v or "Europe/London").strip())
             elif k_lower == "geofence_mode":
                 mode = str(v or "AUTO").strip().upper()
                 if mode in ("AUTO", "RADIUS", "BBOX", "NONE"):
@@ -199,9 +214,12 @@ def sync_to_env_file(updates: dict[str, Any], env_path: Path | str = ".env") -> 
         "lon_max": "LON_MAX",
         "exit_hysteresis_factor": "EXIT_HYSTERESIS_FACTOR",
         "moored_sog_threshold_knots": "MOORED_SOG_THRESHOLD_KNOTS",
+        "moored_time_threshold_minutes": "MOORED_TIME_THRESHOLD_MINUTES",
         "include_class_b": "INCLUDE_CLASS_B",
         "session_timeout_minutes": "SESSION_TIMEOUT_MINUTES",
         "vessel_watchlist": "VESSEL_WATCHLIST",
+        "vessel_blacklist": "VESSEL_BLACKLIST",
+        "timezone": "TIMEZONE",
         "ingest_mode": "INGEST_MODE",
     }
 
@@ -295,8 +313,13 @@ if _HAS_PYDANTIC_SETTINGS:
         moored_sog_threshold_knots: float = Field(
             default=0.5, validation_alias="MOORED_SOG_THRESHOLD_KNOTS"
         )
+        moored_time_threshold_minutes: float = Field(
+            default=5.0, validation_alias="MOORED_TIME_THRESHOLD_MINUTES"
+        )
         include_class_b: bool = Field(default=True, validation_alias="INCLUDE_CLASS_B")
         vessel_watchlist: str = Field(default="", validation_alias="VESSEL_WATCHLIST")
+        vessel_blacklist: str = Field(default="", validation_alias="VESSEL_BLACKLIST")
+        timezone: str = Field(default="Europe/London", validation_alias="TIMEZONE")
 
         db_path: str = Field(default="/data/ais_records.db", validation_alias="DB_PATH")
         host: str = Field(default="0.0.0.0", validation_alias="HOST")
@@ -324,7 +347,7 @@ if _HAS_PYDANTIC_SETTINGS:
                 return None
             return v
 
-        @field_validator("vessel_watchlist", mode="before")
+        @field_validator("vessel_watchlist", "vessel_blacklist", mode="before")
         @classmethod
         def _normalize_watchlist(cls, v: Any) -> str:
             if v is None:
@@ -392,11 +415,20 @@ else:
             self.moored_sog_threshold_knots = float(
                 _get("moored_sog_threshold_knots", "MOORED_SOG_THRESHOLD_KNOTS", 0.5)
             )
+            self.moored_time_threshold_minutes = float(
+                _get("moored_time_threshold_minutes", "MOORED_TIME_THRESHOLD_MINUTES", 5.0)
+            )
             self.include_class_b = _parse_bool(
                 _get("include_class_b", "INCLUDE_CLASS_B", True), True
             )
             self.vessel_watchlist = str(
                 _get("vessel_watchlist", "VESSEL_WATCHLIST", "")
+            )
+            self.vessel_blacklist = str(
+                _get("vessel_blacklist", "VESSEL_BLACKLIST", "")
+            )
+            self.timezone = str(
+                _get("timezone", "TIMEZONE", "Europe/London")
             )
             self.db_path = str(_get("db_path", "DB_PATH", "/data/ais_records.db"))
             self.host = str(_get("host", "HOST", "0.0.0.0"))

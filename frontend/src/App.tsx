@@ -9,6 +9,7 @@ import { DailyReportModal } from "@/components/wrapped/DailyReportModal";
 import { SettingsView } from "@/components/settings/SettingsView";
 import { useDashboardData } from "@/hooks/use-dashboard-data";
 import { useTheme } from "@/hooks/use-theme";
+import { setActiveTimezone } from "@/lib/formatters";
 
 export function App() {
   const { theme, toggleTheme } = useTheme();
@@ -55,6 +56,14 @@ export function App() {
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
   }, []);
+
+  useEffect(() => {
+    const tz =
+      settingsData?.config?.timezone ||
+      (settingsData?.ui_settings?.timezone as string) ||
+      "Europe/London";
+    setActiveTimezone(tz);
+  }, [settingsData]);
 
   const liveCount = live?.count ?? counts?.currently_in_view ?? 0;
   const peakConcurrent = Math.max(

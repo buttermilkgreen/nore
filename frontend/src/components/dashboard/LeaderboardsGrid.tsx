@@ -6,6 +6,9 @@ import {
   TrendingUp,
   Ruler,
   Crosshair,
+  Flag,
+  Layers,
+  Calendar,
   ChevronDown,
   ChevronUp,
 } from "lucide-react";
@@ -120,6 +123,9 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
   const peaks = leaderboards?.peak_concurrency?.hourly_peaks || [];
   const longest = leaderboards?.longest_ships || [];
   const cpaList = leaderboards?.closest_cpa || leaderboards?.cpa_leaderboard || [];
+  const flags = leaderboards?.top_flags || leaderboards?.flag_leaderboard || [];
+  const categories = leaderboards?.top_categories || leaderboards?.category_leaderboard || [];
+  const daysOfWeek = leaderboards?.busiest_days_of_week || leaderboards?.day_of_week_leaderboard || [];
 
   const displayedFrequent = expandedCards["frequent"] ? frequent.slice(0, 10) : frequent.slice(0, 3);
   const displayedFastest = expandedCards["fastest"] ? fastest.slice(0, 10) : fastest.slice(0, 3);
@@ -127,6 +133,9 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
   const displayedPeaks = expandedCards["peaks"] ? peaks.slice(0, 10) : peaks.slice(0, 3);
   const displayedLongest = expandedCards["longest"] ? longest.slice(0, 10) : longest.slice(0, 3);
   const displayedCpa = expandedCards["cpa"] ? cpaList.slice(0, 10) : cpaList.slice(0, 3);
+  const displayedFlags = expandedCards["flags"] ? flags.slice(0, 10) : flags.slice(0, 3);
+  const displayedCategories = expandedCards["categories"] ? categories.slice(0, 10) : categories.slice(0, 3);
+  const displayedDays = expandedCards["days"] ? daysOfWeek.slice(0, 10) : daysOfWeek.slice(0, 3);
 
   const renderShowMoreButton = (id: string, totalCount: number) => {
     if (totalCount <= 3) return null;
@@ -378,7 +387,7 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
               <TableHeader>
                 <TableRow>
                   <TableHead className="w-8 sm:w-10">#</TableHead>
-                  <TableHead>Hour Window (UTC)</TableHead>
+                  <TableHead>Hour Window</TableHead>
                   <TableHead className="text-right">Peak Vessels</TableHead>
                   <TableHead className="text-right hidden sm:table-cell">Recorded At</TableHead>
                 </TableRow>
@@ -549,6 +558,175 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
             </Table>
           </CardContent>
           {renderShowMoreButton("cpa", cpaList.length)}
+        </Card>
+
+        {/* 7. Flag */}
+        <Card className="w-full min-w-0 max-w-full overflow-hidden">
+          <CardHeader className="border-b border-border/60 py-3 px-4">
+            <div className="flex items-center justify-between">
+              <CardTitle className="flex items-center gap-2 text-sm font-semibold">
+                <Flag className="h-4 w-4 text-rose-400" />
+                Flag
+              </CardTitle>
+              <Badge variant="secondary" className="font-mono text-[10px]">
+                Transits
+              </Badge>
+            </div>
+          </CardHeader>
+          <CardContent className="p-0">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead className="w-8 sm:w-10">#</TableHead>
+                  <TableHead>Flag</TableHead>
+                  <TableHead className="text-right">Transits</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {flags.length === 0 ? (
+                  <TableRow>
+                    <TableCell colSpan={3} className="py-6 text-center text-xs text-muted-foreground">
+                      No flag records recorded yet.
+                    </TableCell>
+                  </TableRow>
+                ) : (
+                  displayedFlags.map((r, i) => (
+                    <TableRow key={r.country_name || i}>
+                      <TableCell className="py-2 sm:py-2.5">{getRankBadge(i)}</TableCell>
+                      <TableCell className="py-2 sm:py-2.5">
+                        <div className="font-medium text-foreground text-xs leading-snug flex items-center gap-1.5">
+                          <span className="text-sm leading-none">{r.flag_emoji}</span>
+                          <span>{r.country_name}</span>
+                        </div>
+                        <div className="font-mono text-[10px] text-muted-foreground mt-0.5">
+                          {r.unique_vessels} ship{r.unique_vessels === 1 ? "" : "s"}
+                        </div>
+                      </TableCell>
+                      <TableCell className="py-2 sm:py-2.5 text-right font-mono text-xs font-bold text-rose-400">
+                        <div>{r.transit_count}</div>
+                        <div className="font-normal text-[10px] text-muted-foreground">
+                          transit{r.transit_count === 1 ? "" : "s"}
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                  ))
+                )}
+              </TableBody>
+            </Table>
+          </CardContent>
+          {renderShowMoreButton("flags", flags.length)}
+        </Card>
+
+        {/* 8. Vessel Category */}
+        <Card className="w-full min-w-0 max-w-full overflow-hidden">
+          <CardHeader className="border-b border-border/60 py-3 px-4">
+            <div className="flex items-center justify-between">
+              <CardTitle className="flex items-center gap-2 text-sm font-semibold">
+                <Layers className="h-4 w-4 text-cyan-400" />
+                Vessel Category
+              </CardTitle>
+              <Badge variant="secondary" className="font-mono text-[10px]">
+                Transits
+              </Badge>
+            </div>
+          </CardHeader>
+          <CardContent className="p-0">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead className="w-8 sm:w-10">#</TableHead>
+                  <TableHead>Category</TableHead>
+                  <TableHead className="text-right">Transits</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {categories.length === 0 ? (
+                  <TableRow>
+                    <TableCell colSpan={3} className="py-6 text-center text-xs text-muted-foreground">
+                      No category records recorded yet.
+                    </TableCell>
+                  </TableRow>
+                ) : (
+                  displayedCategories.map((r, i) => (
+                    <TableRow key={r.category || i}>
+                      <TableCell className="py-2 sm:py-2.5">{getRankBadge(i)}</TableCell>
+                      <TableCell className="py-2 sm:py-2.5">
+                        <div className="font-medium text-foreground text-xs leading-snug">
+                          {formatVesselType(r.category)}
+                        </div>
+                        <div className="font-mono text-[10px] text-muted-foreground mt-0.5">
+                          {r.unique_vessels} ship{r.unique_vessels === 1 ? "" : "s"}
+                        </div>
+                      </TableCell>
+                      <TableCell className="py-2 sm:py-2.5 text-right font-mono text-xs font-bold text-cyan-400">
+                        <div>{r.transit_count}</div>
+                        <div className="font-normal text-[10px] text-muted-foreground">
+                          transit{r.transit_count === 1 ? "" : "s"}
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                  ))
+                )}
+              </TableBody>
+            </Table>
+          </CardContent>
+          {renderShowMoreButton("categories", categories.length)}
+        </Card>
+
+        {/* 9. Day of the Week */}
+        <Card className="w-full min-w-0 max-w-full overflow-hidden">
+          <CardHeader className="border-b border-border/60 py-3 px-4">
+            <div className="flex items-center justify-between">
+              <CardTitle className="flex items-center gap-2 text-sm font-semibold">
+                <Calendar className="h-4 w-4 text-amber-400" />
+                Day of the Week
+              </CardTitle>
+              <Badge variant="secondary" className="font-mono text-[10px]">
+                Transits
+              </Badge>
+            </div>
+          </CardHeader>
+          <CardContent className="p-0">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead className="w-8 sm:w-10">#</TableHead>
+                  <TableHead>Day</TableHead>
+                  <TableHead className="text-right">Transits</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {daysOfWeek.length === 0 ? (
+                  <TableRow>
+                    <TableCell colSpan={3} className="py-6 text-center text-xs text-muted-foreground">
+                      No daily records recorded yet.
+                    </TableCell>
+                  </TableRow>
+                ) : (
+                  displayedDays.map((r, i) => (
+                    <TableRow key={r.day_name || i}>
+                      <TableCell className="py-2 sm:py-2.5">{getRankBadge(i)}</TableCell>
+                      <TableCell className="py-2 sm:py-2.5">
+                        <div className="font-medium text-foreground text-xs leading-snug">
+                          {r.day_name}
+                        </div>
+                        <div className="font-mono text-[10px] text-muted-foreground mt-0.5">
+                          {r.unique_vessels} ship{r.unique_vessels === 1 ? "" : "s"}
+                        </div>
+                      </TableCell>
+                      <TableCell className="py-2 sm:py-2.5 text-right font-mono text-xs font-bold text-amber-400">
+                        <div>{r.transit_count}</div>
+                        <div className="font-normal text-[10px] text-muted-foreground">
+                          transit{r.transit_count === 1 ? "" : "s"}
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                  ))
+                )}
+              </TableBody>
+            </Table>
+          </CardContent>
+          {renderShowMoreButton("days", daysOfWeek.length)}
         </Card>
       </section>
 

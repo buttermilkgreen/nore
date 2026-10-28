@@ -7,9 +7,9 @@ export function useTheme() {
     if (typeof window !== "undefined") {
       const saved = localStorage.getItem("shipsy_theme");
       if (saved === "light" || saved === "dark") return saved;
-      return "dark";
+      return "light";
     }
-    return "dark";
+    return "light";
   });
 
   useEffect(() => {

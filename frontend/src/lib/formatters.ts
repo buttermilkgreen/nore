@@ -32,6 +32,18 @@ export function formatVesselType(typeStr?: string | null): string {
   return s;
 }
 
+let activeTimezone = "Europe/London";
+
+export function setActiveTimezone(tz?: string | null): void {
+  if (tz && typeof tz === "string" && tz.trim()) {
+    activeTimezone = tz.trim();
+  }
+}
+
+export function getActiveTimezone(): string {
+  return activeTimezone;
+}
+
 export function formatDuration(seconds?: number | null): string {
   const s = Math.max(0, Math.round(Number(seconds) || 0));
   if (s < 60) return `${s}s`;
@@ -43,18 +55,61 @@ export function formatDuration(seconds?: number | null): string {
   return `${hrs}h ${remMin}m`;
 }
 
-export function formatShortTime(isoStr?: string | null): string {
+export function formatShortTime(isoStr?: string | null, timeZone?: string): string {
   if (!isoStr) return "—";
-  const clean = String(isoStr).replace("T", " ").replace("Z", "");
-  return clean.slice(0, 19);
+  const tz = timeZone || activeTimezone;
+  try {
+    const d = new Date(isoStr);
+    if (isNaN(d.getTime())) {
+      const clean = String(isoStr).replace("T", " ").replace("Z", "");
+      const match = clean.match(/^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2}(?::\d{2})?)/);
+      if (match) {
+        return `${match[2]} ${match[1]}`;
+      }
+      return clean.slice(0, 19);
+    }
+    const formatter = new Intl.DateTimeFormat("en-GB", {
+      timeZone: tz,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hour12: false,
+    });
+    const parts = formatter.formatToParts(d);
+    const get = (type: string) => parts.find((p) => p.type === type)?.value || "";
+    return `${get("hour")}:${get("minute")}:${get("second")} ${get("year")}-${get("month")}-${get("day")}`;
+  } catch {
+    const clean = String(isoStr).replace("T", " ").replace("Z", "");
+    const match = clean.match(/^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2}(?::\d{2})?)/);
+    if (match) {
+      return `${match[2]} ${match[1]}`;
+    }
+    return clean.slice(0, 19);
+  }
 }
 
-export function formatClockUtc(isoStr?: string | null): string {
-  if (!isoStr) return "--:-- UTC";
-  const clean = String(isoStr).replace("T", " ").replace("Z", "");
-  const parts = clean.split(" ");
-  return parts.length > 1 ? `${parts[1].slice(0, 5)} UTC` : clean;
+export function formatClock(isoStr?: string | null, timeZone?: string): string {
+  if (!isoStr) return "--:--";
+  const tz = timeZone || activeTimezone;
+  try {
+    const d = new Date(isoStr);
+    if (isNaN(d.getTime())) return "--:--";
+    return new Intl.DateTimeFormat("en-GB", {
+      timeZone: tz,
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    }).format(d);
+  } catch {
+    return "--:--";
+  }
 }
+
+// Format time without UTC suffix
+export const formatClockUtc = formatClock;
 
 export function formatRelativeTime(isoStr?: string | null): string {
   if (!isoStr) return "";

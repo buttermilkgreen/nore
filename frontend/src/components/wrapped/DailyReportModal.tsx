@@ -369,7 +369,7 @@ export const DailyReportModal: React.FC<DailyReportModalProps> = ({
                               </>
                             ) : (
                               <>
-                                First passed {timeStr} UTC •{" "}
+                                First passed {timeStr} •{" "}
                                 {formatVesselType(item.vessel_type)} •{" "}
                                 {item.ship_length ? `${item.ship_length}m` : "N/A"}
                               </>
@@ -514,7 +514,7 @@ export const DailyReportModal: React.FC<DailyReportModalProps> = ({
                   <div className="flex justify-between">
                     <span>Entered Zone:</span>
                     <span className="text-foreground">
-                      {formatShortTime(currentShip.start_time)} UTC
+                      {formatShortTime(currentShip.start_time)}
                     </span>
                   </div>
                   <div className="flex justify-between">
@@ -522,7 +522,7 @@ export const DailyReportModal: React.FC<DailyReportModalProps> = ({
                     <span className="text-foreground">
                       {currentShip.is_live
                         ? "Still Live"
-                        : `${formatShortTime(currentShip.end_time)} UTC`}
+                        : `${formatShortTime(currentShip.end_time)}`}
                     </span>
                   </div>
                   {currentShip.destination && (

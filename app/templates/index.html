@@ -182,10 +182,12 @@
         transform: scale(0.95);
         box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.85);
       }
+
       70% {
         transform: scale(1.08);
         box-shadow: 0 0 0 9px rgba(16, 185, 129, 0);
       }
+
       100% {
         transform: scale(0.95);
         box-shadow: 0 0 0 0 rgba(16, 185, 129, 0);
@@ -1183,7 +1185,8 @@
           </div>
           <span class="story-label" id="header-story-label">Last 24 Hours</span>
         </div>
-        <div class="ingest-status-wrapper" id="ingest-wrapper" tabindex="0" role="button" aria-haspopup="true" aria-expanded="false" title="Data Status">
+        <div class="ingest-status-wrapper" id="ingest-wrapper" tabindex="0" role="button" aria-haspopup="true"
+          aria-expanded="false" title="Data Status">
           <div class="status-pill" id="ingest-pill">
             <span class="status-dot standby" id="status-dot"></span>
           </div>
@@ -1207,60 +1210,71 @@
     <section class="metrics-grid">
       <div class="metric-card live-highlight">
         <div class="metric-label">
-          <span class="sub-label"><span class="label-full">Currently in View</span><span class="label-short">Live</span></span>
+          <span class="sub-label"><span class="label-full">Currently in View</span><span
+              class="label-short">Live</span></span>
           <span class="metric-icon"><span class="label-full">📡 LIVE</span><span class="label-short">📡</span></span>
         </div>
         <div class="metric-value" id="metric-live-count">0</div>
         <div class="metric-sub">
-          <span class="sub-label"><span class="label-full">Peak Simultaneous</span><span class="label-short">Peak</span></span>
-          <span class="highlight mono"><span id="metric-peak-concurrent">0</span><span class="label-full" id="metric-peak-concurrent-unit"> ships</span></span>
+          <span class="sub-label"><span class="label-full">Peak Simultaneous</span><span
+              class="label-short">Peak</span></span>
+          <span class="highlight mono"><span id="metric-peak-concurrent">0</span><span class="label-full"
+              id="metric-peak-concurrent-unit"> ships</span></span>
         </div>
       </div>
 
       <div class="metric-card">
         <div class="metric-label">
-          <span class="sub-label"><span class="label-full">Today (UTC)</span><span class="label-short">Today</span></span>
+          <span class="sub-label"><span class="label-full">Today</span><span
+              class="label-short">Today</span></span>
           <span class="metric-icon">📅</span>
         </div>
         <div class="metric-value" id="metric-today-unique">0</div>
         <div class="metric-sub">
-          <span class="sub-label"><span class="label-full">Total Vessels</span><span class="label-short">Total</span></span>
+          <span class="sub-label"><span class="label-full">Total Vessels</span><span
+              class="label-short">Total</span></span>
           <span class="highlight mono" id="metric-today-total">0</span>
         </div>
       </div>
 
       <div class="metric-card">
         <div class="metric-label">
-          <span class="sub-label"><span class="label-full">Past 7 Days</span><span class="label-short">7 Days</span></span>
+          <span class="sub-label"><span class="label-full">Past 7 Days</span><span class="label-short">7
+              Days</span></span>
           <span class="metric-icon">📊</span>
         </div>
         <div class="metric-value" id="metric-week-unique">0</div>
         <div class="metric-sub">
-          <span class="sub-label"><span class="label-full">Total Vessels</span><span class="label-short">Total</span></span>
+          <span class="sub-label"><span class="label-full">Total Vessels</span><span
+              class="label-short">Total</span></span>
           <span class="highlight mono" id="metric-week-total">0</span>
         </div>
       </div>
 
       <div class="metric-card">
         <div class="metric-label">
-          <span class="sub-label"><span class="label-full">This Month</span><span class="label-short">Month</span></span>
+          <span class="sub-label"><span class="label-full">This Month</span><span
+              class="label-short">Month</span></span>
           <span class="metric-icon">🗓️</span>
         </div>
         <div class="metric-value" id="metric-month-unique">0</div>
         <div class="metric-sub">
-          <span class="sub-label"><span class="label-full">Total Vessels</span><span class="label-short">Total</span></span>
+          <span class="sub-label"><span class="label-full">Total Vessels</span><span
+              class="label-short">Total</span></span>
           <span class="highlight mono" id="metric-month-total">0</span>
         </div>
       </div>
 
       <div class="metric-card">
         <div class="metric-label">
-          <span class="sub-label"><span class="label-full">All-Time Total</span><span class="label-short">All-Time</span></span>
+          <span class="sub-label"><span class="label-full">All-Time Total</span><span
+              class="label-short">All-Time</span></span>
           <span class="metric-icon">🏆</span>
         </div>
         <div class="metric-value" id="metric-alltime-unique">0</div>
         <div class="metric-sub">
-          <span class="sub-label"><span class="label-full">Total Vessels</span><span class="label-short">Total</span></span>
+          <span class="sub-label"><span class="label-full">Total Vessels</span><span
+              class="label-short">Total</span></span>
           <span class="highlight mono" id="metric-alltime-total">0</span>
         </div>
       </div>
@@ -1297,7 +1311,7 @@
           </thead>
           <tbody id="live-vessels-body">
             <tr>
-              <td colspan="8" class="empty-state">No vessels currently inside the geofence. Waiting for AIS pings...
+              <td colspan="8" class="empty-state">No vessels visible...
               </td>
             </tr>
           </tbody>
@@ -1348,7 +1362,7 @@
                 <th>Max Speed</th>
                 <th>Type</th>
                 <th>Distance</th>
-                <th>Date (UTC)</th>
+                <th>Date</th>
               </tr>
             </thead>
             <tbody id="lb-fastest-body">
@@ -1375,7 +1389,7 @@
                 <th>Moored Time</th>
                 <th>Total Transit</th>
                 <th>Type</th>
-                <th>Date (UTC)</th>
+                <th>Date</th>
               </tr>
             </thead>
             <tbody id="lb-moored-body">
@@ -1398,7 +1412,7 @@
             <thead>
               <tr>
                 <th>#</th>
-                <th>Hour Window (UTC)</th>
+                <th>Hour Window</th>
                 <th>Peak Vessels</th>
                 <th>Recorded At</th>
               </tr>
@@ -1427,7 +1441,7 @@
                 <th>Length</th>
                 <th>Type</th>
                 <th>Max Speed</th>
-                <th>Date (UTC)</th>
+                <th>Date</th>
               </tr>
             </thead>
             <tbody id="lb-longest-body">
@@ -1454,12 +1468,84 @@
                 <th>Closest Distance</th>
                 <th>Type</th>
                 <th>Max Speed</th>
-                <th>Date (UTC)</th>
+                <th>Date</th>
               </tr>
             </thead>
             <tbody id="lb-cpa-body">
               <tr>
                 <td colspan="6" class="empty-state">No distance records yet.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- 7. Flag -->
+      <div class="panel">
+        <div class="panel-header">
+          <div class="panel-title">🚩 Flag</div>
+          <span class="panel-badge">Transits</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>Flag</th>
+                <th style="text-align: right;">Transits</th>
+              </tr>
+            </thead>
+            <tbody id="lb-flag-body">
+              <tr>
+                <td colspan="3" class="empty-state">No flag records recorded yet.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- 8. Vessel Category -->
+      <div class="panel">
+        <div class="panel-header">
+          <div class="panel-title">📑 Vessel Category</div>
+          <span class="panel-badge">Transits</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>Category</th>
+                <th style="text-align: right;">Transits</th>
+              </tr>
+            </thead>
+            <tbody id="lb-category-body">
+              <tr>
+                <td colspan="3" class="empty-state">No category records recorded yet.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- 9. Day of the Week -->
+      <div class="panel">
+        <div class="panel-header">
+          <div class="panel-title">📅 Day of the Week</div>
+          <span class="panel-badge">Transits</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>Day</th>
+                <th style="text-align: right;">Transits</th>
+              </tr>
+            </thead>
+            <tbody id="lb-day-body">
+              <tr>
+                <td colspan="3" class="empty-state">No daily records recorded yet.</td>
               </tr>
             </tbody>
           </table>
@@ -1478,8 +1564,8 @@
             <tr>
               <th>Vessel</th>
               <th>Type</th>
-              <th>Entered (UTC)</th>
-              <th>Exited (UTC)</th>
+              <th>Entered</th>
+              <th>Exited</th>
               <th>Duration</th>
               <th>Max SOG</th>
               <th>Distance</th>
@@ -1580,14 +1666,18 @@
     function formatShortTime(isoStr) {
       if (!isoStr) return "-";
       const clean = String(isoStr).replace("T", " ").replace("Z", "");
+      const match = clean.match(/^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2}(?::\d{2})?)/);
+      if (match) {
+        return `${match[2]} ${match[1]}`;
+      }
       return clean.slice(0, 19);
     }
 
     function formatClockUtc(isoStr) {
-      if (!isoStr) return "--:-- UTC";
+      if (!isoStr) return "--:--";
       const clean = String(isoStr).replace("T", " ").replace("Z", "");
       const parts = clean.split(" ");
-      return parts.length > 1 ? `${parts[1].slice(0, 5)} UTC` : clean;
+      return parts.length > 1 ? parts[1].slice(0, 5) : clean;
     }
 
     function formatRelativeTime(isoStr) {
@@ -1697,7 +1787,7 @@
       const tbody = document.getElementById("live-vessels-body");
       const vessels = liveData.vessels || [];
       if (!vessels.length) {
-        tbody.innerHTML = `<tr><td colspan="8" class="empty-state">No vessels currently inside the geofence. Waiting for AIS pings...</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="8" class="empty-state">No vessels visible..</td></tr>`;
         return;
       }
 
@@ -1906,6 +1996,66 @@
           `).join("");
         }
       }
+
+      // 7. Flag
+      const flagBody = document.getElementById("lb-flag-body");
+      if (flagBody) {
+        const flagRows = lb.top_flags || lb.flag_leaderboard || [];
+        if (!flagRows.length) {
+          flagBody.innerHTML = `<tr><td colspan="3" class="empty-state">No flag records recorded yet.</td></tr>`;
+        } else {
+          flagBody.innerHTML = flagRows.map((r, i) => `
+            <tr>
+              <td><span class="rank-num">${i + 1}</span></td>
+              <td>
+                <div class="vessel-primary">${r.flag_emoji || ""} ${escapeHtml(r.country_name)}</div>
+                <div class="vessel-sub">${r.unique_vessels} ship${r.unique_vessels === 1 ? "" : "s"}</div>
+              </td>
+              <td class="mono" style="text-align: right;"><strong>${r.transit_count}</strong> <span class="vessel-sub">transits</span></td>
+            </tr>
+          `).join("");
+        }
+      }
+
+      // 8. Vessel Category
+      const catBody = document.getElementById("lb-category-body");
+      if (catBody) {
+        const catRows = lb.top_categories || lb.category_leaderboard || [];
+        if (!catRows.length) {
+          catBody.innerHTML = `<tr><td colspan="3" class="empty-state">No category records recorded yet.</td></tr>`;
+        } else {
+          catBody.innerHTML = catRows.map((r, i) => `
+            <tr>
+              <td><span class="rank-num">${i + 1}</span></td>
+              <td>
+                <div class="vessel-primary">${escapeHtml(formatVesselType(r.category))}</div>
+                <div class="vessel-sub">${r.unique_vessels} ship${r.unique_vessels === 1 ? "" : "s"}</div>
+              </td>
+              <td class="mono" style="text-align: right;"><strong>${r.transit_count}</strong> <span class="vessel-sub">transits</span></td>
+            </tr>
+          `).join("");
+        }
+      }
+
+      // 9. Day of the Week
+      const dayBody = document.getElementById("lb-day-body");
+      if (dayBody) {
+        const dayRows = lb.busiest_days_of_week || lb.day_of_week_leaderboard || [];
+        if (!dayRows.length) {
+          dayBody.innerHTML = `<tr><td colspan="3" class="empty-state">No daily records recorded yet.</td></tr>`;
+        } else {
+          dayBody.innerHTML = dayRows.map((r, i) => `
+            <tr>
+              <td><span class="rank-num">${i + 1}</span></td>
+              <td>
+                <div class="vessel-primary">${escapeHtml(r.day_name)}</div>
+                <div class="vessel-sub">${r.unique_vessels} ship${r.unique_vessels === 1 ? "" : "s"}</div>
+              </td>
+              <td class="mono" style="text-align: right;"><strong>${r.transit_count}</strong> <span class="vessel-sub">transits</span></td>
+            </tr>
+          `).join("");
+        }
+      }
     }
 
     function renderRecentTransits(recentData) {
@@ -2107,16 +2257,16 @@
         body.innerHTML = `
           <div class="photo-showcase">
             ${hasPhotos
-              ? `<img id="wrapped-hero-img" src="${escapeHtml(photos[0])}" alt="${escapeHtml(ship.vessel_name)}" onerror="this.style.display='none'; const el=document.getElementById('wrapped-no-photos'); if(el) el.style.display='flex';" />
+            ? `<img id="wrapped-hero-img" src="${escapeHtml(photos[0])}" alt="${escapeHtml(ship.vessel_name)}" onerror="this.style.display='none'; const el=document.getElementById('wrapped-no-photos'); if(el) el.style.display='flex';" />
                  <div id="wrapped-no-photos" style="display: none; position: absolute; inset: 0; align-items: center; justify-content: center; flex-direction: column; background: #060a12; color: var(--text-secondary); font-size: 0.95rem; font-weight: 500;">
                    <span style="font-size: 2.2rem; margin-bottom: 0.35rem; opacity: 0.6;">📷</span>
                    <span>No photos</span>
                  </div>`
-              : `<div style="position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; flex-direction: column; background: #060a12; color: var(--text-secondary); font-size: 0.95rem; font-weight: 500;">
+            : `<div style="position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; flex-direction: column; background: #060a12; color: var(--text-secondary); font-size: 0.95rem; font-weight: 500;">
                    <span style="font-size: 2.2rem; margin-bottom: 0.35rem; opacity: 0.6;">📷</span>
                    <span>No photos</span>
                  </div>`
-            }
+          }
             ${orderPill}
             ${timePill}
           </div>
@@ -2184,22 +2334,22 @@
 
       const listHtml = showFullRunningOrder
         ? allTransits.map((t, idx) => {
-            const thumb = `/api/photos/${t.mmsi}/1`;
-            const inStory = Boolean(t.in_story);
-            const clickHandler = (inStory && t.story_slide_idx !== null && t.story_slide_idx !== undefined)
-              ? `onclick="showFullRunningOrder=false; jumpToSlide(${t.story_slide_idx})"`
-              : "";
-            const storyBadge = inStory
-              ? `<span class="story-pill" title="Featured in story card #${t.story_slide_idx + 1}">⭐ In Story</span>`
-              : "";
-            const liveBadge = t.is_live
-              ? `<span class="badge underway" style="background: rgba(239, 68, 68, 0.2); border-color: rgba(239, 68, 68, 0.6); color: #f87171;">🔴 LIVE</span>`
-              : "";
-            const transitTime = formatClockUtc(t.start_time);
-            const lengthStr = t.ship_length ? `${t.ship_length}m` : "N/A";
-            const durStr = t.duration_seconds > 0 ? ` • in zone ${formatDuration(t.duration_seconds)}` : "";
+          const thumb = `/api/photos/${t.mmsi}/1`;
+          const inStory = Boolean(t.in_story);
+          const clickHandler = (inStory && t.story_slide_idx !== null && t.story_slide_idx !== undefined)
+            ? `onclick="showFullRunningOrder=false; jumpToSlide(${t.story_slide_idx})"`
+            : "";
+          const storyBadge = inStory
+            ? `<span class="story-pill" title="Featured in story card #${t.story_slide_idx + 1}">⭐ In Story</span>`
+            : "";
+          const liveBadge = t.is_live
+            ? `<span class="badge underway" style="background: rgba(239, 68, 68, 0.2); border-color: rgba(239, 68, 68, 0.6); color: #f87171;">🔴 LIVE</span>`
+            : "";
+          const transitTime = formatClockUtc(t.start_time);
+          const lengthStr = t.ship_length ? `${t.ship_length}m` : "N/A";
+          const durStr = t.duration_seconds > 0 ? ` • in zone ${formatDuration(t.duration_seconds)}` : "";
 
-            return `
+          return `
               <div class="summary-item ${inStory ? 'in-story' : ''}" ${clickHandler} title="${inStory ? `Jump to Story Card #${t.story_slide_idx + 1}` : ''}">
                 <span class="rank-num">${idx + 1}</span>
                 <img src="${escapeHtml(thumb)}" alt="${escapeHtml(t.vessel_name)}" onerror="this.src='/api/photos/${t.mmsi}/1'" />
@@ -2223,26 +2373,26 @@
                 </div>
               </div>
             `;
-          }).join("")
+        }).join("")
         : allUnique.map((s, idx) => {
-            const thumb = (s.photo_urls && s.photo_urls[0]) || `/api/photos/${s.mmsi}/1`;
-            const inStory = Boolean(s.in_story);
-            const clickHandler = (inStory && s.story_slide_idx !== null && s.story_slide_idx !== undefined)
-              ? `onclick="showFullRunningOrder=false; jumpToSlide(${s.story_slide_idx})"`
-              : "";
-            const storyBadge = inStory
-              ? `<span class="story-pill" title="Featured in story card #${s.story_slide_idx + 1}">⭐ In Story</span>`
-              : "";
-            const passCountBadge = (s.transit_count_today > 1)
-              ? `<span class="pass-count-pill" title="Passed ${s.transit_count_today} times in the last 24h">Passed ${s.transit_count_today}×</span>`
-              : "";
-            const liveBadge = s.is_live
-              ? `<span class="badge underway" style="background: rgba(239, 68, 68, 0.2); border-color: rgba(239, 68, 68, 0.6); color: #f87171;">🔴 LIVE</span>`
-              : "";
-            const firstTime = formatClockUtc(s.first_start_time || s.start_time);
-            const lengthStr = s.ship_length ? `${s.ship_length}m` : "N/A";
+          const thumb = (s.photo_urls && s.photo_urls[0]) || `/api/photos/${s.mmsi}/1`;
+          const inStory = Boolean(s.in_story);
+          const clickHandler = (inStory && s.story_slide_idx !== null && s.story_slide_idx !== undefined)
+            ? `onclick="showFullRunningOrder=false; jumpToSlide(${s.story_slide_idx})"`
+            : "";
+          const storyBadge = inStory
+            ? `<span class="story-pill" title="Featured in story card #${s.story_slide_idx + 1}">⭐ In Story</span>`
+            : "";
+          const passCountBadge = (s.transit_count_today > 1)
+            ? `<span class="pass-count-pill" title="Passed ${s.transit_count_today} times in the last 24h">Passed ${s.transit_count_today}×</span>`
+            : "";
+          const liveBadge = s.is_live
+            ? `<span class="badge underway" style="background: rgba(239, 68, 68, 0.2); border-color: rgba(239, 68, 68, 0.6); color: #f87171;">🔴 LIVE</span>`
+            : "";
+          const firstTime = formatClockUtc(s.first_start_time || s.start_time);
+          const lengthStr = s.ship_length ? `${s.ship_length}m` : "N/A";
 
-            return `
+          return `
               <div class="summary-item ${inStory ? 'in-story' : ''}" ${clickHandler} title="${inStory ? `Jump to Story Card #${s.story_slide_idx + 1}` : ''}">
                 <span class="rank-num">${idx + 1}</span>
                 <img src="${escapeHtml(thumb)}" alt="${escapeHtml(s.vessel_name)}" onerror="this.src='/api/photos/${s.mmsi}/1'" />
@@ -2267,7 +2417,7 @@
                 </div>
               </div>
             `;
-          }).join("");
+        }).join("");
 
       body.innerHTML = `
         <div class="wrapped-stats-grid" style="margin-bottom: 0.85rem;">

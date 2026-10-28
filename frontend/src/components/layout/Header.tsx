@@ -58,7 +58,7 @@ export const Header: React.FC<HeaderProps> = ({
 
   return (
     <header className="sticky top-0 z-30 w-full max-w-full overflow-x-hidden border-b border-border/80 bg-background/85 backdrop-blur-md">
-      <div className="mx-auto flex max-w-[1400px] w-full min-w-0 items-center justify-between gap-2 sm:gap-3 px-3 sm:px-6 py-3">
+      <div className="flex w-full min-w-0 items-center justify-between gap-2 sm:gap-3 px-4 sm:px-6 lg:px-8 py-3">
         {/* Left: Brand Identity (No version badge, no bounding box subtitle) */}
         <div className="flex items-center gap-3">
           <button
@@ -220,7 +220,7 @@ export const Header: React.FC<HeaderProps> = ({
                   <div className="flex items-center justify-between border-t border-border pt-2 font-mono text-[10px] text-muted-foreground">
                     <span>Last AIS Packet:</span>
                     <span className="text-foreground">
-                      {formatShortTime(ingestion.last_message_time)} UTC
+                      {formatShortTime(ingestion.last_message_time)}
                     </span>
                   </div>
                 )}

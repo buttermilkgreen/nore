@@ -168,8 +168,8 @@ export const RecentTransitsPanel: React.FC<RecentTransitsPanelProps> = ({
                     <TableRow>
                       <TableHead>Vessel</TableHead>
                       <TableHead>Type</TableHead>
-                      <TableHead>Entered (UTC)</TableHead>
-                      <TableHead>Exited (UTC)</TableHead>
+                      <TableHead>Entered</TableHead>
+                      <TableHead>Exited</TableHead>
                       <TableHead>Duration</TableHead>
                       <TableHead>Max SOG</TableHead>
                       <TableHead>Distance</TableHead>

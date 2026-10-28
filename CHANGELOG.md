@@ -1,5 +1,30 @@
 # Changelog
 
+## [1.0.4] - 2026-10-28
+
+### Frontend & UI
+- Made light mode the default theme for new sessions while preserving theme toggle preferences.
+- Expanded the header bar to span full width on desktop displays for an edge-to-edge layout.
+- Updated date and time formatting across the entire app (tables, transit history, and 24-hour ship stories) so time precedes the date.
+- Removed all user-facing references to "UTC" across dashboard metrics, tables, headers, and daily recap reports, formatting all times in the selected local timezone.
+
+### Dashboard & Leaderboards
+- Added a "Flag" leaderboard displaying country flags, country names, unique vessel counts, and total transit counts.
+- Added a "Vessel Category" leaderboard displaying vessel categories (Cargo Ship, Passenger Ship, Tanker, etc.), unique vessel counts, and total transits.
+- Added a "Day of the Week" leaderboard displaying traffic distribution across days with unique ship counts and total transits.
+- Removed the legacy mobile tables proof-of-concept comparison page and route.
+
+### Settings & Configuration
+- Redesigned the Settings page from a tab-based layout into a clean, collapsible accordion list with all sections collapsed by default for a distraction-free overview.
+- Added visual radio selector cards for easily switching between radial distance, bounding box, or unrestricted geofence tracking.
+- Streamlined settings into dedicated collapsible sections: Geofencing Perimeter, Transit & Inactivity Thresholds, Vessel Filters & Watchlist, Daily Summary & Wrapped Story, Photo Library & Storage, Fleet Simulator & Testing, and System.
+- Integrated switches, sliders, dropdowns, and numeric controls with live status badges throughout the settings sections, with sticky Save and Navigation controls.
+- Added an MMSI Blacklist under "Filters & Watchlist" to exclude specified comma-separated vessels from being recorded or tracked.
+- Added a Mooring Classification Delay setting under "Tracking Thresholds" so vessels must remain at or below the moored speed threshold for a configurable duration (in minutes) before being counted as moored.
+- Added a Timezone selector under "System" defaulting to GMT London time (`Europe/London`).
+- Consolidated photo library cache stats, disk usage, and real-time database file size/transit count metrics into the "System" section.
+- Relocated and renamed the photo backfilling action to "Backfill Photos" inside the "Fleet Simulator & Testing" section.
+
 ## [1.0.3] - 2026-10-26
 
 ### Frontend & UI

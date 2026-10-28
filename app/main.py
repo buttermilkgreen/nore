@@ -161,15 +161,6 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
             },
         )
 
-    @app.get("/poc-tables", response_class=HTMLResponse)
-    async def poc_tables_page(request: Request) -> HTMLResponse:
-        """Render the Mobile Tables Proof-of-Concept comparison page."""
-        return templates.TemplateResponse(
-            request=request,
-            name="poc_tables.html",
-            context={"request": request},
-        )
-
     @app.get("/settings", response_class=HTMLResponse)
     async def settings_page(request: Request) -> Response:
         """Render the combined Settings, Image Library, System Info, and Debug Simulator page."""
@@ -342,11 +333,12 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
 
     @app.get("/api/settings")
     async def get_settings_api() -> dict[str, Any]:
-        """Return frontend settings, image library statistics, and system configuration."""
+        """Return frontend settings, image library statistics, database metrics, and system configuration."""
         ui_settings = await database.get_ui_settings()
         return {
             "ui_settings": ui_settings,
             "photo_library": photo_manager.get_library_stats(),
+            "database": await database.get_database_stats(),
             "config": {
                 "geofence_mode": settings.geofence_mode,
                 "effective_geofence_mode": settings.effective_geofence_mode,
@@ -359,9 +351,12 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
                 "lon_max": settings.lon_max,
                 "exit_hysteresis_factor": settings.exit_hysteresis_factor,
                 "moored_sog_threshold_knots": settings.moored_sog_threshold_knots,
+                "moored_time_threshold_minutes": settings.moored_time_threshold_minutes,
                 "include_class_b": settings.include_class_b,
                 "session_timeout_minutes": settings.session_timeout_minutes,
                 "vessel_watchlist": settings.vessel_watchlist,
+                "vessel_blacklist": settings.vessel_blacklist,
+                "timezone": settings.timezone,
                 "ingest_mode": settings.ingest_mode.upper(),
                 "enable_debug": settings.enable_debug,
             },
@@ -370,7 +365,11 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
                 "geofence": geofence.describe(),
                 "session_timeout_minutes": settings.session_timeout_minutes,
                 "moored_sog_threshold_knots": settings.moored_sog_threshold_knots,
+                "moored_time_threshold_minutes": settings.moored_time_threshold_minutes,
                 "include_class_b": settings.include_class_b,
+                "vessel_watchlist": settings.vessel_watchlist,
+                "vessel_blacklist": settings.vessel_blacklist,
+                "timezone": settings.timezone,
                 "ingest_mode": settings.ingest_mode.upper(),
                 "enable_debug": settings.enable_debug,
             },
@@ -404,9 +403,12 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
             "lon_max",
             "exit_hysteresis_factor",
             "moored_sog_threshold_knots",
+            "moored_time_threshold_minutes",
             "include_class_b",
             "session_timeout_minutes",
             "vessel_watchlist",
+            "vessel_blacklist",
+            "timezone",
         }
         sys_updates = {k: payload[k] for k in sys_keys if k in payload}
         if sys_updates:
@@ -433,9 +435,12 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
                 "lon_max": settings.lon_max,
                 "exit_hysteresis_factor": settings.exit_hysteresis_factor,
                 "moored_sog_threshold_knots": settings.moored_sog_threshold_knots,
+                "moored_time_threshold_minutes": settings.moored_time_threshold_minutes,
                 "include_class_b": settings.include_class_b,
                 "session_timeout_minutes": settings.session_timeout_minutes,
                 "vessel_watchlist": settings.vessel_watchlist,
+                "vessel_blacklist": settings.vessel_blacklist,
+                "timezone": settings.timezone,
                 "ingest_mode": settings.ingest_mode.upper(),
                 "enable_debug": settings.enable_debug,
             },
@@ -444,7 +449,11 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
                 "geofence": geofence.describe(),
                 "session_timeout_minutes": settings.session_timeout_minutes,
                 "moored_sog_threshold_knots": settings.moored_sog_threshold_knots,
+                "moored_time_threshold_minutes": settings.moored_time_threshold_minutes,
                 "include_class_b": settings.include_class_b,
+                "vessel_watchlist": settings.vessel_watchlist,
+                "vessel_blacklist": settings.vessel_blacklist,
+                "timezone": settings.timezone,
                 "ingest_mode": settings.ingest_mode.upper(),
                 "enable_debug": settings.enable_debug,
             },
