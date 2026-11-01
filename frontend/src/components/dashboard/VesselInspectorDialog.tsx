@@ -1,13 +1,14 @@
 import React, { useState, useEffect } from "react";
+import { toast } from "sonner";
 import {
   Ship,
-  Compass,
   Navigation,
   Ruler,
   Clock,
   MapPin,
-  Anchor,
   Camera,
+  ThumbsDown,
+  RefreshCw,
 } from "lucide-react";
 import {
   Dialog,
@@ -24,6 +25,7 @@ import {
   formatShortTime,
   formatVesselType,
 } from "@/lib/formatters";
+import { apiUrl } from "@/lib/api";
 import type { LiveVessel } from "@/types/shipsy";
 
 interface VesselInspectorDialogProps {
@@ -39,17 +41,20 @@ export const VesselInspectorDialog: React.FC<VesselInspectorDialogProps> = ({
 }) => {
   const [activePhotoIdx, setActivePhotoIdx] = useState(0);
   const [failedPhotos, setFailedPhotos] = useState<Record<number, boolean>>({});
-  const [naturalHeight, setNaturalHeight] = useState<number | null>(null);
+  const [customPhotoUrls, setCustomPhotoUrls] = useState<string[] | null>(null);
+  const [cacheBuster, setCacheBuster] = useState<number>(0);
+  const [photoActionBusy, setPhotoActionBusy] = useState(false);
 
   useEffect(() => {
     setActivePhotoIdx(0);
     setFailedPhotos({});
-    setNaturalHeight(null);
-  }, [vessel?.mmsi]);
+    setCustomPhotoUrls(null);
+    setCacheBuster(0);
+    setPhotoActionBusy(false);
+  }, [vessel?.mmsi, open]);
 
   const handleSelectPhoto = (idx: number) => {
     setActivePhotoIdx(idx);
-    setNaturalHeight(null);
   };
 
   if (!vessel) return null;
@@ -58,43 +63,101 @@ export const VesselInspectorDialog: React.FC<VesselInspectorDialogProps> = ({
     (vessel.sog !== null && vessel.sog < 0.5) ||
     vessel.nav_status_string === "Moored";
 
-  const photoUrls =
-    vessel.photo_urls && vessel.photo_urls.length > 0
-      ? vessel.photo_urls
-      : [`/api/photos/${vessel.mmsi}/1`];
+  const basePhotoUrls =
+    customPhotoUrls !== null
+      ? customPhotoUrls
+      : vessel.photo_urls && vessel.photo_urls.length > 0
+      ? vessel.photo_urls.map((u) => (u.startsWith("http") ? u : apiUrl(u)))
+      : [apiUrl(`/api/photos/${vessel.mmsi}/1`)];
 
-  const validPhotoUrls = photoUrls.filter((_, idx) => !failedPhotos[idx]);
+  const photoUrls = basePhotoUrls.map((u) =>
+    cacheBuster
+      ? `${u}${u.includes("?") ? "&" : "?"}t=${cacheBuster}`
+      : u
+  );
+
+  const hasValidPhoto =
+    photoUrls.length > 0 && !failedPhotos[activePhotoIdx];
+
+  const handleBlacklistPhoto = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (photoActionBusy) return;
+    setPhotoActionBusy(true);
+    try {
+      const res = await fetch(
+        apiUrl(`/api/photos/${vessel.mmsi}/blacklist`),
+        { method: "POST" }
+      );
+      const data = await res.json();
+      if (!res.ok) {
+        toast.error(data.detail || "Failed to blacklist photo");
+        return;
+      }
+      const nextUrls: string[] = (data.photo_urls || []).map((u: string) =>
+        u.startsWith("http") ? u : apiUrl(u)
+      );
+      setActivePhotoIdx(0);
+      setFailedPhotos({});
+      setCacheBuster(Date.now());
+      if (nextUrls.length > 0) {
+        setCustomPhotoUrls(nextUrls);
+        toast.success("Photo blacklisted. Loaded alternative photo.");
+      } else {
+        setCustomPhotoUrls([]);
+        toast.info("Photo blacklisted. No alternative photo found.");
+      }
+    } catch (err) {
+      toast.error(String(err));
+    } finally {
+      setPhotoActionBusy(false);
+    }
+  };
+
+  const handleRefreshPhoto = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (photoActionBusy) return;
+    setPhotoActionBusy(true);
+    try {
+      const res = await fetch(
+        apiUrl(`/api/photos/${vessel.mmsi}/refresh`),
+        { method: "POST" }
+      );
+      const data = await res.json();
+      if (!res.ok) {
+        toast.error(data.detail || "Failed to refresh photo");
+        return;
+      }
+      const nextUrls: string[] = (data.photo_urls || []).map((u: string) =>
+        u.startsWith("http") ? u : apiUrl(u)
+      );
+      setActivePhotoIdx(0);
+      setFailedPhotos({});
+      setCacheBuster(Date.now());
+      if (nextUrls.length > 0) {
+        setCustomPhotoUrls(nextUrls);
+        toast.success("Found vessel photo!");
+      } else {
+        setCustomPhotoUrls([]);
+        toast.info("No photo found for this vessel.");
+      }
+    } catch (err) {
+      toast.error(String(err));
+    } finally {
+      setPhotoActionBusy(false);
+    }
+  };
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-xl p-0 overflow-hidden max-h-[92vh] flex flex-col">
-        {/* Top Photo Banner (Expanded dynamic height, never exceeding natural image height or 384px) */}
-        <div
-          className="relative w-full bg-zinc-900 border-b border-border overflow-hidden flex items-center justify-center transition-all duration-200"
-          style={{
-            height: naturalHeight
-              ? `${Math.min(naturalHeight, 384)}px`
-              : "280px",
-            maxHeight: naturalHeight
-              ? `${Math.min(naturalHeight, 384)}px`
-              : "384px",
-          }}
-        >
-          {validPhotoUrls.length > 0 ? (
+        {/* Top Photo Banner (Adapts naturally to image aspect ratio without truncating width or showing black bars) */}
+        <div className="relative w-full bg-muted border-b border-border overflow-hidden flex items-center justify-center">
+          {hasValidPhoto ? (
             <>
               <img
                 src={photoUrls[activePhotoIdx] || photoUrls[0]}
                 alt={vessel.vessel_name}
-                className="w-full h-full object-cover object-center"
-                style={{
-                  maxHeight: naturalHeight
-                    ? `${Math.min(naturalHeight, 384)}px`
-                    : "384px",
-                }}
-                onLoad={(e) => {
-                  const h = e.currentTarget.naturalHeight;
-                  if (h > 0) setNaturalHeight(h);
-                }}
+                className="w-full h-auto max-h-[52vh] sm:max-h-[400px] object-cover block"
                 onError={() =>
                   setFailedPhotos((prev) => ({
                     ...prev,
@@ -103,7 +166,7 @@ export const VesselInspectorDialog: React.FC<VesselInspectorDialogProps> = ({
                 }
               />
               {photoUrls.length > 1 && (
-                <div className="absolute bottom-3 right-3 flex items-center gap-1.5 rounded-full bg-black/75 px-2.5 py-1 backdrop-blur-md border border-white/10">
+                <div className="absolute bottom-3 left-3 flex items-center gap-1.5 rounded-full bg-background/85 px-2.5 py-1 backdrop-blur-md border border-border/80 shadow-md">
                   <Camera className="h-3 w-3 text-sky-400 mr-0.5" />
                   {photoUrls.map((_, idx) => (
                     <button
@@ -113,25 +176,55 @@ export const VesselInspectorDialog: React.FC<VesselInspectorDialogProps> = ({
                       className={`h-2 w-2 rounded-full transition-all ${
                         activePhotoIdx === idx
                           ? "bg-sky-400 w-4"
-                          : "bg-white/40 hover:bg-white/70"
+                          : "bg-muted-foreground/40 hover:bg-muted-foreground/70"
                       }`}
                       title={`Photo ${idx + 1}`}
                     />
                   ))}
                 </div>
               )}
+
+              {/* Thumbs Down Overlay Button to Blacklist & Replace Photo */}
+              <button
+                type="button"
+                onClick={handleBlacklistPhoto}
+                disabled={photoActionBusy}
+                title="Flag wrong or non-ship photo & try another"
+                aria-label="Flag wrong or non-ship photo"
+                className="absolute bottom-3 right-3 z-10 flex h-8 w-8 items-center justify-center rounded-full border border-border/80 bg-background/85 text-muted-foreground shadow-md backdrop-blur-md transition-all hover:scale-105 hover:bg-destructive hover:text-destructive-foreground hover:border-destructive focus:outline-none disabled:opacity-50"
+              >
+                {photoActionBusy ? (
+                  <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <ThumbsDown className="h-3.5 w-3.5" />
+                )}
+              </button>
             </>
           ) : (
-            <div className="flex h-56 w-full flex-col items-center justify-center gap-2 bg-gradient-to-br from-sky-500/10 via-zinc-900 to-emerald-500/10 text-muted-foreground">
+            <div className="relative flex h-48 sm:h-56 w-full flex-col items-center justify-center gap-2 bg-gradient-to-br from-sky-500/10 via-muted to-emerald-500/10 text-muted-foreground">
               <Ship className="h-10 w-10 text-sky-400/50" />
               <span className="text-xs font-mono">
                 MMSI {vessel.mmsi} • Telemetry View
               </span>
+
+              {/* Refresh Overlay Button to Re-attempt Photo Search */}
+              <button
+                type="button"
+                onClick={handleRefreshPhoto}
+                disabled={photoActionBusy}
+                title="Retry photo search"
+                aria-label="Retry photo search"
+                className="absolute bottom-3 right-3 z-10 flex h-8 w-8 items-center justify-center rounded-full border border-border/80 bg-background/85 text-muted-foreground shadow-md backdrop-blur-md transition-all hover:scale-105 hover:bg-accent hover:text-foreground focus:outline-none disabled:opacity-50"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${photoActionBusy ? "animate-spin text-sky-400" : ""}`}
+                />
+              </button>
             </div>
           )}
 
           {/* Overlay Status Pill */}
-          <div className="absolute left-4 top-4 flex items-center gap-2">
+          <div className="absolute left-3.5 top-3.5 pr-12 flex flex-wrap items-center gap-1.5">
             {isMoored ? (
               <Badge variant="moored" className="shadow-md backdrop-blur-md">
                 ⚓ Moored ({formatDuration(vessel.moored_seconds)})

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, useCallback } from "react";
+import { wsUrl as getWsUrl } from "@/lib/api";
 import type {
   LiveSnapshot,
   LiveVessel,
@@ -28,11 +29,10 @@ export function useLiveWebSocket(options: UseLiveWsOptions = {}) {
     }
 
     try {
-      const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-      const wsUrl = `${protocol}//${window.location.host}/ws/live`;
+      const socketUrl = getWsUrl("/ws/live");
       setWsStatus(attemptRef.current > 0 ? "reconnecting" : "connecting");
 
-      const ws = new WebSocket(wsUrl);
+      const ws = new WebSocket(socketUrl);
       wsRef.current = ws;
 
       ws.onopen = () => {

@@ -61,9 +61,21 @@ CREATE TABLE IF NOT EXISTS vessel_photos (
     file_path TEXT NOT NULL,
     file_size_bytes INTEGER NOT NULL DEFAULT 0,
     source TEXT NOT NULL DEFAULT 'unknown',
+    source_url TEXT,
+    image_hash TEXT,
     created_at TEXT NOT NULL,
     PRIMARY KEY (mmsi, photo_index)
 );
+
+CREATE TABLE IF NOT EXISTS blacklisted_photos (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    mmsi INTEGER NOT NULL,
+    image_hash TEXT NOT NULL UNIQUE,
+    source_url TEXT,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_blacklisted_photos_mmsi ON blacklisted_photos(mmsi);
 """
 
 
@@ -142,6 +154,15 @@ class Database:
         await self._conn.execute("PRAGMA journal_mode=WAL;")
         await self._conn.execute("PRAGMA synchronous=NORMAL;")
         await self._conn.executescript(SCHEMA_SQL)
+        # Ensure new columns exist on existing vessel_photos tables
+        for col_sql in (
+            "ALTER TABLE vessel_photos ADD COLUMN source_url TEXT;",
+            "ALTER TABLE vessel_photos ADD COLUMN image_hash TEXT;",
+        ):
+            try:
+                await self._conn.execute(col_sql)
+            except Exception:  # noqa: BLE001
+                pass
         await self._conn.execute(
             """
             UPDATE transits
@@ -862,18 +883,22 @@ class Database:
         file_path: str,
         file_size_bytes: int,
         source: str = "shipspotting",
+        source_url: str | None = None,
+        image_hash: str | None = None,
     ) -> None:
         """Record or update metadata for a stored vessel photo."""
         now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         await self.conn.execute(
             """
             INSERT INTO vessel_photos (
-                mmsi, photo_index, file_path, file_size_bytes, source, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?)
+                mmsi, photo_index, file_path, file_size_bytes, source, source_url, image_hash, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(mmsi, photo_index) DO UPDATE SET
                 file_path = excluded.file_path,
                 file_size_bytes = excluded.file_size_bytes,
                 source = excluded.source,
+                source_url = excluded.source_url,
+                image_hash = excluded.image_hash,
                 created_at = excluded.created_at
             """,
             (
@@ -882,8 +907,32 @@ class Database:
                 str(file_path),
                 int(file_size_bytes),
                 str(source),
+                source_url,
+                image_hash,
                 now_iso,
             ),
+        )
+        await self.conn.commit()
+
+    async def get_vessel_photo_record(
+        self, mmsi: int, photo_index: int = 1
+    ) -> dict[str, Any] | None:
+        """Return the stored vessel_photos row for (mmsi, photo_index) if present."""
+        cur = await self.conn.execute(
+            """
+            SELECT mmsi, photo_index, file_path, file_size_bytes, source, source_url, image_hash, created_at
+            FROM vessel_photos
+            WHERE mmsi = ? AND photo_index = ?
+            """,
+            (int(mmsi), int(photo_index)),
+        )
+        row = await cur.fetchone()
+        return dict(row) if row else None
+
+    async def delete_vessel_photos_for_mmsi(self, mmsi: int) -> None:
+        """Remove stored photo metadata for a specific MMSI."""
+        await self.conn.execute(
+            "DELETE FROM vessel_photos WHERE mmsi = ?;", (int(mmsi),)
         )
         await self.conn.commit()
 
@@ -891,6 +940,57 @@ class Database:
         """Remove all rows from vessel_photos."""
         await self.conn.execute("DELETE FROM vessel_photos;")
         await self.conn.commit()
+
+    async def add_blacklisted_photo(
+        self, mmsi: int, image_hash: str, source_url: str | None = None
+    ) -> None:
+        """Add a rejected vessel photo hash (and optional source URL) to the persistent blacklist."""
+        now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        await self.conn.execute(
+            """
+            INSERT INTO blacklisted_photos (mmsi, image_hash, source_url, created_at)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(image_hash) DO UPDATE SET
+                mmsi = excluded.mmsi,
+                source_url = COALESCE(excluded.source_url, blacklisted_photos.source_url),
+                created_at = excluded.created_at
+            """,
+            (int(mmsi), str(image_hash), source_url, now_iso),
+        )
+        await self.conn.commit()
+
+    async def get_blacklisted_photos(self) -> tuple[set[str], set[str]]:
+        """Return (blacklisted_hashes, blacklisted_urls) across all blacklisted ship photos."""
+        cur = await self.conn.execute(
+            "SELECT image_hash, source_url FROM blacklisted_photos;"
+        )
+        rows = await cur.fetchall()
+        hashes: set[str] = set()
+        urls: set[str] = set()
+        for r in rows:
+            if r["image_hash"]:
+                hashes.add(str(r["image_hash"]))
+            if r["source_url"]:
+                urls.add(str(r["source_url"]))
+        return hashes, urls
+
+    async def get_blacklisted_photos_count(self) -> int:
+        """Return total number of blacklisted ship photos."""
+        try:
+            cur = await self.conn.execute(
+                "SELECT COUNT(*) AS count FROM blacklisted_photos;"
+            )
+            row = await cur.fetchone()
+            return int(row["count"] or 0) if row else 0
+        except Exception:  # noqa: BLE001
+            return 0
+
+    async def clear_blacklisted_photos(self) -> int:
+        """Clear all entries from blacklisted_photos and return the number of rows removed."""
+        count = await self.get_blacklisted_photos_count()
+        await self.conn.execute("DELETE FROM blacklisted_photos;")
+        await self.conn.commit()
+        return count
 
     async def get_system_settings(self) -> dict[str, Any]:
         """Return persistent system and geofencing configuration from app_settings."""

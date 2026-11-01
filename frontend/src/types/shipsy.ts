@@ -340,6 +340,7 @@ export interface SettingsResponse {
     total_bytes: number;
     total_size_human: string;
     photos_dir: string;
+    blacklisted_count?: number;
   };
   database?: {
     total_records: number;

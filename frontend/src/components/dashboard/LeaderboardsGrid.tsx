@@ -18,6 +18,7 @@ import {
   CardTitle,
   CardContent,
 } from "@/components/ui/card";
+import { apiUrl } from "@/lib/api";
 import {
   Table,
   TableHeader,
@@ -112,7 +113,7 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
       ping_count: 1,
       ship_length: length,
       photo_urls: [
-        `/api/photos/${mmsi}/1`,
+        apiUrl(`/api/photos/${mmsi}/1`),
       ],
     });
   };

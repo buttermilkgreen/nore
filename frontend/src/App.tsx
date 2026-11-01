@@ -10,6 +10,7 @@ import { SettingsView } from "@/components/settings/SettingsView";
 import { useDashboardData } from "@/hooks/use-dashboard-data";
 import { useTheme } from "@/hooks/use-theme";
 import { setActiveTimezone } from "@/lib/formatters";
+import { getBasePath } from "@/lib/api";
 
 export function App() {
   const { theme, toggleTheme } = useTheme();
@@ -28,7 +29,7 @@ export function App() {
   const [activeView, setActiveView] = useState<"dashboard" | "settings">(() => {
     if (
       typeof window !== "undefined" &&
-      window.location.pathname.startsWith("/settings")
+      window.location.pathname.endsWith("/settings")
     ) {
       return "settings";
     }
@@ -39,7 +40,8 @@ export function App() {
 
   const handleNavigate = (view: "dashboard" | "settings") => {
     setActiveView(view);
-    const nextUrl = view === "settings" ? "/settings" : "/";
+    const base = getBasePath();
+    const nextUrl = view === "settings" ? `${base}/settings` : (base || "/");
     if (window.location.pathname !== nextUrl) {
       window.history.pushState({}, "", nextUrl);
     }
@@ -47,7 +49,7 @@ export function App() {
 
   useEffect(() => {
     const onPopState = () => {
-      if (window.location.pathname.startsWith("/settings")) {
+      if (window.location.pathname.endsWith("/settings")) {
         setActiveView("settings");
       } else {
         setActiveView("dashboard");
@@ -64,13 +66,6 @@ export function App() {
       "Europe/London";
     setActiveTimezone(tz);
   }, [settingsData]);
-
-  const liveCount = live?.count ?? counts?.currently_in_view ?? 0;
-  const peakConcurrent = Math.max(
-    live?.peak_concurrent_session ?? 0,
-    leaderboards?.peak_concurrency?.all_time_peak ?? 0,
-    liveCount
-  );
 
   return (
     <div className="min-h-screen pb-14 w-full max-w-full overflow-x-hidden">
@@ -100,13 +95,9 @@ export function App() {
       <main className="mx-auto max-w-[1400px] w-full min-w-0 max-w-full space-y-6 px-3 pt-4 sm:px-6 sm:pt-6">
         {activeView === "dashboard" ? (
           <>
-            <MetricsGrid
-              liveCount={liveCount}
-              peakConcurrent={peakConcurrent}
-              counts={counts}
-            />
-
             <LiveVesselsPanel live={live} />
+
+            <MetricsGrid counts={counts} />
 
             <LeaderboardsGrid leaderboards={leaderboards} />
 

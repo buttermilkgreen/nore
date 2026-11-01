@@ -286,6 +286,18 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
 
         return report
 
+    async def _lookup_vessel_meta(mmsi: int) -> dict[str, Any]:
+        """Look up metadata for an MMSI from active sessions or SQLite history."""
+        if mmsi in tracker.active_transits:
+            s = tracker.active_transits[mmsi]
+            return {
+                "imo_number": s.imo_number,
+                "vessel_name": s.vessel_name,
+                "vessel_type": s.vessel_type,
+                "ship_length": s.ship_length,
+            }
+        return await database.lookup_vessel_metadata(mmsi)
+
     @app.get("/api/photos/{mmsi}/{index}")
     async def get_vessel_photo(mmsi: int, index: int = 1) -> FileResponse:
         """Serve locally cached image for a vessel (/data/photos/<mmsi>/<index>)."""
@@ -294,19 +306,9 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
         file_path = photo_manager.find_photo_file(mmsi, idx, is_debug=is_dbg)
         if file_path is None and idx != 1:
             file_path = photo_manager.find_photo_file(mmsi, 1, is_debug=is_dbg)
-        if file_path is None:
+        if file_path is None and not photo_manager.has_resolved_photos(mmsi, is_debug=is_dbg):
             # Look up metadata from active session or DB and generate/fetch immediately
-            meta: dict[str, Any] = {}
-            if mmsi in tracker.active_transits:
-                s = tracker.active_transits[mmsi]
-                meta = {
-                    "imo_number": s.imo_number,
-                    "vessel_name": s.vessel_name,
-                    "vessel_type": s.vessel_type,
-                    "ship_length": s.ship_length,
-                }
-            else:
-                meta = await database.lookup_vessel_metadata(mmsi)
+            meta = await _lookup_vessel_meta(mmsi)
             is_dbg = photo_manager.is_debug_vessel(mmsi, meta.get("vessel_name"))
             await photo_manager.ensure_photos_for_vessel(
                 mmsi=mmsi,
@@ -329,7 +331,69 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
             ".svg": "image/svg+xml",
         }
         media_type = media_map.get(file_path.suffix.lower(), "application/octet-stream")
-        return FileResponse(path=str(file_path), media_type=media_type)
+        return FileResponse(
+            path=str(file_path),
+            media_type=media_type,
+            headers={"Cache-Control": "no-cache"},
+        )
+
+    @app.post("/api/photos/{mmsi}/blacklist")
+    async def blacklist_vessel_photo_api(mmsi: int) -> dict[str, Any]:
+        """Blacklist the current photo for `mmsi` and attempt to fetch an alternative photo."""
+        meta = await _lookup_vessel_meta(mmsi)
+        is_dbg = photo_manager.is_debug_vessel(mmsi, meta.get("vessel_name"))
+        urls = await photo_manager.reject_and_replace_photo(
+            mmsi=mmsi,
+            imo_number=meta.get("imo_number"),
+            vessel_name=meta.get("vessel_name"),
+            vessel_type=meta.get("vessel_type"),
+            ship_length=meta.get("ship_length"),
+            is_debug=is_dbg,
+        )
+        stats = await photo_manager.get_library_stats_async()
+        return {
+            "status": "ok",
+            "mmsi": int(mmsi),
+            "has_photo": len(urls) > 0,
+            "photo_urls": urls,
+            "blacklisted_count": stats.get("blacklisted_count", 0),
+            "photo_library": stats,
+        }
+
+    @app.post("/api/photos/{mmsi}/refresh")
+    async def refresh_vessel_photo_api(mmsi: int) -> dict[str, Any]:
+        """Re-attempt photo search for `mmsi`, excluding any blacklisted photos."""
+        meta = await _lookup_vessel_meta(mmsi)
+        is_dbg = photo_manager.is_debug_vessel(mmsi, meta.get("vessel_name"))
+        urls = await photo_manager.refresh_vessel_photo(
+            mmsi=mmsi,
+            imo_number=meta.get("imo_number"),
+            vessel_name=meta.get("vessel_name"),
+            vessel_type=meta.get("vessel_type"),
+            ship_length=meta.get("ship_length"),
+            is_debug=is_dbg,
+        )
+        stats = await photo_manager.get_library_stats_async()
+        return {
+            "status": "ok",
+            "mmsi": int(mmsi),
+            "has_photo": len(urls) > 0,
+            "photo_urls": urls,
+            "blacklisted_count": stats.get("blacklisted_count", 0),
+            "photo_library": stats,
+        }
+
+    @app.post("/api/photos/blacklist/clear")
+    async def clear_photo_blacklist_api() -> dict[str, Any]:
+        """Clear all blacklisted ship photos so previously rejected images can be searched again."""
+        cleared = await photo_manager.clear_blacklist()
+        stats = await photo_manager.get_library_stats_async()
+        return {
+            "status": "ok",
+            "cleared": cleared,
+            "photo_library": stats,
+            "message": f"Cleared {cleared} blacklisted ship photo(s).",
+        }
 
     @app.get("/api/settings")
     async def get_settings_api() -> dict[str, Any]:
@@ -337,7 +401,7 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
         ui_settings = await database.get_ui_settings()
         return {
             "ui_settings": ui_settings,
-            "photo_library": photo_manager.get_library_stats(),
+            "photo_library": await photo_manager.get_library_stats_async(),
             "database": await database.get_database_stats(),
             "config": {
                 "geofence_mode": settings.geofence_mode,
@@ -457,7 +521,7 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
                 "ingest_mode": settings.ingest_mode.upper(),
                 "enable_debug": settings.enable_debug,
             },
-            "photo_library": photo_manager.get_library_stats(),
+            "photo_library": await photo_manager.get_library_stats_async(),
         }
 
     @app.post("/api/system/restart")
@@ -580,7 +644,7 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
             )
             processed += 1
 
-        stats = photo_manager.get_library_stats()
+        stats = await photo_manager.get_library_stats_async()
         return {
             "status": "ok",
             "vessels_processed": processed,
@@ -592,7 +656,7 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
     async def purge_photos_api() -> dict[str, Any]:
         """Delete all cached vessel photos from disk and reset vessel_photos table."""
         deleted = await photo_manager.purge_all_photos()
-        stats = photo_manager.get_library_stats()
+        stats = await photo_manager.get_library_stats_async()
         return {
             "status": "ok",
             "deleted_files": deleted,

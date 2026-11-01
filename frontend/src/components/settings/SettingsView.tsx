@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from "react";
 import { toast } from "sonner";
+import { apiUrl } from "@/lib/api";
 import {
   MapPin,
   Camera,
@@ -150,7 +151,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         payload.lon_max = lonMax ? parseFloat(lonMax) : null;
       }
 
-      const res = await fetch("/api/settings", {
+      const res = await fetch(apiUrl("/api/settings"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
@@ -174,7 +175,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const runDebugAction = async (action: string, extra: Record<string, unknown> = {}) => {
     setActionBusy(true);
     try {
-      const res = await fetch("/api/debug/action", {
+      const res = await fetch(apiUrl("/api/debug/action"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action, ...extra }),
@@ -197,7 +198,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const handleBackfillPhotos = async () => {
     setActionBusy(true);
     try {
-      const res = await fetch("/api/photos/backfill", { method: "POST" });
+      const res = await fetch(apiUrl("/api/photos/backfill"), { method: "POST" });
       const data = await res.json();
       if (!res.ok) toast.error(data.detail || "Backfill failed");
       else {
@@ -215,7 +216,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const handlePurgePhotos = async () => {
     setActionBusy(true);
     try {
-      const res = await fetch("/api/photos/purge", { method: "POST" });
+      const res = await fetch(apiUrl("/api/photos/purge"), { method: "POST" });
       const data = await res.json();
       if (!res.ok) toast.error(data.detail || "Purge failed");
       else {
@@ -229,11 +230,31 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
   };
 
+  // Clear photo blacklist
+  const handleClearPhotoBlacklist = async () => {
+    setActionBusy(true);
+    try {
+      const res = await fetch(apiUrl("/api/photos/blacklist/clear"), {
+        method: "POST",
+      });
+      const data = await res.json();
+      if (!res.ok) toast.error(data.detail || "Failed to clear photo blacklist");
+      else {
+        toast.success(data.message || "Cleared blacklisted ship photos");
+        onRefresh();
+      }
+    } catch (err) {
+      toast.error(String(err));
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
   // Restart server
   const handleRestart = async () => {
     setRestarting(true);
     try {
-      await fetch("/api/system/restart", { method: "POST" });
+      await fetch(apiUrl("/api/system/restart"), { method: "POST" });
       toast.info("Shipsy server is restarting. Automatically reconnecting...");
     } catch {
       toast.info("Restart command sent. Waiting for Shipsy to reconnect...");
@@ -246,7 +267,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     const interval = setInterval(async () => {
       attempts++;
       try {
-        const res = await fetch("/api/health", { cache: "no-store" });
+        const res = await fetch(apiUrl("/api/health"), { cache: "no-store" });
         if (res.ok) {
           clearInterval(interval);
           toast.success("Shipsy is back online! Refreshing dashboard...");
@@ -877,7 +898,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </div>
                 </div>
                 <Badge variant="outline" className="font-mono text-[11px] shrink-0">
-                  {timezone === "Europe/London" ? "London (GMT)" : timezone.split("/").pop()} • Shipsy v{settingsData?.system?.version || "1.0.4"}
+                  {timezone === "Europe/London" ? "London (GMT)" : timezone.split("/").pop()} • Shipsy v{settingsData?.system?.version || "1.0.5"}
                 </Badge>
               </div>
             </AccordionTrigger>
@@ -892,7 +913,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <div>
                     <div className="text-[10px] uppercase text-muted-foreground">Version</div>
                     <div className="text-sm sm:text-base font-bold text-foreground mt-0.5">
-                      v{settingsData?.system?.version || "1.0.4"}
+                      v{settingsData?.system?.version || "1.0.5"}
                     </div>
                   </div>
                   <div>
@@ -919,7 +940,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
 
               {/* Photo Library Information & Storage Grid */}
-              <div className="space-y-2 border-t border-border/60 pt-4">
+              <div className="space-y-3 border-t border-border/60 pt-4">
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-1.5 text-xs font-semibold text-muted-foreground uppercase tracking-wider">
                     <Camera className="h-3.5 w-3.5 text-emerald-400" />
@@ -929,7 +950,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     {photoStats?.total_images || 0} images stored
                   </span>
                 </div>
-                <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 rounded-lg border border-border/70 bg-card p-4 font-mono text-xs">
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-5 rounded-lg border border-border/70 bg-card p-4 font-mono text-xs">
                   <div>
                     <div className="text-[10px] uppercase text-muted-foreground">Cached Images</div>
                     <div className="text-sm sm:text-base font-bold text-foreground mt-0.5">
@@ -943,17 +964,40 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     </div>
                   </div>
                   <div>
+                    <div className="text-[10px] uppercase text-muted-foreground">Blacklisted Photos</div>
+                    <div className="text-sm sm:text-base font-bold text-amber-400 mt-0.5">
+                      {photoStats?.blacklisted_count || 0}
+                    </div>
+                  </div>
+                  <div>
                     <div className="text-[10px] uppercase text-muted-foreground">Photo Storage</div>
                     <div className="text-sm sm:text-base font-bold text-emerald-400 mt-0.5">
                       {photoStats?.total_size_human || "0 B"}
                     </div>
                   </div>
-                  <div>
+                  <div className="col-span-2 sm:col-span-1">
                     <div className="text-[10px] uppercase text-muted-foreground">Directory</div>
                     <div className="truncate text-xs text-muted-foreground mt-1" title={photoStats?.photos_dir}>
                       {photoStats?.photos_dir || "/data/photos"}
                     </div>
                   </div>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/60 bg-card/60 px-3.5 py-2.5">
+                  <div className="text-xs text-muted-foreground">
+                    Blacklisted ship photos are excluded when searching for replacement images. Clear the blacklist if a photo was flagged in error.
+                  </div>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={actionBusy || (photoStats?.blacklisted_count || 0) === 0}
+                    onClick={handleClearPhotoBlacklist}
+                    className="gap-1.5 text-xs h-8 shrink-0"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5 text-amber-400" />
+                    <span>
+                      Clear Blacklist ({photoStats?.blacklisted_count || 0})
+                    </span>
+                  </Button>
                 </div>
               </div>
 

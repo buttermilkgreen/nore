@@ -1684,6 +1684,115 @@ class TestShipsyCore(unittest.IsolatedAsyncioTestCase):
                 if db._conn:
                     await db.close()
 
+    async def test_photo_blacklist_replace_and_clear_lifecycle(self) -> None:
+        """Verify thumbs-down blacklists the current photo, loads alternatives, falls back to empty, and restores after clear."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = str(Path(tmpdir) / "test_photo_bl.db")
+            photos_dir = str(Path(tmpdir) / "photos")
+            db = Database(db_path)
+            await db.connect()
+            try:
+                pm = PhotoManager(db, photos_dir=photos_dir)
+                mmsi = 235081100
+                pm.mark_debug_vessel(mmsi)
+
+                # 1. Initial photo generation (Angle 1 SVG card)
+                urls_1 = await pm.ensure_photos_for_vessel(
+                    mmsi=mmsi,
+                    imo_number="9460887",
+                    vessel_name="SEVERN SPIRIT",
+                    vessel_type="Passenger Ship",
+                    ship_length=213,
+                    allow_network=False,
+                    is_debug=True,
+                )
+                self.assertEqual(len(urls_1), 1)
+                file_1 = pm.find_photo_file(mmsi, 1, is_debug=True)
+                self.assertIsNotNone(file_1)
+                bytes_1 = file_1.read_bytes()  # type: ignore[union-attr]
+                self.assertIn(b"CAM 01", bytes_1)
+
+                # 2. Reject #1 -> blacklists Angle 1 and automatically fetches Angle 2
+                urls_2 = await pm.reject_and_replace_photo(
+                    mmsi=mmsi,
+                    imo_number="9460887",
+                    vessel_name="SEVERN SPIRIT",
+                    vessel_type="Passenger Ship",
+                    ship_length=213,
+                    allow_network=False,
+                    is_debug=True,
+                )
+                self.assertEqual(len(urls_2), 1)
+                self.assertEqual(await db.get_blacklisted_photos_count(), 1)
+                file_2 = pm.find_photo_file(mmsi, 1, is_debug=True)
+                self.assertIsNotNone(file_2)
+                bytes_2 = file_2.read_bytes()  # type: ignore[union-attr]
+                self.assertIn(b"CAM 02", bytes_2)
+
+                # 3. Reject #2 -> blacklists Angle 2 and automatically fetches Angle 3
+                urls_3 = await pm.reject_and_replace_photo(
+                    mmsi=mmsi,
+                    imo_number="9460887",
+                    vessel_name="SEVERN SPIRIT",
+                    vessel_type="Passenger Ship",
+                    ship_length=213,
+                    allow_network=False,
+                    is_debug=True,
+                )
+                self.assertEqual(len(urls_3), 1)
+                self.assertEqual(await db.get_blacklisted_photos_count(), 2)
+                file_3 = pm.find_photo_file(mmsi, 1, is_debug=True)
+                self.assertIsNotNone(file_3)
+                bytes_3 = file_3.read_bytes()  # type: ignore[union-attr]
+                self.assertIn(b"CAM 03", bytes_3)
+
+                # 4. Reject #3 -> all 3 candidates are now blacklisted -> returns empty list (placeholder state)
+                urls_none = await pm.reject_and_replace_photo(
+                    mmsi=mmsi,
+                    imo_number="9460887",
+                    vessel_name="SEVERN SPIRIT",
+                    vessel_type="Passenger Ship",
+                    ship_length=213,
+                    allow_network=False,
+                    is_debug=True,
+                )
+                self.assertEqual(urls_none, [])
+                self.assertEqual(await db.get_blacklisted_photos_count(), 3)
+                self.assertIsNone(pm.find_photo_file(mmsi, 1, is_debug=True))
+
+                # 5. Refresh while still blacklisted -> still returns empty list
+                urls_still_none = await pm.refresh_vessel_photo(
+                    mmsi=mmsi,
+                    imo_number="9460887",
+                    vessel_name="SEVERN SPIRIT",
+                    vessel_type="Passenger Ship",
+                    ship_length=213,
+                    allow_network=False,
+                    is_debug=True,
+                )
+                self.assertEqual(urls_still_none, [])
+
+                # 6. Clear blacklist and refresh -> Angle 1 photo is restored!
+                cleared = await pm.clear_blacklist()
+                self.assertEqual(cleared, 3)
+                self.assertEqual(await db.get_blacklisted_photos_count(), 0)
+
+                urls_restored = await pm.refresh_vessel_photo(
+                    mmsi=mmsi,
+                    imo_number="9460887",
+                    vessel_name="SEVERN SPIRIT",
+                    vessel_type="Passenger Ship",
+                    ship_length=213,
+                    allow_network=False,
+                    is_debug=True,
+                )
+                self.assertEqual(len(urls_restored), 1)
+                file_restored = pm.find_photo_file(mmsi, 1, is_debug=True)
+                self.assertIsNotNone(file_restored)
+                self.assertIn(b"CAM 01", file_restored.read_bytes())  # type: ignore[union-attr]
+            finally:
+                await db.close()
+
 
 
 if __name__ == "__main__":

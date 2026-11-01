@@ -23,6 +23,7 @@ import {
   formatShortTime,
   formatVesselType,
 } from "@/lib/formatters";
+import { apiUrl } from "@/lib/api";
 import type { CompletedTransit, LiveVessel, RecentTransitsResponse } from "@/types/shipsy";
 
 interface RecentTransitsPanelProps {
@@ -119,7 +120,7 @@ export const RecentTransitsPanel: React.FC<RecentTransitsPanelProps> = ({
       imo_number: t.imo_number,
       ship_length: t.ship_length,
       photo_urls: t.photo_urls || [
-        `/api/photos/${t.mmsi}/1`,
+        apiUrl(`/api/photos/${t.mmsi}/1`),
       ],
     });
   };

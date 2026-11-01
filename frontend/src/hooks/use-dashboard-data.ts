@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from "react";
 import { toast } from "sonner";
 import { useLiveWebSocket } from "@/hooks/use-live-ws";
+import { apiUrl } from "@/lib/api";
 import type {
   LiveSnapshot,
   LiveVessel,
@@ -28,10 +29,10 @@ export function useDashboardData() {
     if (!silent) setIsRefreshing(true);
     try {
       const [liveRes, countsRes, lbRes, recentRes] = await Promise.all([
-        fetch("/api/live"),
-        fetch("/api/stats/counts"),
-        fetch("/api/stats/leaderboards"),
-        fetch("/api/transits/recent?limit=50"),
+        fetch(apiUrl("/api/live")),
+        fetch(apiUrl("/api/stats/counts")),
+        fetch(apiUrl("/api/stats/leaderboards")),
+        fetch(apiUrl("/api/transits/recent?limit=50")),
       ]);
 
       if (liveRes.ok) {
@@ -60,7 +61,7 @@ export function useDashboardData() {
 
   const fetchSettings = useCallback(async () => {
     try {
-      const res = await fetch("/api/settings");
+      const res = await fetch(apiUrl("/api/settings"));
       if (res.ok) {
         const data = (await res.json()) as SettingsResponse;
         setSettingsData(data);

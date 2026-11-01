@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback } from "react";
+import { toast } from "sonner";
 import {
   X,
   ChevronLeft,
@@ -9,6 +10,8 @@ import {
   Ruler,
   Clock,
   RotateCcw,
+  ThumbsDown,
+  RefreshCw,
 } from "lucide-react";
 import {
   Dialog,
@@ -18,6 +21,7 @@ import {
 } from "@/components/ui/dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { apiUrl } from "@/lib/api";
 import {
   formatDuration,
   formatShortTime,
@@ -40,7 +44,9 @@ export const DailyReportModal: React.FC<DailyReportModalProps> = ({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [slideIdx, setSlideIdx] = useState(0);
-  const [heroNaturalHeight, setHeroNaturalHeight] = useState<number | null>(null);
+  const [failedHeroMmsis, setFailedHeroMmsis] = useState<Record<number, boolean>>({});
+  const [cacheBusters, setCacheBusters] = useState<Record<number, number>>({});
+  const [photoActionBusy, setPhotoActionBusy] = useState(false);
   const [showFullRunningOrder, setShowFullRunningOrder] = useState(false);
   const [touchStartX, setTouchStartX] = useState<number | null>(null);
 
@@ -48,7 +54,7 @@ export const DailyReportModal: React.FC<DailyReportModalProps> = ({
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch("/api/report/daily");
+      const res = await fetch(apiUrl("/api/report/daily"));
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const json = (await res.json()) as DailyReportResponse;
       setData(json);
@@ -101,8 +107,66 @@ export const DailyReportModal: React.FC<DailyReportModalProps> = ({
     slideIdx < ships.length ? ships[slideIdx] : undefined;
 
   useEffect(() => {
-    setHeroNaturalHeight(null);
+    setPhotoActionBusy(false);
   }, [slideIdx]);
+
+  const handleBlacklistHeroPhoto = async (mmsi: number, e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (photoActionBusy) return;
+    setPhotoActionBusy(true);
+    try {
+      const res = await fetch(apiUrl(`/api/photos/${mmsi}/blacklist`), {
+        method: "POST",
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        toast.error(json.detail || "Failed to blacklist photo");
+        return;
+      }
+      const nextUrls: string[] = json.photo_urls || [];
+      setCacheBusters((prev) => ({ ...prev, [mmsi]: Date.now() }));
+      if (nextUrls.length > 0) {
+        setFailedHeroMmsis((prev) => ({ ...prev, [mmsi]: false }));
+        toast.success("Photo blacklisted. Loaded alternative photo.");
+      } else {
+        setFailedHeroMmsis((prev) => ({ ...prev, [mmsi]: true }));
+        toast.info("Photo blacklisted. No alternative photo found.");
+      }
+    } catch (err) {
+      toast.error(String(err));
+    } finally {
+      setPhotoActionBusy(false);
+    }
+  };
+
+  const handleRefreshHeroPhoto = async (mmsi: number, e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (photoActionBusy) return;
+    setPhotoActionBusy(true);
+    try {
+      const res = await fetch(apiUrl(`/api/photos/${mmsi}/refresh`), {
+        method: "POST",
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        toast.error(json.detail || "Failed to refresh photo");
+        return;
+      }
+      const nextUrls: string[] = json.photo_urls || [];
+      setCacheBusters((prev) => ({ ...prev, [mmsi]: Date.now() }));
+      if (nextUrls.length > 0) {
+        setFailedHeroMmsis((prev) => ({ ...prev, [mmsi]: false }));
+        toast.success("Found vessel photo!");
+      } else {
+        setFailedHeroMmsis((prev) => ({ ...prev, [mmsi]: true }));
+        toast.info("No photo found for this vessel.");
+      }
+    } catch (err) {
+      toast.error(String(err));
+    } finally {
+      setPhotoActionBusy(false);
+    }
+  };
 
   const nextSlide = useCallback(() => {
     if (slideIdx < totalSlides - 1) {
@@ -181,14 +245,14 @@ export const DailyReportModal: React.FC<DailyReportModalProps> = ({
               </DialogDescription>
             </div>
 
-            {/* Exactly ONE round X close icon */}
+            {/* Prominent circular X close button */}
             <button
               type="button"
               onClick={() => onOpenChange(false)}
-              className="flex h-7 w-7 items-center justify-center rounded-full bg-muted hover:bg-muted/80 text-muted-foreground hover:text-foreground transition-colors focus:outline-none"
+              className="flex h-8 w-8 items-center justify-center rounded-full border border-border/80 bg-background/85 text-foreground shadow-md backdrop-blur-md transition-all hover:scale-105 hover:bg-background focus:outline-none"
               aria-label="Close"
             >
-              <X className="h-4 w-4" />
+              <X className="h-4 w-4 stroke-[2.25]" />
             </button>
           </div>
         </div>
@@ -292,7 +356,7 @@ export const DailyReportModal: React.FC<DailyReportModalProps> = ({
                   (item: DailyReportShip, idx: number) => {
                     const inStory = Boolean(item.in_story);
                     const photoUrl =
-                      item.photo_urls?.[0] || `/api/photos/${item.mmsi}/1`;
+                      item.photo_urls?.[0] || apiUrl(`/api/photos/${item.mmsi}/1`);
                     const passCount = item.transit_count_today || 1;
                     const timeStr = formatShortTime(
                       item.first_start_time || item.start_time
@@ -399,35 +463,68 @@ export const DailyReportModal: React.FC<DailyReportModalProps> = ({
             /* SINGLE FEATURED SHIP SLIDE                                     */
             /* ============================================================== */
             <div className="flex flex-col">
-              {/* Ship Hero Photo (Dynamic height, never exceeding natural height or 340px) */}
-              <div
-                className="relative w-full bg-muted overflow-hidden border-b border-border flex items-center justify-center transition-all duration-200"
-                style={{
-                  height: heroNaturalHeight
-                    ? `${Math.min(heroNaturalHeight, 340)}px`
-                    : "260px",
-                  maxHeight: heroNaturalHeight
-                    ? `${Math.min(heroNaturalHeight, 340)}px`
-                    : "340px",
-                }}
-              >
-                <img
-                  src={`/api/photos/${currentShip.mmsi}/1`}
-                  alt={currentShip.vessel_name}
-                  className="w-full h-full object-cover object-center"
-                  style={{
-                    maxHeight: heroNaturalHeight
-                      ? `${Math.min(heroNaturalHeight, 340)}px`
-                      : "340px",
-                  }}
-                  onLoad={(e) => {
-                    const h = e.currentTarget.naturalHeight;
-                    if (h > 0) setHeroNaturalHeight(h);
-                  }}
-                  onError={(e) => {
-                    e.currentTarget.style.display = "none";
-                  }}
-                />
+              {/* Ship Hero Photo (Adapts naturally to image aspect ratio without truncating width or showing black bars) */}
+              <div className="relative w-full bg-muted overflow-hidden border-b border-border flex items-center justify-center">
+                {!failedHeroMmsis[currentShip.mmsi] ? (
+                  <>
+                    <img
+                      src={
+                        apiUrl(`/api/photos/${currentShip.mmsi}/1`) +
+                        (cacheBusters[currentShip.mmsi]
+                          ? `?t=${cacheBusters[currentShip.mmsi]}`
+                          : "")
+                      }
+                      alt={currentShip.vessel_name}
+                      className="w-full h-auto max-h-[48vh] sm:max-h-[360px] object-cover block"
+                      onError={() => {
+                        setFailedHeroMmsis((prev) => ({
+                          ...prev,
+                          [currentShip.mmsi]: true,
+                        }));
+                      }}
+                    />
+
+                    {/* Thumbs Down Overlay Button */}
+                    <button
+                      type="button"
+                      onClick={(e) => handleBlacklistHeroPhoto(currentShip.mmsi, e)}
+                      disabled={photoActionBusy}
+                      title="Flag wrong or non-ship photo & try another"
+                      aria-label="Flag wrong or non-ship photo"
+                      className="absolute bottom-3 right-3 z-10 flex h-8 w-8 items-center justify-center rounded-full border border-border/80 bg-background/85 text-muted-foreground shadow-md backdrop-blur-md transition-all hover:scale-105 hover:bg-destructive hover:text-destructive-foreground hover:border-destructive focus:outline-none disabled:opacity-50"
+                    >
+                      {photoActionBusy ? (
+                        <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <ThumbsDown className="h-3.5 w-3.5" />
+                      )}
+                    </button>
+                  </>
+                ) : (
+                  <div className="relative flex h-44 sm:h-52 w-full flex-col items-center justify-center gap-2 bg-gradient-to-br from-sky-500/10 via-muted to-emerald-500/10 text-muted-foreground">
+                    <Ship className="h-10 w-10 text-sky-400/50" />
+                    <span className="text-xs font-mono">
+                      MMSI {currentShip.mmsi} • Telemetry View
+                    </span>
+
+                    {/* Refresh Overlay Button */}
+                    <button
+                      type="button"
+                      onClick={(e) => handleRefreshHeroPhoto(currentShip.mmsi, e)}
+                      disabled={photoActionBusy}
+                      title="Retry photo search"
+                      aria-label="Retry photo search"
+                      className="absolute bottom-3 right-3 z-10 flex h-8 w-8 items-center justify-center rounded-full border border-border/80 bg-background/85 text-muted-foreground shadow-md backdrop-blur-md transition-all hover:scale-105 hover:bg-accent hover:text-foreground focus:outline-none disabled:opacity-50"
+                    >
+                      <RefreshCw
+                        className={`h-3.5 w-3.5 ${
+                          photoActionBusy ? "animate-spin text-sky-400" : ""
+                        }`}
+                      />
+                    </button>
+                  </div>
+                )}
+
                 <div className="absolute left-3 top-3 flex items-center gap-1.5">
                   {currentShip.is_live ? (
                     <Badge variant="live" className="shadow-lg backdrop-blur-md font-mono text-xs">

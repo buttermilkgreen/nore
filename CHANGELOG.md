@@ -1,5 +1,25 @@
 # Changelog
 
+## [1.0.5] - 2026-11-01
+
+### Dashboard & Layout
+- Moved the "Currently in View" table to the very top of the dashboard and configured it to display conditionally only when at least one vessel is actively in view.
+- Added ship photo thumbnails (with an icon fallback) alongside vessel names in the "Currently in View" table and mobile card views.
+- Removed the redundant "Currently in View" metric card and "Last Spotted" banner, consolidating the summary metrics into a single four-column row across mobile and desktop.
+- Made popup dialog close (`X`) buttons more prominent with a circular backdrop-blurred design.
+
+### Vessel Photos & Blacklisting
+- Enhanced vessel popups and daily recap story cards with adaptive photo containers that fit varying aspect ratios without cropping ship hulls or displaying black bars.
+- Added a thumbs-down button on vessel photos to instantly blacklist inaccurate images and fetch alternative pictures (or fallback gracefully to vessel icons).
+- Added an interactive refresh button on vessel photo placeholders to re-query external photo providers while honoring blacklisted images.
+- Added a Blacklisted Photos counter and a "Clear Blacklist" action in Settings to restore inadvertently flagged photos.
+
+### Home Assistant & Reverse Proxy Support
+- Added native support for running behind Home Assistant Ingress (`hass_ingress` and Add-ons) and subpath reverse proxies.
+- Configured relative asset base paths in Vite ensuring all JavaScript, CSS, and static assets resolve correctly under subpath proxies.
+- Implemented dynamic base path detection for REST API requests and WebSocket streaming connections for seamless Home Assistant embedding without URL rewriting rules.
+- Preserved Ingress and reverse proxy subpath prefixes when navigating between the live dashboard and settings pages.
+
 ## [1.0.4] - 2026-10-28
 
 ### Frontend & UI
