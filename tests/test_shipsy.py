@@ -1085,6 +1085,102 @@ class TestShipsyCore(unittest.IsolatedAsyncioTestCase):
             finally:
                 await db.close()
 
+    async def test_leaderboard_longest_moored_combined_running_total(self) -> None:
+        """Verify longest moored leaderboard combines moored time as running total and deduplicates by vessel."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_file = Path(tmpdir) / "lb_moored_test.db"
+            db = Database(str(db_file))
+            await db.connect()
+            try:
+                # Vessel A (mmsi 232011021): 3 moored transits
+                await db.insert_transit({
+                    "mmsi": 232011021,
+                    "vessel_name": "SVITZER AVON",
+                    "vessel_type": "Tug",
+                    "ship_length": 30,
+                    "max_sog_knots": 8.5,
+                    "min_distance_km": 0.5,
+                    "was_moored": 1,
+                    "moored_duration_seconds": 2139,
+                    "duration_seconds": 2139,
+                    "start_time": "2026-11-01T10:00:00Z",
+                    "end_time": "2026-11-01T10:35:39Z",
+                })
+                await db.insert_transit({
+                    "mmsi": 232011021,
+                    "vessel_name": "SVITZER AVON",
+                    "vessel_type": "Tug",
+                    "ship_length": 30,
+                    "max_sog_knots": 7.2,
+                    "min_distance_km": 0.6,
+                    "was_moored": 1,
+                    "moored_duration_seconds": 1831,
+                    "duration_seconds": 1831,
+                    "start_time": "2026-11-01T12:00:00Z",
+                    "end_time": "2026-11-01T12:30:31Z",
+                })
+                await db.insert_transit({
+                    "mmsi": 232011021,
+                    "vessel_name": "SVITZER AVON",
+                    "vessel_type": "Tug",
+                    "ship_length": 30,
+                    "max_sog_knots": 6.8,
+                    "min_distance_km": 0.4,
+                    "was_moored": 1,
+                    "moored_duration_seconds": 1739,
+                    "duration_seconds": 1739,
+                    "start_time": "2026-11-01T14:00:00Z",
+                    "end_time": "2026-11-01T14:28:59Z",
+                })
+
+                # Vessel B (mmsi 999999999): 1 moored transit of 3000s
+                await db.insert_transit({
+                    "mmsi": 999999999,
+                    "vessel_name": "ANCHORED FERRY",
+                    "vessel_type": "Ferry",
+                    "ship_length": 150,
+                    "max_sog_knots": 12.0,
+                    "min_distance_km": 1.2,
+                    "was_moored": 1,
+                    "moored_duration_seconds": 3000,
+                    "duration_seconds": 4000,
+                    "start_time": "2026-11-01T08:00:00Z",
+                    "end_time": "2026-11-01T09:06:40Z",
+                })
+
+                # Vessel C (mmsi 888888888): unmoored transit (should be excluded)
+                await db.insert_transit({
+                    "mmsi": 888888888,
+                    "vessel_name": "FAST BOAT",
+                    "vessel_type": "Pleasure Craft",
+                    "ship_length": 15,
+                    "max_sog_knots": 25.0,
+                    "min_distance_km": 0.3,
+                    "was_moored": 0,
+                    "moored_duration_seconds": 0,
+                    "duration_seconds": 600,
+                    "start_time": "2026-11-01T16:00:00Z",
+                    "end_time": "2026-11-01T16:10:00Z",
+                })
+
+                lb = await db.get_leaderboards(limit=10)
+                moored = lb["longest_moored_vessels"]
+
+                # SVITZER AVON appears only once, combined: 2139 + 1831 + 1739 = 5709s
+                self.assertEqual(len(moored), 2)
+                self.assertEqual(moored[0]["mmsi"], 232011021)
+                self.assertEqual(moored[0]["vessel_name"], "SVITZER AVON")
+                self.assertEqual(moored[0]["moored_duration_seconds"], 5709)
+                self.assertEqual(moored[0]["duration_seconds"], 5709)
+
+                # ANCHORED FERRY is #2
+                self.assertEqual(moored[1]["mmsi"], 999999999)
+                self.assertEqual(moored[1]["vessel_name"], "ANCHORED FERRY")
+                self.assertEqual(moored[1]["moored_duration_seconds"], 3000)
+                self.assertEqual(moored[1]["duration_seconds"], 4000)
+            finally:
+                await db.close()
+
     async def test_leaderboards_flags_categories_and_day_of_week(self) -> None:
         """Verify leaderboards for top flags, vessel categories, and busiest days of the week."""
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -1186,6 +1282,7 @@ class TestShipsyCore(unittest.IsolatedAsyncioTestCase):
                     "lat_max": 51.60,
                     "lon_min": -2.90,
                     "lon_max": -2.70,
+                    "home_address": "Bristol Floating Harbour",
                     "home_lat": 51.50,
                     "home_lon": -2.80,
                     "radius_km": 20.0,
@@ -1200,6 +1297,7 @@ class TestShipsyCore(unittest.IsolatedAsyncioTestCase):
                 self.assertAlmostEqual(res["lat_max"], 51.60)
                 self.assertAlmostEqual(res["lon_min"], -2.90)
                 self.assertAlmostEqual(res["lon_max"], -2.70)
+                self.assertEqual(res["home_address"], "Bristol Floating Harbour")
                 self.assertAlmostEqual(res["home_lat"], 51.50)
                 self.assertAlmostEqual(res["home_lon"], -2.80)
                 self.assertAlmostEqual(res["radius_km"], 20.0)
@@ -1216,9 +1314,15 @@ class TestShipsyCore(unittest.IsolatedAsyncioTestCase):
                 try:
                     reloaded = await db2.get_system_settings()
                     self.assertEqual(reloaded["geofence_mode"], "BBOX")
+                    self.assertEqual(reloaded["home_address"], "Bristol Floating Harbour")
                     self.assertAlmostEqual(reloaded["lat_min"], 51.40)
                     self.assertFalse(reloaded["include_class_b"])
                     self.assertAlmostEqual(reloaded["moored_sog_threshold_knots"], 0.8)
+
+                    # Reset system settings and verify cleared
+                    await db2.reset_system_settings()
+                    after_reset = await db2.get_system_settings()
+                    self.assertEqual(after_reset, {})
                 finally:
                     await db2.close()
             finally:
@@ -1306,6 +1410,25 @@ class TestShipsyCore(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(clearly_out_new)
         self.assertTrue(dist < 5.0)
 
+        # Reset back to initial settings
+        settings.reset_to_defaults(Settings(
+            GEOFENCE_MODE="RADIUS",
+            HOME_LAT=51.0500,
+            HOME_LON=1.5000,
+            RADIUS_KM=10.0,
+            INCLUDE_CLASS_B=True,
+            MOORED_SOG_THRESHOLD_KNOTS=0.5,
+            LAT_MIN=None,
+            LAT_MAX=None,
+            LON_MIN=None,
+            LON_MAX=None,
+        ))
+        geo.reload(settings)
+        self.assertEqual(geo.mode, "RADIUS")
+        self.assertTrue(settings.include_class_b)
+        self.assertAlmostEqual(settings.moored_sog_threshold_knots, 0.5)
+        self.assertAlmostEqual(settings.radius_km, 10.0)
+
     def test_sync_to_env_file(self) -> None:
         """Verify syncing updated settings back to .env file on disk."""
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -1359,6 +1482,7 @@ class TestShipsyCore(unittest.IsolatedAsyncioTestCase):
 
             get_settings = None
             post_settings = None
+            post_reset = None
             post_restart = None
             for route in app.routes:
                 path = getattr(route, "path", None)
@@ -1368,11 +1492,14 @@ class TestShipsyCore(unittest.IsolatedAsyncioTestCase):
                         get_settings = route.endpoint
                     if "POST" in methods:
                         post_settings = route.endpoint
+                elif path == "/api/settings/reset" and "POST" in methods:
+                    post_reset = route.endpoint
                 elif path == "/api/system/restart" and "POST" in methods:
                     post_restart = route.endpoint
 
             self.assertIsNotNone(get_settings)
             self.assertIsNotNone(post_settings)
+            self.assertIsNotNone(post_reset)
             self.assertIsNotNone(post_restart)
 
             await app.state.db.connect()
@@ -1382,6 +1509,8 @@ class TestShipsyCore(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("config", res)
                 self.assertIn("system", res)
                 self.assertEqual(res["config"]["geofence_mode"], "RADIUS")
+                self.assertFalse(res["has_custom_overrides"])
+                self.assertEqual(res["overridden_keys"], [])
 
                 # Mock Request for POST /api/settings
                 class FakeRequest:
@@ -1404,10 +1533,19 @@ class TestShipsyCore(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(post_res["config"]["include_class_b"])
                 self.assertAlmostEqual(post_res["config"]["lat_min"], 51.45)
                 self.assertAlmostEqual(post_res["config"]["moored_sog_threshold_knots"], 0.6)
+                self.assertTrue(post_res["has_custom_overrides"])
 
                 # Verify geofence was live updated in-memory
                 self.assertEqual(app.state.geofence.mode, "BBOX")
                 self.assertAlmostEqual(app.state.geofence.lat_min, 51.45)
+
+                # Reset back to environment defaults via POST /api/settings/reset
+                reset_res = await post_reset()
+                self.assertEqual(reset_res["status"], "ok")
+                self.assertFalse(reset_res["has_custom_overrides"])
+                self.assertEqual(reset_res["config"]["geofence_mode"], "RADIUS")
+                self.assertTrue(reset_res["config"]["include_class_b"])
+                self.assertEqual(app.state.geofence.mode, "RADIUS")
 
                 # Verify restart endpoint returns status
                 restart_res = await post_restart()
@@ -2192,6 +2330,120 @@ class TestShipsyCore(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(live_data["mmsi"], 235081100)
                     self.assertEqual(live_data["vessel_name"], "SEVERN SPIRIT")
                     self.assertTrue(live_data["is_live"])
+
+    async def test_geocoding_lookup(self):
+        """Test the Nominatim geocode lookup with mocked external responses."""
+        from unittest.mock import patch
+        from app.geocoding import geocode_address
+
+        with patch("app.geocoding._nominatim_search_sync", return_value=[{
+            "display_name": "Dover, Dover District, Kent, England, United Kingdom",
+            "name": "Dover",
+            "lat": 51.127885,
+            "lon": 1.313404,
+            "type": "town",
+            "category": "place",
+            "importance": 0.65,
+        }]):
+            results = await geocode_address("Dover")
+            self.assertEqual(len(results), 1)
+            self.assertEqual(results[0]["name"], "Dover")
+            self.assertAlmostEqual(results[0]["lat"], 51.127885)
+            self.assertAlmostEqual(results[0]["lon"], 1.313404)
+
+        # Empty or single character query returns empty list
+        empty_res = await geocode_address(" ")
+        self.assertEqual(empty_res, [])
+        short_res = await geocode_address("a")
+        self.assertEqual(short_res, [])
+
+    async def test_geocoding_lookup_api(self):
+        """Test the Nominatim geocode lookup endpoint with mocked external responses."""
+        from unittest.mock import patch
+        try:
+            from app.main import create_app
+        except ImportError:
+            self.skipTest("fastapi is not installed in bare host environment")
+
+        mock_nominatim_resp = [
+            {
+                "lat": "51.127885",
+                "lon": "1.313404",
+                "display_name": "Dover, Dover District, Kent, England, United Kingdom",
+                "name": "Dover",
+                "type": "town",
+                "category": "place",
+                "importance": 0.65,
+            }
+        ]
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = str(Path(tmpdir) / "test.db")
+            app = create_app(
+                db_path=db_path,
+                INGEST_MODE="SIMULATOR",
+                HOME_LAT=51.0500,
+                HOME_LON=1.5000,
+            )
+            transport = ASGITransport(app=app)
+            async with AsyncClient(transport=transport, base_url="http://test") as client:
+                with patch("app.geocoding._nominatim_search_sync", return_value=[{
+                    "display_name": "Dover, Dover District, Kent, England, United Kingdom",
+                    "name": "Dover",
+                    "lat": 51.127885,
+                    "lon": 1.313404,
+                    "type": "town",
+                    "category": "place",
+                    "importance": 0.65,
+                }]):
+                    resp = await client.get("/api/geofence/lookup?q=Dover")
+                    self.assertEqual(resp.status_code, 200)
+                    data = resp.json()
+                    self.assertEqual(data["query"], "Dover")
+                    self.assertEqual(len(data["results"]), 1)
+                    self.assertAlmostEqual(data["results"][0]["lat"], 51.127885)
+                    self.assertEqual(data["results"][0]["name"], "Dover")
+
+                # Empty query returns empty list
+                resp_empty = await client.get("/api/geofence/lookup?q=")
+                self.assertEqual(resp_empty.status_code, 200)
+                self.assertEqual(resp_empty.json()["results"], [])
+
+    async def test_photo_manager_in_flight_and_notifications(self) -> None:
+        """Verify PhotoManager in-flight tracking, awaiting, and resolution callback dispatch."""
+        with tempfile.TemporaryDirectory() as td:
+            db_path = Path(td) / "test_pm_inflight.db"
+            photos_dir = Path(td) / "photos"
+            db = Database(str(db_path))
+            await db.connect()
+            try:
+                pm = PhotoManager(db, photos_dir=str(photos_dir))
+                resolved_events: list[tuple[int, list[str]]] = []
+                pm.register_on_photos_resolved(lambda m, urls: resolved_events.append((m, urls)))
+
+                mmsi = 235084022
+                self.assertFalse(pm.is_in_flight(mmsi))
+
+                # Schedule ensure for a debug vessel so it completes reliably in test
+                task = pm.schedule_ensure_photos(
+                    mmsi=mmsi,
+                    vessel_name="DEBUG WHITHAVEN",
+                    vessel_type="Tanker",
+                    is_debug=True,
+                )
+                self.assertIsNotNone(task)
+                self.assertTrue(pm.is_in_flight(mmsi))
+
+                # Wait for in-flight task
+                urls = await pm.wait_for_in_flight(mmsi, timeout=5.0)
+                self.assertFalse(pm.is_in_flight(mmsi))
+                self.assertEqual(len(urls), 1)
+                self.assertIn(f"/api/photos/{mmsi}/1", urls[0])
+
+                # Verify callback was dispatched
+                self.assertTrue(any(ev[0] == mmsi and len(ev[1]) > 0 for ev in resolved_events))
+            finally:
+                await db.close()
 
 
 if __name__ == "__main__":

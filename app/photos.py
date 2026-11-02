@@ -11,7 +11,7 @@ from pathlib import Path
 import re
 import shutil
 import ssl
-from typing import Any
+from typing import Any, Callable
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -58,8 +58,10 @@ class PhotoManager:
         )
         self.debug_mmsis: set[int] = set()
         self._in_flight: set[int] = set()
+        self._in_flight_tasks: dict[int, asyncio.Task[list[str]]] = {}
         self._attempted_mmsis: set[int] = set()
         self._tasks: set[asyncio.Task[Any]] = set()
+        self._on_photos_resolved_callbacks: list[Callable[[int, list[str]], Any]] = []
         self._blacklisted_count_cache: int = 0
         self._custom_photos_count_cache: int = 0
 
@@ -75,6 +77,40 @@ class PhotoManager:
         if vessel_name and str(vessel_name).upper().startswith("DEBUG"):
             return True
         return False
+
+    def is_in_flight(self, mmsi: int) -> bool:
+        """Return True if a photo fetch task is currently executing for `mmsi`."""
+        mmsi_int = int(mmsi)
+        if mmsi_int in self._in_flight:
+            return True
+        task = self._in_flight_tasks.get(mmsi_int)
+        return task is not None and not task.done()
+
+    def register_on_photos_resolved(self, callback: Callable[[int, list[str]], Any]) -> None:
+        """Register a listener invoked when photos have finished resolving for an MMSI."""
+        self._on_photos_resolved_callbacks.append(callback)
+
+    def _notify_photos_resolved(self, mmsi: int, urls: list[str]) -> None:
+        """Dispatch registered callbacks when photos change or resolve for an MMSI."""
+        mmsi_int = int(mmsi)
+        for cb in self._on_photos_resolved_callbacks:
+            try:
+                res = cb(mmsi_int, urls)
+                if asyncio.iscoroutine(res):
+                    asyncio.create_task(res)
+            except Exception as err:
+                _LOGGER.debug("Photo callback error for MMSI %s: %s", mmsi_int, err)
+
+    async def wait_for_in_flight(self, mmsi: int, timeout: float = 6.0) -> list[str]:
+        """If a photo fetch task is in-flight for `mmsi`, wait for its completion."""
+        mmsi_int = int(mmsi)
+        task = self._in_flight_tasks.get(mmsi_int)
+        if task is not None and not task.done():
+            try:
+                return await asyncio.wait_for(asyncio.shield(task), timeout=timeout)
+            except (asyncio.TimeoutError, asyncio.CancelledError, Exception):
+                pass
+        return self.get_vessel_photo_urls(mmsi_int)
 
     @staticmethod
     def _resolve_writable_dir(target: Path) -> Path:
@@ -98,11 +134,12 @@ class PhotoManager:
         vessel_type: str | None = None,
         ship_length: int | None = None,
         is_debug: bool = False,
-    ) -> None:
+    ) -> asyncio.Task[list[str]] | None:
         """Schedule a non-blocking background task to ensure a photo exists for `mmsi`."""
         mmsi_int = int(mmsi)
-        if mmsi_int in self._in_flight:
-            return
+        existing_task = self._in_flight_tasks.get(mmsi_int)
+        if existing_task is not None and not existing_task.done():
+            return existing_task
         task = asyncio.create_task(
             self.ensure_photos_for_vessel(
                 mmsi=mmsi_int,
@@ -114,7 +151,15 @@ class PhotoManager:
             )
         )
         self._tasks.add(task)
-        task.add_done_callback(self._tasks.discard)
+        self._in_flight_tasks[mmsi_int] = task
+
+        def _cleanup(t: asyncio.Task[Any]) -> None:
+            self._tasks.discard(t)
+            if self._in_flight_tasks.get(mmsi_int) is t:
+                self._in_flight_tasks.pop(mmsi_int, None)
+
+        task.add_done_callback(_cleanup)
+        return task
 
     async def stop(self) -> None:
         """Cancel any in-flight background photo download tasks."""
@@ -297,6 +342,12 @@ class PhotoManager:
             return self.get_vessel_photo_urls(mmsi_int)
 
         if mmsi_int in self._in_flight:
+            task = self._in_flight_tasks.get(mmsi_int)
+            if task is not None and task is not asyncio.current_task() and not task.done():
+                try:
+                    return await asyncio.wait_for(asyncio.shield(task), timeout=6.0)
+                except Exception:
+                    pass
             return self.get_vessel_photo_urls(mmsi_int)
 
         self._in_flight.add(mmsi_int)
@@ -389,6 +440,8 @@ class PhotoManager:
         finally:
             self._attempted_mmsis.add(mmsi_int)
             self._in_flight.discard(mmsi_int)
+            urls = self.get_vessel_photo_urls(mmsi_int)
+            self._notify_photos_resolved(mmsi_int, urls)
 
     async def reject_and_replace_photo(
         self,
@@ -529,6 +582,7 @@ class PhotoManager:
         except OSError:
             pass
         self._attempted_mmsis.add(mmsi_int)
+        self._notify_photos_resolved(mmsi_int, [])
         return []
 
     @staticmethod
@@ -610,7 +664,9 @@ class PhotoManager:
         )
         self._custom_photos_count_cache = await self.db.get_custom_photos_count()
         self._attempted_mmsis.add(mmsi_int)
-        return self.get_vessel_photo_urls(mmsi_int)
+        urls = self.get_vessel_photo_urls(mmsi_int)
+        self._notify_photos_resolved(mmsi_int, urls)
+        return urls
 
     async def delete_all_custom_photos(self) -> int:
         """Delete all user-uploaded vessel photos from disk and SQLite."""

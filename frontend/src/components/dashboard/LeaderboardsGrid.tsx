@@ -92,7 +92,9 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
     firstSeen?: string | null,
     lastSeen?: string | null,
     durationSeconds?: number | null,
-    destination?: string | null
+    destination?: string | null,
+    wasMoored?: boolean,
+    mooredSeconds?: number | null
   ) => {
     const fallbackNow = new Date().toISOString();
     const vessel: LiveVessel = {
@@ -105,8 +107,8 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
       sog: sog ?? null,
       cog: null,
       heading: null,
-      nav_status_string: "Completed Transit",
-      icon: "mdi:ferry",
+      nav_status_string: wasMoored ? "Moored" : "Completed Transit",
+      icon: wasMoored ? "mdi:anchor" : "mdi:ferry",
       first_seen: firstSeen || lastSeen || fallbackNow,
       last_seen: lastSeen || firstSeen || fallbackNow,
       spotted_time: lastSeen || firstSeen || fallbackNow,
@@ -115,8 +117,8 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
       max_sog_knots: sog ?? 0,
       min_distance_km: cpa ?? 0,
       current_distance_km: cpa ?? 0,
-      was_moored: false,
-      moored_seconds: 0,
+      was_moored: wasMoored ?? false,
+      moored_seconds: mooredSeconds ?? 0,
       ping_count: 1,
       destination: destination ?? null,
       ship_length: length,
@@ -191,13 +193,13 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
             </CardTitle>
           </CardHeader>
           <CardContent className="p-0">
-            <Table>
+            <Table containerClassName="overflow-hidden">
               <TableHeader>
                 <TableRow>
-                  <TableHead className="w-8 sm:w-10">#</TableHead>
-                  <TableHead>Vessel</TableHead>
-                  <TableHead className="text-right">Transits</TableHead>
-                  <TableHead className="text-right hidden sm:table-cell">Total Time</TableHead>
+                  <TableHead className="w-8 sm:w-9 px-1.5 sm:px-2 text-center">#</TableHead>
+                  <TableHead className="px-2 sm:px-2.5">Vessel</TableHead>
+                  <TableHead className="px-2 sm:px-2.5 text-right">Transits</TableHead>
+                  <TableHead className="px-2 sm:px-2.5 text-right hidden sm:table-cell">Duration</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -227,24 +229,24 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
                         )
                       }
                     >
-                      <TableCell className="py-2 sm:py-2.5">{getRankBadge(i)}</TableCell>
-                      <TableCell className="py-2 sm:py-2.5">
-                        <div className="font-medium text-foreground text-xs leading-snug truncate max-w-[180px] sm:max-w-none">
+                      <TableCell className="py-2 sm:py-2.5 px-1.5 sm:px-2 text-center">{getRankBadge(i)}</TableCell>
+                      <TableCell className="py-2 sm:py-2.5 px-2 sm:px-2.5 min-w-0 max-w-[130px] sm:max-w-[160px] overflow-hidden">
+                        <div className="font-medium text-foreground text-xs leading-snug truncate">
                           {formatVesselName(r.vessel_name)}
                         </div>
-                        <div className="flex items-center gap-1 font-mono text-[10px] text-muted-foreground whitespace-nowrap">
+                        <div className="flex items-center gap-1 font-mono text-[10px] text-muted-foreground whitespace-nowrap min-w-0">
                           <span className="shrink-0">MMSI {String(r.mmsi).trim()}</span>
                           <span className="shrink-0">•</span>
                           <span className="truncate">{formatVesselType(r.vessel_type)}</span>
                         </div>
                       </TableCell>
-                      <TableCell className="py-2 sm:py-2.5 text-right font-mono text-xs font-semibold text-sky-400">
+                      <TableCell className="py-2 sm:py-2.5 px-2 sm:px-2.5 text-right font-mono text-xs font-semibold text-sky-400 whitespace-nowrap">
                         <div>{r.transit_count}</div>
                         <div className="font-normal text-[10px] text-muted-foreground sm:hidden">
                           {formatDuration(r.total_duration_seconds)}
                         </div>
                       </TableCell>
-                      <TableCell className="py-2 sm:py-2.5 text-right font-mono text-xs text-muted-foreground hidden sm:table-cell">
+                      <TableCell className="py-2 sm:py-2.5 px-2 sm:px-2.5 text-right font-mono text-xs text-muted-foreground hidden sm:table-cell whitespace-nowrap">
                         {formatDuration(r.total_duration_seconds)}
                       </TableCell>
                     </TableRow>
@@ -265,13 +267,13 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
             </CardTitle>
           </CardHeader>
           <CardContent className="p-0">
-            <Table>
+            <Table containerClassName="overflow-hidden">
               <TableHeader>
                 <TableRow>
-                  <TableHead className="w-8 sm:w-10">#</TableHead>
-                  <TableHead>Vessel</TableHead>
-                  <TableHead className="text-right">Max Speed</TableHead>
-                  <TableHead className="text-right hidden sm:table-cell">Distance</TableHead>
+                  <TableHead className="w-8 sm:w-9 px-1.5 sm:px-2 text-center">#</TableHead>
+                  <TableHead className="px-2 sm:px-2.5">Vessel</TableHead>
+                  <TableHead className="px-2 sm:px-2.5 text-right">Speed</TableHead>
+                  <TableHead className="px-2 sm:px-2.5 text-right hidden sm:table-cell">Distance</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -301,24 +303,24 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
                         )
                       }
                     >
-                      <TableCell className="py-2 sm:py-2.5">{getRankBadge(i)}</TableCell>
-                      <TableCell className="py-2 sm:py-2.5">
-                        <div className="font-medium text-foreground text-xs leading-snug truncate max-w-[180px] sm:max-w-none">
+                      <TableCell className="py-2 sm:py-2.5 px-1.5 sm:px-2 text-center">{getRankBadge(i)}</TableCell>
+                      <TableCell className="py-2 sm:py-2.5 px-2 sm:px-2.5 min-w-0 max-w-[130px] sm:max-w-[160px] overflow-hidden">
+                        <div className="font-medium text-foreground text-xs leading-snug truncate">
                           {formatVesselName(r.vessel_name)}
                         </div>
-                        <div className="flex items-center gap-1 font-mono text-[10px] text-muted-foreground whitespace-nowrap">
+                        <div className="flex items-center gap-1 font-mono text-[10px] text-muted-foreground whitespace-nowrap min-w-0">
                           <span className="shrink-0">MMSI {String(r.mmsi).trim()}</span>
                           <span className="shrink-0">•</span>
                           <span className="truncate">{formatVesselType(r.vessel_type)}</span>
                         </div>
                       </TableCell>
-                      <TableCell className="py-2 sm:py-2.5 text-right font-mono text-xs font-bold text-amber-400">
+                      <TableCell className="py-2 sm:py-2.5 px-2 sm:px-2.5 text-right font-mono text-xs font-bold text-amber-400 whitespace-nowrap">
                         <div>{Number(r.max_sog_knots).toFixed(1)} kn</div>
                         <div className="font-normal text-[10px] text-muted-foreground sm:hidden">
                           {r.min_distance_km !== null ? `${Number(r.min_distance_km).toFixed(2)} km` : "—"}
                         </div>
                       </TableCell>
-                      <TableCell className="py-2 sm:py-2.5 text-right font-mono text-xs text-muted-foreground hidden sm:table-cell">
+                      <TableCell className="py-2 sm:py-2.5 px-2 sm:px-2.5 text-right font-mono text-xs text-muted-foreground hidden sm:table-cell whitespace-nowrap">
                         {r.min_distance_km !== null ? `${Number(r.min_distance_km).toFixed(2)} km` : "—"}
                       </TableCell>
                     </TableRow>
@@ -339,20 +341,20 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
             </CardTitle>
           </CardHeader>
           <CardContent className="p-0">
-            <Table>
+            <Table containerClassName="overflow-hidden">
               <TableHeader>
                 <TableRow>
-                  <TableHead className="w-8 sm:w-10">#</TableHead>
-                  <TableHead>Vessel</TableHead>
-                  <TableHead className="text-right">Moored Time</TableHead>
-                  <TableHead className="text-right hidden sm:table-cell">Total Duration</TableHead>
+                  <TableHead className="w-8 sm:w-9 px-1.5 sm:px-2 text-center">#</TableHead>
+                  <TableHead className="px-2 sm:px-2.5">Vessel</TableHead>
+                  <TableHead className="px-2 sm:px-2.5 text-right">Moored</TableHead>
+                  <TableHead className="px-2 sm:px-2.5 text-right hidden sm:table-cell">Duration</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {moored.length === 0 ? (
                   <TableRow>
                     <TableCell colSpan={4} className="py-6 text-center text-xs text-muted-foreground">
-                      No moored transits recorded yet.
+                      No moored vessels recorded yet.
                     </TableCell>
                   </TableRow>
                 ) : (
@@ -371,26 +373,28 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
                           r.start_time,
                           r.end_time,
                           r.duration_seconds,
-                          r.destination
+                          r.destination,
+                          true,
+                          r.moored_duration_seconds
                         )
                       }
                     >
-                      <TableCell className="py-2 sm:py-2.5">{getRankBadge(i)}</TableCell>
-                      <TableCell className="py-2 sm:py-2.5">
-                        <div className="font-medium text-foreground text-xs leading-snug truncate max-w-[180px] sm:max-w-none">
+                      <TableCell className="py-2 sm:py-2.5 px-1.5 sm:px-2 text-center">{getRankBadge(i)}</TableCell>
+                      <TableCell className="py-2 sm:py-2.5 px-2 sm:px-2.5 min-w-0 max-w-[130px] sm:max-w-[160px] overflow-hidden">
+                        <div className="font-medium text-foreground text-xs leading-snug truncate">
                           {formatVesselName(r.vessel_name)}
                         </div>
                         <div className="font-mono text-[10px] text-muted-foreground whitespace-nowrap">
                           MMSI {String(r.mmsi).trim()}
                         </div>
                       </TableCell>
-                      <TableCell className="py-2 sm:py-2.5 text-right font-mono text-xs font-semibold text-emerald-400">
+                      <TableCell className="py-2 sm:py-2.5 px-2 sm:px-2.5 text-right font-mono text-xs font-semibold text-emerald-400 whitespace-nowrap">
                         <div>{formatDuration(r.moored_duration_seconds)}</div>
                         <div className="font-normal text-[10px] text-muted-foreground sm:hidden">
                           tot {formatDuration(r.duration_seconds)}
                         </div>
                       </TableCell>
-                      <TableCell className="py-2 sm:py-2.5 text-right font-mono text-xs text-muted-foreground hidden sm:table-cell">
+                      <TableCell className="py-2 sm:py-2.5 px-2 sm:px-2.5 text-right font-mono text-xs text-muted-foreground hidden sm:table-cell whitespace-nowrap">
                         {formatDuration(r.duration_seconds)}
                       </TableCell>
                     </TableRow>
@@ -411,13 +415,13 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
             </CardTitle>
           </CardHeader>
           <CardContent className="p-0">
-            <Table>
+            <Table containerClassName="overflow-hidden">
               <TableHeader>
                 <TableRow>
-                  <TableHead className="w-8 sm:w-10">#</TableHead>
-                  <TableHead>Hour Window</TableHead>
-                  <TableHead className="text-right">Peak Vessels</TableHead>
-                  <TableHead className="text-right hidden sm:table-cell">Recorded At</TableHead>
+                  <TableHead className="w-8 sm:w-9 px-1.5 sm:px-2 text-center">#</TableHead>
+                  <TableHead className="px-2 sm:px-2.5">Window</TableHead>
+                  <TableHead className="px-2 sm:px-2.5 text-right">Peak</TableHead>
+                  <TableHead className="px-2 sm:px-2.5 text-right hidden sm:table-cell">Time</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -430,17 +434,17 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
                 ) : (
                   displayedPeaks.map((r, i) => (
                     <TableRow key={r.hour_start || i}>
-                      <TableCell className="py-2 sm:py-2.5">{getRankBadge(i)}</TableCell>
-                      <TableCell className="py-2 sm:py-2.5 font-mono text-xs">
+                      <TableCell className="py-2 sm:py-2.5 px-1.5 sm:px-2 text-center">{getRankBadge(i)}</TableCell>
+                      <TableCell className="py-2 sm:py-2.5 px-2 sm:px-2.5 font-mono text-xs">
                         {formatShortTime(r.hour_start)}
                       </TableCell>
-                      <TableCell className="py-2 sm:py-2.5 text-right font-mono text-xs font-bold text-indigo-400">
+                      <TableCell className="py-2 sm:py-2.5 px-2 sm:px-2.5 text-right font-mono text-xs font-bold text-indigo-400 whitespace-nowrap">
                         <div>{r.max_concurrent} vessels</div>
                         <div className="font-normal text-[10px] text-muted-foreground sm:hidden">
                           at {formatShortTime(r.peak_timestamp)}
                         </div>
                       </TableCell>
-                      <TableCell className="py-2 sm:py-2.5 text-right font-mono text-[10px] text-muted-foreground hidden sm:table-cell">
+                      <TableCell className="py-2 sm:py-2.5 px-2 sm:px-2.5 text-right font-mono text-[10px] text-muted-foreground hidden sm:table-cell whitespace-nowrap">
                         {formatShortTime(r.peak_timestamp)}
                       </TableCell>
                     </TableRow>
@@ -461,13 +465,13 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
             </CardTitle>
           </CardHeader>
           <CardContent className="p-0">
-            <Table>
+            <Table containerClassName="overflow-hidden">
               <TableHeader>
                 <TableRow>
-                  <TableHead className="w-8 sm:w-10">#</TableHead>
-                  <TableHead>Vessel</TableHead>
-                  <TableHead className="text-right">Length</TableHead>
-                  <TableHead className="text-right hidden sm:table-cell">Max Speed</TableHead>
+                  <TableHead className="w-8 sm:w-9 px-1.5 sm:px-2 text-center">#</TableHead>
+                  <TableHead className="px-2 sm:px-2.5">Vessel</TableHead>
+                  <TableHead className="px-2 sm:px-2.5 text-right">Length</TableHead>
+                  <TableHead className="px-2 sm:px-2.5 text-right hidden sm:table-cell">Speed</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -497,24 +501,24 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
                         )
                       }
                     >
-                      <TableCell className="py-2 sm:py-2.5">{getRankBadge(i)}</TableCell>
-                      <TableCell className="py-2 sm:py-2.5">
-                        <div className="font-medium text-foreground text-xs leading-snug truncate max-w-[180px] sm:max-w-none">
+                      <TableCell className="py-2 sm:py-2.5 px-1.5 sm:px-2 text-center">{getRankBadge(i)}</TableCell>
+                      <TableCell className="py-2 sm:py-2.5 px-2 sm:px-2.5 min-w-0 max-w-[130px] sm:max-w-[160px] overflow-hidden">
+                        <div className="font-medium text-foreground text-xs leading-snug truncate">
                           {formatVesselName(r.vessel_name)}
                         </div>
-                        <div className="flex items-center gap-1 font-mono text-[10px] text-muted-foreground whitespace-nowrap">
+                        <div className="flex items-center gap-1 font-mono text-[10px] text-muted-foreground whitespace-nowrap min-w-0">
                           <span className="shrink-0">MMSI {String(r.mmsi).trim()}</span>
                           <span className="shrink-0">•</span>
                           <span className="truncate">{formatVesselType(r.vessel_type)}</span>
                         </div>
                       </TableCell>
-                      <TableCell className="py-2 sm:py-2.5 text-right font-mono text-xs font-bold text-purple-400">
+                      <TableCell className="py-2 sm:py-2.5 px-2 sm:px-2.5 text-right font-mono text-xs font-bold text-purple-400 whitespace-nowrap">
                         <div>{r.ship_length} m</div>
                         <div className="font-normal text-[10px] text-muted-foreground sm:hidden">
                           {r.max_sog_knots !== null ? `${Number(r.max_sog_knots).toFixed(1)} kn` : "—"}
                         </div>
                       </TableCell>
-                      <TableCell className="py-2 sm:py-2.5 text-right font-mono text-xs text-muted-foreground hidden sm:table-cell">
+                      <TableCell className="py-2 sm:py-2.5 px-2 sm:px-2.5 text-right font-mono text-xs text-muted-foreground hidden sm:table-cell whitespace-nowrap">
                         {r.max_sog_knots !== null ? `${Number(r.max_sog_knots).toFixed(1)} kn` : "—"}
                       </TableCell>
                     </TableRow>
@@ -535,13 +539,13 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
             </CardTitle>
           </CardHeader>
           <CardContent className="p-0">
-            <Table>
+            <Table containerClassName="overflow-hidden">
               <TableHeader>
                 <TableRow>
-                  <TableHead className="w-8 sm:w-10">#</TableHead>
-                  <TableHead>Vessel</TableHead>
-                  <TableHead className="text-right">Closest Distance</TableHead>
-                  <TableHead className="text-right hidden sm:table-cell">Length</TableHead>
+                  <TableHead className="w-8 sm:w-9 px-1.5 sm:px-2 text-center">#</TableHead>
+                  <TableHead className="px-2 sm:px-2.5">Vessel</TableHead>
+                  <TableHead className="px-2 sm:px-2.5 text-right">Distance</TableHead>
+                  <TableHead className="px-2 sm:px-2.5 text-right hidden sm:table-cell">Length</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -571,24 +575,24 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
                         )
                       }
                     >
-                      <TableCell className="py-2 sm:py-2.5">{getRankBadge(i)}</TableCell>
-                      <TableCell className="py-2 sm:py-2.5">
-                        <div className="font-medium text-foreground text-xs leading-snug truncate max-w-[180px] sm:max-w-none">
+                      <TableCell className="py-2 sm:py-2.5 px-1.5 sm:px-2 text-center">{getRankBadge(i)}</TableCell>
+                      <TableCell className="py-2 sm:py-2.5 px-2 sm:px-2.5 min-w-0 max-w-[130px] sm:max-w-[160px] overflow-hidden">
+                        <div className="font-medium text-foreground text-xs leading-snug truncate">
                           {formatVesselName(r.vessel_name)}
                         </div>
-                        <div className="flex items-center gap-1 font-mono text-[10px] text-muted-foreground whitespace-nowrap">
+                        <div className="flex items-center gap-1 font-mono text-[10px] text-muted-foreground whitespace-nowrap min-w-0">
                           <span className="shrink-0">MMSI {String(r.mmsi).trim()}</span>
                           <span className="shrink-0">•</span>
                           <span className="truncate">{formatVesselType(r.vessel_type)}</span>
                         </div>
                       </TableCell>
-                      <TableCell className="py-2 sm:py-2.5 text-right font-mono text-xs font-bold text-emerald-400">
+                      <TableCell className="py-2 sm:py-2.5 px-2 sm:px-2.5 text-right font-mono text-xs font-bold text-emerald-400 whitespace-nowrap">
                         <div>{Number(r.min_distance_km).toFixed(2)} km</div>
                         <div className="font-normal text-[10px] text-muted-foreground sm:hidden">
                           {r.ship_length ? `${r.ship_length} m` : "—"}
                         </div>
                       </TableCell>
-                      <TableCell className="py-2 sm:py-2.5 text-right font-mono text-xs text-muted-foreground hidden sm:table-cell">
+                      <TableCell className="py-2 sm:py-2.5 px-2 sm:px-2.5 text-right font-mono text-xs text-muted-foreground hidden sm:table-cell whitespace-nowrap">
                         {r.ship_length ? `${r.ship_length} m` : "—"}
                       </TableCell>
                     </TableRow>
@@ -609,12 +613,12 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
             </CardTitle>
           </CardHeader>
           <CardContent className="p-0">
-            <Table>
+            <Table containerClassName="overflow-hidden">
               <TableHeader>
                 <TableRow>
-                  <TableHead className="w-8 sm:w-10">#</TableHead>
-                  <TableHead>Flag</TableHead>
-                  <TableHead className="text-right">Transits</TableHead>
+                  <TableHead className="w-8 sm:w-9 px-1.5 sm:px-2 text-center">#</TableHead>
+                  <TableHead className="px-2 sm:px-2.5">Flag</TableHead>
+                  <TableHead className="px-2 sm:px-2.5 text-right">Transits</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -627,17 +631,17 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
                 ) : (
                   displayedFlags.map((r, i) => (
                     <TableRow key={r.country_name || i}>
-                      <TableCell className="py-2 sm:py-2.5">{getRankBadge(i)}</TableCell>
-                      <TableCell className="py-2 sm:py-2.5">
-                        <div className="font-medium text-foreground text-xs leading-snug flex items-center gap-1.5">
-                          <span className="text-sm leading-none">{r.flag_emoji}</span>
-                          <span>{r.country_name}</span>
+                      <TableCell className="py-2 sm:py-2.5 px-1.5 sm:px-2 text-center">{getRankBadge(i)}</TableCell>
+                      <TableCell className="py-2 sm:py-2.5 px-2 sm:px-2.5 min-w-0">
+                        <div className="font-medium text-foreground text-xs leading-snug flex items-center gap-1.5 truncate">
+                          <span className="text-sm leading-none shrink-0">{r.flag_emoji}</span>
+                          <span className="truncate">{r.country_name}</span>
                         </div>
                         <div className="font-mono text-[10px] text-muted-foreground mt-0.5">
                           {r.unique_vessels} ship{r.unique_vessels === 1 ? "" : "s"}
                         </div>
                       </TableCell>
-                      <TableCell className="py-2 sm:py-2.5 text-right font-mono text-xs font-bold text-rose-400">
+                      <TableCell className="py-2 sm:py-2.5 px-2 sm:px-2.5 text-right font-mono text-xs font-bold text-rose-400 whitespace-nowrap">
                         <div>{r.transit_count}</div>
                         <div className="font-normal text-[10px] text-muted-foreground">
                           transit{r.transit_count === 1 ? "" : "s"}
@@ -661,12 +665,12 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
             </CardTitle>
           </CardHeader>
           <CardContent className="p-0">
-            <Table>
+            <Table containerClassName="overflow-hidden">
               <TableHeader>
                 <TableRow>
-                  <TableHead className="w-8 sm:w-10">#</TableHead>
-                  <TableHead>Category</TableHead>
-                  <TableHead className="text-right">Transits</TableHead>
+                  <TableHead className="w-8 sm:w-9 px-1.5 sm:px-2 text-center">#</TableHead>
+                  <TableHead className="px-2 sm:px-2.5">Category</TableHead>
+                  <TableHead className="px-2 sm:px-2.5 text-right">Transits</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -679,16 +683,16 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
                 ) : (
                   displayedCategories.map((r, i) => (
                     <TableRow key={r.category || i}>
-                      <TableCell className="py-2 sm:py-2.5">{getRankBadge(i)}</TableCell>
-                      <TableCell className="py-2 sm:py-2.5">
-                        <div className="font-medium text-foreground text-xs leading-snug">
+                      <TableCell className="py-2 sm:py-2.5 px-1.5 sm:px-2 text-center">{getRankBadge(i)}</TableCell>
+                      <TableCell className="py-2 sm:py-2.5 px-2 sm:px-2.5 min-w-0">
+                        <div className="font-medium text-foreground text-xs leading-snug truncate">
                           {formatVesselType(r.category)}
                         </div>
                         <div className="font-mono text-[10px] text-muted-foreground mt-0.5">
                           {r.unique_vessels} ship{r.unique_vessels === 1 ? "" : "s"}
                         </div>
                       </TableCell>
-                      <TableCell className="py-2 sm:py-2.5 text-right font-mono text-xs font-bold text-cyan-400">
+                      <TableCell className="py-2 sm:py-2.5 px-2 sm:px-2.5 text-right font-mono text-xs font-bold text-cyan-400 whitespace-nowrap">
                         <div>{r.transit_count}</div>
                         <div className="font-normal text-[10px] text-muted-foreground">
                           transit{r.transit_count === 1 ? "" : "s"}
@@ -712,12 +716,12 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
             </CardTitle>
           </CardHeader>
           <CardContent className="p-0">
-            <Table>
+            <Table containerClassName="overflow-hidden">
               <TableHeader>
                 <TableRow>
-                  <TableHead className="w-8 sm:w-10">#</TableHead>
-                  <TableHead>Day</TableHead>
-                  <TableHead className="text-right">Transits</TableHead>
+                  <TableHead className="w-8 sm:w-9 px-1.5 sm:px-2 text-center">#</TableHead>
+                  <TableHead className="px-2 sm:px-2.5">Day</TableHead>
+                  <TableHead className="px-2 sm:px-2.5 text-right">Transits</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -730,16 +734,16 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
                 ) : (
                   displayedDays.map((r, i) => (
                     <TableRow key={r.day_name || i}>
-                      <TableCell className="py-2 sm:py-2.5">{getRankBadge(i)}</TableCell>
-                      <TableCell className="py-2 sm:py-2.5">
-                        <div className="font-medium text-foreground text-xs leading-snug">
+                      <TableCell className="py-2 sm:py-2.5 px-1.5 sm:px-2 text-center">{getRankBadge(i)}</TableCell>
+                      <TableCell className="py-2 sm:py-2.5 px-2 sm:px-2.5 min-w-0">
+                        <div className="font-medium text-foreground text-xs leading-snug truncate">
                           {r.day_name}
                         </div>
                         <div className="font-mono text-[10px] text-muted-foreground mt-0.5">
                           {r.unique_vessels} ship{r.unique_vessels === 1 ? "" : "s"}
                         </div>
                       </TableCell>
-                      <TableCell className="py-2 sm:py-2.5 text-right font-mono text-xs font-bold text-amber-400">
+                      <TableCell className="py-2 sm:py-2.5 px-2 sm:px-2.5 text-right font-mono text-xs font-bold text-amber-400 whitespace-nowrap">
                         <div>{r.transit_count}</div>
                         <div className="font-normal text-[10px] text-muted-foreground">
                           transit{r.transit_count === 1 ? "" : "s"}

@@ -475,21 +475,44 @@ class Database:
         moored_cur = await self.conn.execute(
             """
             SELECT
-                id,
+                MAX(id) AS id,
                 mmsi,
-                COALESCE(vessel_name, 'Unknown Vessel') AS vessel_name,
-                COALESCE(vessel_type, 'Unknown') AS vessel_type,
-                ship_length,
-                destination,
-                max_sog_knots,
-                moored_duration_seconds,
-                duration_seconds,
-                min_distance_km,
-                start_time,
-                end_time
+                COALESCE(
+                    MAX(CASE WHEN vessel_name IS NOT NULL AND vessel_name NOT IN ('', 'Unknown', 'Unknown Vessel', 'Unknown Ship Name') THEN vessel_name END),
+                    (
+                        SELECT t2.vessel_name FROM transits t2
+                        WHERE t2.mmsi = transits.mmsi
+                          AND t2.vessel_name IS NOT NULL
+                          AND t2.vessel_name NOT IN ('', 'Unknown', 'Unknown Vessel', 'Unknown Ship Name')
+                        ORDER BY t2.end_time DESC LIMIT 1
+                    ),
+                    MAX(vessel_name),
+                    'Unknown Vessel'
+                ) AS vessel_name,
+                COALESCE(
+                    MAX(CASE WHEN vessel_type IS NOT NULL AND vessel_type NOT IN ('', 'Unknown') THEN vessel_type END),
+                    (
+                        SELECT t2.vessel_type FROM transits t2
+                        WHERE t2.mmsi = transits.mmsi
+                          AND t2.vessel_type IS NOT NULL
+                          AND t2.vessel_type NOT IN ('', 'Unknown')
+                        ORDER BY t2.end_time DESC LIMIT 1
+                    ),
+                    MAX(vessel_type),
+                    'Unknown'
+                ) AS vessel_type,
+                MAX(ship_length) AS ship_length,
+                MAX(destination) AS destination,
+                MAX(max_sog_knots) AS max_sog_knots,
+                SUM(moored_duration_seconds) AS moored_duration_seconds,
+                SUM(duration_seconds) AS duration_seconds,
+                MIN(min_distance_km) AS min_distance_km,
+                MIN(start_time) AS start_time,
+                MAX(end_time) AS end_time
             FROM transits
             WHERE was_moored = 1 AND moored_duration_seconds > 0
-            ORDER BY moored_duration_seconds DESC, start_time DESC
+            GROUP BY mmsi
+            ORDER BY moored_duration_seconds DESC, end_time DESC
             LIMIT ?
             """,
             (limit,),
@@ -1137,6 +1160,50 @@ class Database:
             )
         await self.conn.commit()
         return await self.get_system_settings()
+
+    async def reset_system_settings(self, keys: list[str] | None = None) -> None:
+        """Remove persistent system settings overrides from app_settings."""
+        if keys:
+            placeholders = ",".join("?" for _ in keys)
+            await self.conn.execute(
+                f"DELETE FROM app_settings WHERE key IN ({placeholders});",
+                keys,
+            )
+        else:
+            sys_keys = [
+                "geofence_mode",
+                "home_address",
+                "home_lat",
+                "home_lon",
+                "radius_km",
+                "lat_min",
+                "lat_max",
+                "lon_min",
+                "lon_max",
+                "exit_hysteresis_factor",
+                "moored_sog_threshold_knots",
+                "moored_time_threshold_minutes",
+                "include_class_b",
+                "session_timeout_minutes",
+                "vessel_watchlist",
+                "vessel_blacklist",
+                "timezone",
+                "tides_enabled",
+                "tide_provider",
+                "tide_station_id",
+                "tide_station_name",
+                "tide_time_offset_min",
+                "tide_datum",
+                "tide_unit",
+                "ukho_api_key",
+                "worldtides_api_key",
+            ]
+            placeholders = ",".join("?" for _ in sys_keys)
+            await self.conn.execute(
+                f"DELETE FROM app_settings WHERE key IN ({placeholders});",
+                sys_keys,
+            )
+        await self.conn.commit()
 
     async def get_ui_settings(self) -> dict[str, Any]:
         """Return persistent frontend settings with sensible defaults."""

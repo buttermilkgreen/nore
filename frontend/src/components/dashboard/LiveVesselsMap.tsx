@@ -7,6 +7,9 @@ import {
   ChevronDown,
   Maximize2,
   Navigation,
+  Eye,
+  EyeOff,
+  Home,
 } from "lucide-react";
 import {
   Card,
@@ -152,6 +155,28 @@ function buildVesselMarkerIcon(vessel: LiveVessel, isDark: boolean): L.DivIcon {
   });
 }
 
+function buildHomeMarkerIcon(isDark: boolean): L.DivIcon {
+  const bg = isDark ? "#0f172a" : "#ffffff";
+  const stroke = "#10b981";
+  const html = `
+    <div style="position:relative;width:24px;height:24px;display:flex;align-items:center;justify-content:center;cursor:default;user-select:none;transform:translate(-50%, -50%);">
+      <div style="width:24px;height:24px;border-radius:9999px;background:${bg};border:2px solid ${stroke};display:flex;align-items:center;justify-content:center;box-shadow:0 2px 6px rgba(0,0,0,0.4);">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="${stroke}" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+          <path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>
+          <polyline points="9 22 9 12 15 12 15 22"/>
+        </svg>
+      </div>
+    </div>
+  `;
+
+  return L.divIcon({
+    className: "shipsy-home-marker",
+    html,
+    iconSize: [24, 24],
+    iconAnchor: [12, 12],
+  });
+}
+
 export const LiveVesselsMap: React.FC<LiveVesselsMapProps> = ({
   vessels,
   geofence,
@@ -163,6 +188,27 @@ export const LiveVesselsMap: React.FC<LiveVesselsMapProps> = ({
   const mapInstanceRef = useRef<L.Map | null>(null);
   const overlayLayerGroupRef = useRef<L.LayerGroup | null>(null);
   const prevBboxKeyRef = useRef<string>("");
+
+  const [showBoundingBox, setShowBoundingBox] = useState<boolean>(() => {
+    try {
+      const stored = localStorage.getItem("shipsy_show_bbox");
+      return stored === null ? true : stored === "1";
+    } catch {
+      return true;
+    }
+  });
+
+  const handleToggleBbox = () => {
+    setShowBoundingBox((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem("shipsy_show_bbox", next ? "1" : "0");
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
 
   const [isDark, setIsDark] = useState<boolean>(() =>
     typeof document !== "undefined"
@@ -195,6 +241,13 @@ export const LiveVesselsMap: React.FC<LiveVesselsMapProps> = ({
       [bbox[0], bbox[1]],
       [bbox[2], bbox[3]]
     );
+    if (
+      geofence &&
+      typeof geofence.home_lat === "number" &&
+      typeof geofence.home_lon === "number"
+    ) {
+      bounds.extend([geofence.home_lat, geofence.home_lon]);
+    }
     vessels.forEach((v) => {
       if (
         typeof v.latitude === "number" &&
@@ -204,7 +257,7 @@ export const LiveVesselsMap: React.FC<LiveVesselsMapProps> = ({
       }
     });
     map.fitBounds(bounds, { padding: [18, 18], maxZoom: 17 });
-  }, [bbox, vessels]);
+  }, [bbox, vessels, geofence]);
 
   // Initialize or tear down Leaflet map when minimized state changes
   useEffect(() => {
@@ -245,6 +298,13 @@ export const LiveVesselsMap: React.FC<LiveVesselsMapProps> = ({
 
     // Fit initial bounding box
     const bounds = L.latLngBounds([bbox[0], bbox[1]], [bbox[2], bbox[3]]);
+    if (
+      geofence &&
+      typeof geofence.home_lat === "number" &&
+      typeof geofence.home_lon === "number"
+    ) {
+      bounds.extend([geofence.home_lat, geofence.home_lon]);
+    }
     vessels.forEach((v) => {
       bounds.extend([v.latitude, v.longitude]);
     });
@@ -297,37 +357,59 @@ export const LiveVesselsMap: React.FC<LiveVesselsMapProps> = ({
 
     const latSpan = Math.max(0.002, bbox[2] - bbox[0]);
 
-    // 1. Draw the Bounding Box rectangle
-    const rectBounds: L.LatLngBoundsExpression = [
-      [bbox[0], bbox[1]],
-      [bbox[2], bbox[3]],
-    ];
-    L.rectangle(rectBounds, {
-      color: "#0284c7",
-      weight: 2,
-      opacity: 0.85,
-      dashArray: "6 6",
-      fillColor: "#38bdf8",
-      fillOpacity: isDark ? 0.06 : 0.05,
-      interactive: false,
-    }).addTo(group);
-
-    // If RADIUS mode, also draw the circular radius inside the bounding box
-    if (
-      geofence &&
-      geofence.mode === "RADIUS" &&
-      geofence.home_lat &&
-      geofence.home_lon &&
-      geofence.radius_km
-    ) {
-      L.circle([geofence.home_lat, geofence.home_lon], {
-        radius: geofence.radius_km * 1000,
-        color: "#10b981",
-        weight: 1.5,
-        opacity: 0.65,
-        dashArray: "4 6",
-        fill: false,
+    // 1. Draw the Bounding Box rectangle & radial geofence if enabled
+    if (showBoundingBox) {
+      const rectBounds: L.LatLngBoundsExpression = [
+        [bbox[0], bbox[1]],
+        [bbox[2], bbox[3]],
+      ];
+      L.rectangle(rectBounds, {
+        color: "#0284c7",
+        weight: 2,
+        opacity: 0.85,
+        dashArray: "6 6",
+        fillColor: "#38bdf8",
+        fillOpacity: isDark ? 0.06 : 0.05,
         interactive: false,
+      }).addTo(group);
+
+      // If RADIUS mode, also draw the circular radius inside the bounding box
+      if (
+        geofence &&
+        geofence.mode === "RADIUS" &&
+        geofence.home_lat &&
+        geofence.home_lon &&
+        geofence.radius_km
+      ) {
+        L.circle([geofence.home_lat, geofence.home_lon], {
+          radius: geofence.radius_km * 1000,
+          color: "#10b981",
+          weight: 1.5,
+          opacity: 0.65,
+          dashArray: "4 6",
+          fill: false,
+          interactive: false,
+        }).addTo(group);
+      }
+    }
+
+    // 2. Draw tiny Home icon on map if home coordinates are defined
+    const homeLat =
+      typeof geofence?.home_lat === "number"
+        ? geofence.home_lat
+        : Number(geofence?.home_lat);
+    const homeLon =
+      typeof geofence?.home_lon === "number"
+        ? geofence.home_lon
+        : Number(geofence?.home_lon);
+
+    if (!Number.isNaN(homeLat) && !Number.isNaN(homeLon) && homeLat !== 0 && homeLon !== 0) {
+      L.marker([homeLat, homeLon], {
+        icon: buildHomeMarkerIcon(isDark),
+        keyboard: false,
+        interactive: true,
+        title: geofence?.home_address ? `Home: ${geofence.home_address}` : "Home Base",
+        zIndexOffset: 500,
       }).addTo(group);
     }
 
@@ -434,7 +516,7 @@ export const LiveVesselsMap: React.FC<LiveVesselsMapProps> = ({
       marker.on("click", () => onSelectVessel(vessel));
       marker.addTo(group);
     });
-  }, [vessels, bbox, geofence, isDark, minimized, onSelectVessel]);
+  }, [vessels, bbox, geofence, isDark, minimized, onSelectVessel, showBoundingBox]);
 
   // Minimised Accordion Strip View
   if (minimized) {
@@ -499,35 +581,44 @@ export const LiveVesselsMap: React.FC<LiveVesselsMapProps> = ({
             <CardTitle className="flex items-center gap-2 text-base sm:text-lg">
               <MapIcon className="h-4 w-4 text-sky-400 shrink-0" />
               <span className="truncate">Bounding Box Map</span>
-              <Badge variant="secondary" className="font-mono text-[11px]">
-                OpenStreetMap
-              </Badge>
             </CardTitle>
-            <CardDescription className="text-xs truncate">
-              Tap a vessel marker to open its card • Dashed line shows movement
-              trail
-            </CardDescription>
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
             <Button
-              variant="outline"
+              variant={showBoundingBox ? "outline" : "ghost"}
               size="sm"
-              className="h-7 gap-1 px-2 text-xs"
-              onClick={fitMapToBoundingBox}
-              title="Re-center map on bounding box"
+              className={`h-7 w-7 p-0 ${
+                showBoundingBox ? "text-sky-400" : "text-muted-foreground"
+              }`}
+              onClick={handleToggleBbox}
+              title={showBoundingBox ? "Hide bounding box" : "Show bounding box"}
+              aria-label={showBoundingBox ? "Hide bounding box" : "Show bounding box"}
             >
-              <Maximize2 className="h-3.5 w-3.5 text-sky-400" />
-              <span className="hidden sm:inline">Fit Box</span>
+              {showBoundingBox ? (
+                <Eye className="h-3.5 w-3.5" />
+              ) : (
+                <EyeOff className="h-3.5 w-3.5" />
+              )}
             </Button>
             <Button
               variant="outline"
               size="sm"
-              className="h-7 gap-1 px-2.5 text-xs"
+              className="h-7 w-7 p-0"
+              onClick={fitMapToBoundingBox}
+              title="Re-center map on bounding box"
+              aria-label="Re-center map on bounding box"
+            >
+              <Maximize2 className="h-3.5 w-3.5 text-sky-400" />
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-7 w-7 p-0"
               onClick={onToggleMinimize}
               title="Minimise map to thin strip"
+              aria-label="Minimise map to thin strip"
             >
-              <span>Hide Map</span>
               <ChevronUp className="h-3.5 w-3.5" />
             </Button>
           </div>
@@ -543,6 +634,11 @@ export const LiveVesselsMap: React.FC<LiveVesselsMapProps> = ({
         {/* Subtle Bottom-Left Legend Overlay */}
         <div className="pointer-events-none absolute bottom-2 left-2 z-[400] flex flex-wrap items-center gap-2 rounded-md border border-border/80 bg-card/85 px-2.5 py-1 text-[10px] font-mono text-muted-foreground backdrop-blur-md shadow-sm">
           <span className="flex items-center gap-1 text-foreground">
+            <Home className="h-2.5 w-2.5 text-emerald-400" />
+            Home
+          </span>
+          <span>•</span>
+          <span className="flex items-center gap-1 text-foreground">
             <Navigation className="h-2.5 w-2.5 text-sky-400" />
             Underway
           </span>
@@ -550,8 +646,12 @@ export const LiveVesselsMap: React.FC<LiveVesselsMapProps> = ({
           <span className="flex items-center gap-1 text-foreground">
             <span className="text-amber-400">⚓</span> Moored
           </span>
-          <span>•</span>
-          <span className="text-sky-400">--- Zone Bounds</span>
+          {showBoundingBox && (
+            <>
+              <span>•</span>
+              <span className="text-sky-400">--- Zone Bounds</span>
+            </>
+          )}
         </div>
       </CardContent>
     </Card>

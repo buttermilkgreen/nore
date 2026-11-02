@@ -56,6 +56,7 @@ class _SettingsMixin:
     tcp_host: str | None
     tcp_port: int | None
     geofence_mode: str
+    home_address: str | None
     home_lat: float | None
     home_lon: float | None
     radius_km: float
@@ -162,6 +163,45 @@ class _SettingsMixin:
         valid, _ = parse_watchlist_mmsis(self.vessel_blacklist)
         return valid
 
+    CONFIGURABLE_FIELDS: tuple[str, ...] = (
+        "geofence_mode",
+        "home_address",
+        "home_lat",
+        "home_lon",
+        "radius_km",
+        "lat_min",
+        "lat_max",
+        "lon_min",
+        "lon_max",
+        "exit_hysteresis_factor",
+        "session_timeout_minutes",
+        "moored_sog_threshold_knots",
+        "moored_time_threshold_minutes",
+        "include_class_b",
+        "vessel_watchlist",
+        "vessel_blacklist",
+        "timezone",
+        "tides_enabled",
+        "tide_provider",
+        "tide_station_id",
+        "tide_station_name",
+        "tide_time_offset_min",
+        "tide_datum",
+        "tide_unit",
+        "ukho_api_key",
+        "worldtides_api_key",
+    )
+
+    def reset_to_defaults(self, base_settings: _SettingsMixin | None = None) -> None:
+        """Reset configurable attributes back to initial environment or default values."""
+        target = base_settings
+        if target is None:
+            cls = self.__class__
+            target = cls()
+        for field in self.CONFIGURABLE_FIELDS:
+            if hasattr(target, field):
+                setattr(self, field, getattr(target, field))
+
     def apply_overrides(self, overrides: dict[str, Any]) -> None:
         """Apply runtime configuration overrides from database or API."""
         float_fields = {
@@ -200,6 +240,9 @@ class _SettingsMixin:
                 setattr(self, k_lower, str(v or "").strip())
             elif k_lower == "timezone":
                 setattr(self, k_lower, str(v or "Europe/London").strip())
+            elif k_lower == "home_address":
+                val = str(v).strip() if v is not None and str(v).strip() not in ("", "none", "null") else None
+                setattr(self, k_lower, val)
             elif k_lower == "geofence_mode":
                 mode = str(v or "AUTO").strip().upper()
                 if mode in ("AUTO", "RADIUS", "BBOX", "NONE"):
@@ -239,6 +282,7 @@ def sync_to_env_file(updates: dict[str, Any], env_path: Path | str = ".env") -> 
 
     key_map = {
         "geofence_mode": "GEOFENCE_MODE",
+        "home_address": "HOME_ADDRESS",
         "home_lat": "HOME_LAT",
         "home_lon": "HOME_LON",
         "radius_km": "RADIUS_KM",
@@ -337,6 +381,7 @@ if _HAS_PYDANTIC_SETTINGS:
         geofence_mode: Literal["AUTO", "RADIUS", "BBOX", "NONE"] = Field(
             default="AUTO", validation_alias="GEOFENCE_MODE"
         )
+        home_address: str | None = Field(default=None, validation_alias="HOME_ADDRESS")
         home_lat: float | None = Field(default=51.05, validation_alias="HOME_LAT")
         home_lon: float | None = Field(default=1.50, validation_alias="HOME_LON")
         radius_km: float = Field(default=15.0, validation_alias="RADIUS_KM")
@@ -386,6 +431,7 @@ if _HAS_PYDANTIC_SETTINGS:
             "udp_port",
             "tcp_host",
             "tcp_port",
+            "home_address",
             "home_lat",
             "home_lon",
             "lat_min",
@@ -456,6 +502,8 @@ else:
             self.tcp_host = _get("tcp_host", "TCP_HOST", None)
             self.tcp_port = _parse_optional_int(_get("tcp_port", "TCP_PORT", None))
             self.geofence_mode = str(_get("geofence_mode", "GEOFENCE_MODE", "AUTO"))
+            raw_addr = _get("home_address", "HOME_ADDRESS", None)
+            self.home_address = str(raw_addr).strip() if raw_addr is not None and str(raw_addr).strip() not in ("", "none", "null") else None
             self.home_lat = _parse_optional_float(_get("home_lat", "HOME_LAT", 51.05))
             self.home_lon = _parse_optional_float(_get("home_lon", "HOME_LON", 1.50))
             self.radius_km = float(_get("radius_km", "RADIUS_KM", 15.0))

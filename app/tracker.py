@@ -98,6 +98,7 @@ class TransitSession:
             "imo_number": self.imo_number,
             "ship_length": self.ship_length,
             "is_live": True,
+            "photo_urls": [],
             "track": self.track or [[round(self.latitude, 6), round(self.longitude, 6)]],
         }
 
@@ -175,6 +176,8 @@ class TransitTracker:
         self.db = database
         self.geofence = geofence
         self.photo_manager = photo_manager
+        if self.photo_manager is not None and hasattr(self.photo_manager, "register_on_photos_resolved"):
+            self.photo_manager.register_on_photos_resolved(self._on_photos_resolved)
 
         self.active_transits: dict[int, TransitSession] = {}
         self.static_cache: OrderedDict[int, dict[str, Any]] = OrderedDict()
@@ -227,6 +230,29 @@ class TransitTracker:
                 q.put_nowait(payload)
             except asyncio.QueueFull:
                 pass
+
+    def get_live_dict_for_session(
+        self, session: TransitSession, now: datetime | None = None
+    ) -> dict[str, Any]:
+        """Serialize an active session including its current photo URLs."""
+        live_dict = session.to_live_dict(now)
+        if self.photo_manager is not None:
+            live_dict["photo_urls"] = self.photo_manager.get_photo_urls(session.mmsi)
+        return live_dict
+
+    def _on_photos_resolved(self, mmsi: int, photo_urls: list[str]) -> None:
+        """Called when photos for a vessel have finished resolving."""
+        mmsi_int = int(mmsi)
+        if mmsi_int in self.active_transits:
+            session = self.active_transits[mmsi_int]
+            self._broadcast_ws(
+                "vessel_updated",
+                self.get_live_dict_for_session(session),
+            )
+        self._broadcast_ws(
+            "photos_ready",
+            {"mmsi": mmsi_int, "photo_urls": photo_urls},
+        )
 
     def merge_static_metadata(self, mmsi: int, updates: dict[str, Any]) -> dict[str, Any]:
         """Update bounded static metadata cache and enrich any active transit in place."""
@@ -436,7 +462,7 @@ class TransitTracker:
                     distance_km,
                     sog if sog is not None else "N/A",
                 )
-                self._broadcast_ws("vessel_entered", session.to_live_dict(now_utc))
+                self._broadcast_ws("vessel_entered", self.get_live_dict_for_session(session, now_utc))
                 return "entered"
 
             # Existing active transit session update
@@ -539,7 +565,7 @@ class TransitTracker:
                 except Exception as err:
                     _LOGGER.error("Error updating transit for MMSI %s: %s", mmsi, err)
 
-            self._broadcast_ws("vessel_updated", session.to_live_dict(now_utc))
+            self._broadcast_ws("vessel_updated", self.get_live_dict_for_session(session, now_utc))
             return "updated"
 
     async def _update_concurrency(self, now_utc: datetime) -> None:
@@ -657,7 +683,7 @@ class TransitTracker:
                         if len(session.track) > MAX_TRACK_POINTS:
                             session.track = session.track[-MAX_TRACK_POINTS:]
                 session.ping_count += 1
-                self._broadcast_ws("vessel_updated", session.to_live_dict(now_utc))
+                self._broadcast_ws("vessel_updated", self.get_live_dict_for_session(session, now_utc))
 
             return len(self.active_transits)
 
@@ -692,7 +718,7 @@ class TransitTracker:
         """Return a snapshot of all currently active vessels inside the geofence."""
         ref = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
         vessels = [
-            session.to_live_dict(ref)
+            self.get_live_dict_for_session(session, ref)
             for session in sorted(
                 self.active_transits.values(),
                 key=lambda s: s.first_seen,

@@ -62,6 +62,7 @@ export interface GeofenceInfo {
   mode: string;
   effective_mode: string;
   label: string;
+  home_address?: string | null;
   home_lat: number;
   home_lon: number;
   radius_km: number;
@@ -71,6 +72,16 @@ export interface GeofenceInfo {
   lon_max?: number | null;
   bbox?: [number, number, number, number];
   exit_hysteresis_factor?: number;
+}
+
+export interface GeocodeResult {
+  display_name: string;
+  name: string;
+  lat: number;
+  lon: number;
+  type?: string;
+  category?: string;
+  importance?: number;
 }
 
 export interface IngestionStatus {
@@ -346,6 +357,8 @@ export interface SettingsResponse {
     daily_report_largest_pool: number;
     [key: string]: unknown;
   };
+  has_custom_overrides?: boolean;
+  overridden_keys?: string[];
   photo_library: {
     total_images: number;
     vessels_with_photos: number;
@@ -364,6 +377,7 @@ export interface SettingsResponse {
   config: {
     geofence_mode: string;
     effective_geofence_mode: string;
+    home_address?: string | null;
     home_lat: number;
     home_lon: number;
     radius_km: number;
@@ -418,7 +432,7 @@ export interface SettingsResponse {
 export type WsConnectionStatus = "connecting" | "connected" | "reconnecting" | "disconnected";
 
 export interface WsEventPayload {
-  event: "snapshot" | "vessel_entered" | "vessel_updated" | "transit_completed" | "purged";
+  event: "snapshot" | "vessel_entered" | "vessel_updated" | "transit_completed" | "purged" | "photos_ready";
   timestamp?: string;
   data: unknown;
 }

@@ -79,8 +79,10 @@ Shipsy supports multiple concurrent ingestion transports configured via `INGEST_
 - **HTTP Endpoint**: `POST /api/ingest` allowing push ingestion from webhooks or HTTP relays.
 - **Payload Normalization**: Translates raw AIS-catcher JSON variants into normalized internal dictionaries (handling both camelCase and snake_case keys for lat, lon, sog, cog, mmsi, heading, shipname, imo, dimensions, etc.).
 
-### 2.2 Geofence & Spatial Engine (`app/geofence.py`)
+### 2.2 Geofence & Spatial Engine (`app/geofence.py`, `app/geocoding.py`)
 Filters high-volume marine traffic down to the user's localized zone of interest:
+- **Home Reference Point**: Central reference coordinates used for live map centering, Closest Point of Approach (CPA) calculations, and tide station discovery. Managed directly via the UI with database-first persistence in SQLite (`app_settings`).
+- **Address & Place Lookup (`app/geocoding.py`)**: Proxy endpoint `GET /api/geofence/lookup?q=...` resolves addresses, towns, harbours, and postcodes into geographic coordinates via OpenStreetMap Nominatim with in-memory caching and browser GPS fallback.
 - **Radial Mode (`GEOFENCE_MODE=RADIUS`)**: Computes great-circle distance between incoming pings and `(HOME_LAT, HOME_LON)` using the **Haversine formula**. Vessels within `RADIUS_KM` enter tracking.
 - **Bounding Box Mode (`GEOFENCE_MODE=BOUNDING_BOX`)**: Evaluates coordinate containment against `LAT_MIN`, `LAT_MAX`, `LON_MIN`, `LON_MAX`.
 - **Class B Filtering**: Optional exclusion of Class B AIS transponders via `INCLUDE_CLASS_B=false`.
@@ -144,7 +146,7 @@ Enriches vessel entries with up to 3 persistent images stored on `/data/photos`:
    - Direct MMSI/IMO lookup against Shipspotting or MarineTraffic thumbnail CDNs.
    - Wikimedia Commons Search by vessel name (`"<vessel_name>" ship`).
    - Category Fallback to generic stock photography matching `vessel_type` (Tanker, Tug, Cargo, Passenger, etc.).
-2. **Local Caching & Hashing**: Images are SHA256 hashed and stored under `/data/photos/{mmsi}/` with thumbnail references in SQLite.
+2. **Local Caching & In-Flight Synchronization**: Images are SHA256 hashed and stored under `/data/photos/{mmsi}/` with thumbnail references in SQLite. Concurrent requests for in-flight image downloads are non-blockingly awaited by `/api/photos/{mmsi}/{index}` to prevent initial 404 race conditions, and real-time `photos_ready` WebSocket events immediately hydrate frontend live thumbnails.
 3. **Interactive Moderation & Actions**:
    - Thumbs-down button on vessel photos opens a 3-way action menu:
      - **Refresh**: Re-queries alternative photo sources while blacklisting the current image hash.
@@ -211,7 +213,7 @@ Shipsy is engineered to run seamlessly as a standalone container, behind reverse
   - **Core Telemetry & Transits**: `/api/live`, `/api/recent`, `/api/vessels/{mmsi}`, `/api/stats/counts`, `/api/stats/leaderboards`, `/api/daily-report`.
   - **Tides**: `/api/tides`, `/api/tides/stations`, `/api/tides/auto-offset`.
   - **Photo Subsystem**: `/api/photos/{mmsi}`, `/api/photos/{mmsi}/{index}`, `/api/photos/{mmsi}/blacklist`, `/api/photos/{mmsi}/refresh`, `/api/photos/{mmsi}/upload`, `DELETE /api/photos/{mmsi}`, `/api/photos/blacklist/clear`, `DELETE /api/photos/custom`, `/api/photos/backfill`, `/api/photos/purge`.
-  - **System & Integrations**: `/api/settings`, `/api/changelog`, `/api/ha/state` (Home Assistant `ais_ship_tracker` endpoint).
+  - **System & Integrations**: `/api/settings` (GET/POST), `/api/settings/reset` (POST), `/api/changelog`, `/api/ha/state` (Home Assistant `ais_ship_tracker` endpoint).
   - **WebSocket Channel**: Real-time broadcast channel at `/ws/live` streaming live vessel coordinate changes, transit entries/exits, and statistics updates.
   - **URL Deep-Linking**: Client-side hash routing supporting `#<mmsi>` (e.g. `#235055512`, `#ship/<mmsi>`) to inspect any active or historical vessel, and `#story` (`#daily`, `#wrapped`) to open the 24-Hour Maritime Story modal with automated URL synchronization and error toast notifications for invalid/unfound MMSIs.
 - **Frontend SPA (`frontend/`)**:
@@ -223,7 +225,7 @@ Shipsy is engineered to run seamlessly as a standalone container, behind reverse
       - `TideCard`: Ocean Watch style tidal curve card with live water-level fill, interactive scrub tooltip, and High/Low tide markers.
       - `LiveVesselsPanel`: Condensed active vessels table with fixed proportional column widths, sticky header, internal scrolling, and synchronized desktop height matching the live map.
       - `LiveVesselsMap`: Interactive Leaflet map displaying active vessels, heading arrows, movement trails, and geofence boundaries.
-      - `LeaderboardsGrid`: Tabbed rankings for fastest vessels, longest vessels, closest CPA, and most frequent visitors.
+      - `LeaderboardsGrid`: Tabbed rankings for fastest vessels, longest moored vessels (aggregated running totals per ship), longest vessels, closest CPA, and most frequent visitors.
       - `RecentTransitsPanel`: Searchable and filterable history of completed transits.
       - `VesselInspectorDialog`: Deep-dive modal with AIS static telemetry, vessel flag state, voyage destination, dimensions, entry/last-seen timestamps, and photo carousel with moderation controls.
     - `src/components/settings/`:
@@ -324,6 +326,8 @@ erDiagram
 +--------------------------------------------------------------------------+
 ```
 
-### Configuration Hierarchy
-1. **Environment Variables / `.env`**: Base application boot configuration (ports, database path, initial credentials).
-2. **Database Overrides (`app_settings` table)**: Runtime parameters updated via the web interface (geofence radius, home coordinates, thresholds) persist across container restarts without editing `.env`.
+### Configuration Hierarchy & Precedence
+1. **Infrastructure Settings (Environment Variables / `.env` only)**: Server ports (`PORT`), bind address (`HOST`), database location (`DB_PATH`), logging verbosity (`LOG_LEVEL`), and debugging toggles (`ENABLE_DEBUG`) are defined exclusively via environment variables before the ASGI server initializes.
+2. **Initial Seed Defaults (Environment Variables / `.env`)**: Operational parameters (geofencing mode, coordinates, radius, vessel watchlists, session timeouts, and tide providers) serve as baseline defaults on fresh installations.
+3. **Persistent Database Overrides (`app_settings` table)**: When settings are saved via the Web UI, they are persisted into SQLite (`app_settings`). These overrides take authoritative precedence over environment defaults and persist seamlessly across container restarts without mutating host configuration files.
+4. **Environment Reset Capability (`POST /api/settings/reset`)**: Users can clear database overrides at any time from the Web UI, restoring all operational settings back to their baseline environment variable values without affecting vessel transit history or photo storage.

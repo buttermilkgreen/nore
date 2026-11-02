@@ -12,6 +12,7 @@ interface UseLiveWsOptions {
   onVesselUpsert?: (vessel: LiveVessel, isNew: boolean) => void;
   onTransitCompleted?: () => void;
   onPurged?: () => void;
+  onPhotosReady?: (payload: { mmsi: number; photo_urls: string[] }) => void;
 }
 
 export function useLiveWebSocket(options: UseLiveWsOptions = {}) {
@@ -54,6 +55,10 @@ export function useLiveWebSocket(options: UseLiveWsOptions = {}) {
             );
           } else if (payload.event === "transit_completed") {
             optionsRef.current.onTransitCompleted?.();
+          } else if (payload.event === "photos_ready" && payload.data) {
+            optionsRef.current.onPhotosReady?.(
+              payload.data as { mmsi: number; photo_urls: string[] }
+            );
           } else if (payload.event === "purged") {
             optionsRef.current.onPurged?.();
           }

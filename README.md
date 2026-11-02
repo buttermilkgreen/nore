@@ -111,6 +111,8 @@ volumes:
 5. Click **Deploy the stack**.
 6. Open `http://<YOUR_SERVER_IP>:8000` to view the live Shipsy dashboard!
 
+> **Note on Configuration Precedence**: Environment variables provide initial seed defaults when you first deploy Shipsy. Once you adjust and save settings in the Web UI, those settings are stored persistently in SQLite and take precedence across container restarts. You can revert back to your environment variable defaults at any time using the **Reset to Defaults** button in the Settings view.
+
 ---
 
 ## 📡 3. Configuring AIS-catcher to Feed Shipsy

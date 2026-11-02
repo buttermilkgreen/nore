@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useState, useRef } from "react";
 import { Ship, Settings, Radio, Sun, Moon } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -37,6 +37,10 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenDailyReport,
 }) => {
   const [imgError, setImgError] = useState(false);
+  const [retryCount, setRetryCount] = useState(0);
+  const [cacheBuster, setCacheBuster] = useState(0);
+  const retryTimeoutRef = useRef<number | null>(null);
+
   const sp = counts?.story_preview;
   const rawPhoto = sp?.preview_photo_url || counts?.story_preview_photo || null;
   const photoUrl = resolvePhotoUrl(rawPhoto);
@@ -45,7 +49,40 @@ export const Header: React.FC<HeaderProps> = ({
 
   useEffect(() => {
     setImgError(false);
+    setRetryCount(0);
+    setCacheBuster(0);
+    if (retryTimeoutRef.current !== null) {
+      window.clearTimeout(retryTimeoutRef.current);
+      retryTimeoutRef.current = null;
+    }
   }, [photoUrl]);
+
+  useEffect(() => {
+    return () => {
+      if (retryTimeoutRef.current !== null) {
+        window.clearTimeout(retryTimeoutRef.current);
+      }
+    };
+  }, []);
+
+  const handleImgError = () => {
+    if (retryCount < 3) {
+      const delay = (retryCount + 1) * 2000;
+      if (retryTimeoutRef.current !== null) {
+        window.clearTimeout(retryTimeoutRef.current);
+      }
+      retryTimeoutRef.current = window.setTimeout(() => {
+        setRetryCount((prev) => prev + 1);
+        setCacheBuster(Date.now());
+      }, delay);
+    } else {
+      setImgError(true);
+    }
+  };
+
+  const currentPhotoSrc = cacheBuster
+    ? `${photoUrl}${photoUrl.includes("?") ? "&" : "?"}retry=${retryCount}&t=${cacheBuster}`
+    : photoUrl;
 
   const lastViewed =
     typeof window !== "undefined"
@@ -101,10 +138,12 @@ export const Header: React.FC<HeaderProps> = ({
                 <div className="flex h-full w-full items-center justify-center overflow-hidden rounded-full bg-background">
                   {photoUrl && !imgError ? (
                     <img
-                      src={photoUrl}
+                      key={currentPhotoSrc}
+                      src={currentPhotoSrc}
                       alt="Story Preview"
                       className="h-full w-full object-cover"
-                      onError={() => setImgError(true)}
+                      onLoad={() => setImgError(false)}
+                      onError={handleImgError}
                     />
                   ) : (
                     <Ship className="h-3.5 w-3.5 text-sky-400" />

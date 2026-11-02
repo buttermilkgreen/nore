@@ -137,6 +137,23 @@ export function useDashboardData() {
     onTransitCompleted: () => {
       fetchAll(true);
     },
+    onPhotosReady: ({ mmsi, photo_urls }) => {
+      setLive((prev) => {
+        if (!prev) return prev;
+        const existingIdx = prev.vessels.findIndex((v) => v.mmsi === mmsi);
+        if (existingIdx === -1) return prev;
+        const nextVessels = [...prev.vessels];
+        nextVessels[existingIdx] = {
+          ...nextVessels[existingIdx],
+          photo_urls,
+        };
+        return {
+          ...prev,
+          vessels: nextVessels,
+        };
+      });
+      fetchAll(true);
+    },
     onPurged: () => {
       fetchAll(true);
     },

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { Ship } from "lucide-react";
 import {
   Card,
@@ -19,7 +19,7 @@ import { Badge } from "@/components/ui/badge";
 import { VesselInspectorDialog } from "@/components/dashboard/VesselInspectorDialog";
 import { LiveVesselsMap } from "@/components/dashboard/LiveVesselsMap";
 import { formatDuration, formatVesselName, formatVesselType } from "@/lib/formatters";
-import { apiUrl } from "@/lib/api";
+import { apiUrl, resolvePhotoUrl } from "@/lib/api";
 import type { LiveSnapshot, LiveVessel } from "@/types/shipsy";
 
 interface LiveVesselsPanelProps {
@@ -30,22 +30,72 @@ interface LiveVesselsPanelProps {
 const MAP_MINIMIZED_STORAGE_KEY = "shipsy_map_minimized";
 
 const VesselThumbnail: React.FC<{ vessel: LiveVessel }> = ({ vessel }) => {
-  const [imgError, setImgError] = useState(false);
-  const photoUrl =
-    vessel.photo_urls?.[0] || apiUrl(`/api/photos/${vessel.mmsi}/1`);
+  const [hasError, setHasError] = useState(false);
+  const [retryCount, setRetryCount] = useState(0);
+  const [cacheBuster, setCacheBuster] = useState<number>(0);
+  const retryTimeoutRef = useRef<number | null>(null);
+
+  const rawUrl =
+    vessel.photo_urls && vessel.photo_urls.length > 0
+      ? vessel.photo_urls[0]
+      : `/api/photos/${vessel.mmsi}/1`;
+  const basePhotoUrl = resolvePhotoUrl(rawUrl);
 
   useEffect(() => {
-    setImgError(false);
-  }, [photoUrl]);
+    setHasError(false);
+    setRetryCount(0);
+    setCacheBuster(0);
+    if (retryTimeoutRef.current !== null) {
+      window.clearTimeout(retryTimeoutRef.current);
+      retryTimeoutRef.current = null;
+    }
+  }, [vessel.mmsi, vessel.photo_urls?.[0]]);
+
+  useEffect(() => {
+    return () => {
+      if (retryTimeoutRef.current !== null) {
+        window.clearTimeout(retryTimeoutRef.current);
+      }
+    };
+  }, []);
+
+  const handleError = () => {
+    if (retryCount < 4) {
+      const delay = Math.min(8000, (retryCount + 1) * 2000);
+      if (retryTimeoutRef.current !== null) {
+        window.clearTimeout(retryTimeoutRef.current);
+      }
+      retryTimeoutRef.current = window.setTimeout(() => {
+        setRetryCount((prev) => prev + 1);
+        setCacheBuster(Date.now());
+      }, delay);
+    } else {
+      setHasError(true);
+    }
+  };
+
+  const handleLoad = () => {
+    setHasError(false);
+    if (retryTimeoutRef.current !== null) {
+      window.clearTimeout(retryTimeoutRef.current);
+      retryTimeoutRef.current = null;
+    }
+  };
+
+  const currentSrc = cacheBuster
+    ? `${basePhotoUrl}${basePhotoUrl.includes("?") ? "&" : "?"}retry=${retryCount}&t=${cacheBuster}`
+    : basePhotoUrl;
 
   return (
     <div className="flex h-10 w-14 shrink-0 items-center justify-center overflow-hidden rounded-md border border-border bg-muted">
-      {!imgError ? (
+      {!hasError ? (
         <img
-          src={photoUrl}
+          key={currentSrc}
+          src={currentSrc}
           alt={vessel.vessel_name}
           className="h-full w-full object-cover"
-          onError={() => setImgError(true)}
+          onLoad={handleLoad}
+          onError={handleError}
         />
       ) : (
         <Ship className="h-4 w-4 text-sky-400/60" />

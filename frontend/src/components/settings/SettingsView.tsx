@@ -23,6 +23,13 @@ import {
   Clock,
   Waves,
   Zap,
+  Search,
+  Crosshair,
+  ChevronDown,
+  ChevronUp,
+  Loader2,
+  X,
+  Navigation,
 } from "lucide-react";
 import { ReleaseNotesDialog } from "./ReleaseNotesDialog";
 import {
@@ -56,7 +63,7 @@ import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import type { SettingsResponse, TideStationCandidate } from "@/types/shipsy";
+import type { GeocodeResult, SettingsResponse, TideStationCandidate } from "@/types/shipsy";
 
 interface SettingsViewProps {
   settingsData: SettingsResponse | null;
@@ -74,8 +81,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   // Form State
   const [geofenceMode, setGeofenceMode] = useState("RADIUS");
+  const [homeAddress, setHomeAddress] = useState("");
   const [homeLat, setHomeLat] = useState("51.0500");
   const [homeLon, setHomeLon] = useState("1.5000");
+  const [addressSearchInput, setAddressSearchInput] = useState("");
+  const [searchingAddress, setSearchingAddress] = useState(false);
+  const [detectingLocation, setDetectingLocation] = useState(false);
+  const [geocodeCandidates, setGeocodeCandidates] = useState<GeocodeResult[]>([]);
+  const [showManualCoords, setShowManualCoords] = useState(false);
   const [radiusKm, setRadiusKm] = useState(15);
   const [latMin, setLatMin] = useState("");
   const [latMax, setLatMax] = useState("");
@@ -107,6 +120,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [autoCalculatingOffset, setAutoCalculatingOffset] = useState(false);
 
   const [saving, setSaving] = useState(false);
+  const [resetting, setResetting] = useState(false);
   const [actionBusy, setActionBusy] = useState(false);
   const [restarting, setRestarting] = useState(false);
   const [releaseNotesOpen, setReleaseNotesOpen] = useState(false);
@@ -118,6 +132,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     const ui = settingsData.ui_settings;
 
     if (cfg.geofence_mode) setGeofenceMode(cfg.geofence_mode);
+    if (cfg.home_address !== undefined) {
+      setHomeAddress(cfg.home_address || "");
+      setAddressSearchInput(cfg.home_address || "");
+    }
     if (cfg.home_lat !== undefined) setHomeLat(String(cfg.home_lat));
     if (cfg.home_lon !== undefined) setHomeLon(String(cfg.home_lon));
     if (cfg.radius_km !== undefined) setRadiusKm(cfg.radius_km);
@@ -183,6 +201,76 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     };
   }, [homeLat, homeLon, tideProvider]);
 
+  // Geocode address search handler
+  const handleSearchAddress = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    const query = addressSearchInput.trim();
+    if (query.length < 2) {
+      toast.info("Please enter at least 2 characters to search for a location.");
+      return;
+    }
+    setSearchingAddress(true);
+    setGeocodeCandidates([]);
+    try {
+      const res = await fetch(apiUrl(`/api/geofence/lookup?q=${encodeURIComponent(query)}`));
+      if (!res.ok) throw new Error("Search service returned an error");
+      const data = await res.json();
+      const results: GeocodeResult[] = data.results || [];
+      if (results.length === 0) {
+        toast.info(`No matching locations found for "${query}". Try adding a region, town, or postcode.`);
+      } else {
+        setGeocodeCandidates(results);
+      }
+    } catch {
+      toast.error("Failed to lookup location address. Please verify network connectivity.");
+    } finally {
+      setSearchingAddress(false);
+    }
+  };
+
+  // Select candidate from address search results
+  const handleSelectCandidate = (item: GeocodeResult) => {
+    setHomeLat(item.lat.toFixed(6));
+    setHomeLon(item.lon.toFixed(6));
+    const label = item.name || item.display_name.split(",")[0];
+    setHomeAddress(item.display_name);
+    setAddressSearchInput(item.display_name);
+    setGeocodeCandidates([]);
+    toast.success(`Home coordinates set to ${label} (${item.lat.toFixed(4)}, ${item.lon.toFixed(4)})`);
+  };
+
+  // Browser Geolocation API ("Detect My Location")
+  const handleDetectLocation = () => {
+    if (!navigator.geolocation) {
+      toast.error("Geolocation is not supported by your current browser.");
+      return;
+    }
+    setDetectingLocation(true);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const lat = pos.coords.latitude;
+        const lon = pos.coords.longitude;
+        setHomeLat(lat.toFixed(6));
+        setHomeLon(lon.toFixed(6));
+        const detectedLabel = "Current Device Location";
+        setHomeAddress(detectedLabel);
+        setAddressSearchInput(detectedLabel);
+        setDetectingLocation(false);
+        setGeocodeCandidates([]);
+        toast.success(`Home set to current GPS coordinates (${lat.toFixed(4)}, ${lon.toFixed(4)})`);
+      },
+      (err) => {
+        setDetectingLocation(false);
+        let msg = "Could not detect device location.";
+        if (err.code === 1) msg = "Location permission denied. Please allow location permissions in your browser.";
+        else if (err.code === 2) msg = "Device location unavailable.";
+        else if (err.code === 3) msg = "Location detection timed out.";
+        toast.error(msg);
+      },
+      { timeout: 10000, enableHighAccuracy: true }
+    );
+  };
+
   // Auto-calculate tidal time offset handler
   const handleAutoCalculateOffset = async () => {
     setAutoCalculatingOffset(true);
@@ -211,6 +299,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     try {
       const payload: Record<string, unknown> = {
         geofence_mode: geofenceMode,
+        home_address: homeAddress.trim() || null,
         home_lat: parseFloat(homeLat) || 51.05,
         home_lon: parseFloat(homeLon) || 1.5,
         radius_km: radiusKm,
@@ -258,6 +347,29 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       toast.error(String(err));
     } finally {
       setSaving(false);
+    }
+  };
+
+  // Reset Settings to Environment Defaults handler
+  const handleResetSettings = async () => {
+    setResetting(true);
+    try {
+      const res = await fetch(apiUrl("/api/settings/reset"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+      });
+
+      const data = await res.json();
+      if (!res.ok) {
+        toast.error(data.detail || "Failed to reset settings");
+      } else {
+        toast.success("Settings reset to environment defaults!");
+        onRefresh();
+      }
+    } catch (err) {
+      toast.error(String(err));
+    } finally {
+      setResetting(false);
     }
   };
 
@@ -413,12 +525,199 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <div className="space-y-0.5 text-left">
                   <div className="flex items-center gap-2 text-sm sm:text-base font-semibold text-foreground">
                     <MapPin className="h-4 w-4 text-sky-400 shrink-0" />
-                    <span>Geofence</span>
+                    <span>Geofence & Home Location</span>
                   </div>
                 </div>
               </div>
             </AccordionTrigger>
-            <AccordionContent className="space-y-5 px-3 sm:px-6 pt-2 pb-6 border-t border-border/40 bg-background/30">
+            <AccordionContent className="space-y-6 px-3 sm:px-6 pt-2 pb-6 border-t border-border/40 bg-background/30">
+              {/* Top-Level Home Reference Point (Always active for CPA, Map & Tides) */}
+              <div className="space-y-3.5 rounded-lg border border-border/70 bg-card p-4 min-w-0 max-w-full overflow-hidden">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-foreground uppercase tracking-wider flex items-center gap-1.5">
+                      <Navigation className="h-3.5 w-3.5 text-sky-400 shrink-0" />
+                      <span>Home Reference Point</span>
+                    </div>
+                    <p className="text-xs text-muted-foreground mt-0.5">
+                      Base location used to center the live map, calculate vessel CPA distances, and locate nearby tide stations.
+                    </p>
+                  </div>
+                  {homeAddress && (
+                    <Badge
+                      variant="outline"
+                      className="text-[11px] font-normal border-sky-500/30 text-sky-400 bg-sky-500/10 shrink-0 self-start sm:self-center py-1 px-2.5 max-w-full min-w-0"
+                    >
+                      <MapPin className="h-3 w-3 mr-1 inline shrink-0" />
+                      <span className="truncate max-w-[220px]" title={homeAddress}>
+                        {homeAddress.split(",")[0]}
+                      </span>
+                    </Badge>
+                  )}
+                </div>
+
+                {/* Address / Location Search Bar */}
+                <form onSubmit={handleSearchAddress} className="space-y-2 pt-1 min-w-0">
+                  <Label htmlFor="address-search" className="text-xs font-medium text-foreground">
+                    Lookup by Address, Port, Marina, or Postcode
+                  </Label>
+                  <div className="flex flex-col sm:flex-row gap-2 min-w-0">
+                    <div className="relative flex-1 min-w-0">
+                      <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground pointer-events-none" />
+                      <Input
+                        id="address-search"
+                        type="text"
+                        placeholder="e.g. Dover Marina, Cowes, or SW1A 1AA..."
+                        value={addressSearchInput}
+                        onChange={(e) => setAddressSearchInput(e.target.value)}
+                        className="pl-8 pr-8 text-xs bg-background min-w-0"
+                      />
+                      {addressSearchInput && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAddressSearchInput("");
+                            setGeocodeCandidates([]);
+                          }}
+                          className="absolute right-2.5 top-2.5 text-muted-foreground hover:text-foreground p-0.5"
+                          title="Clear search"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
+                    <div className="flex gap-2 shrink-0">
+                      <Button
+                        type="submit"
+                        size="sm"
+                        variant="default"
+                        disabled={searchingAddress || !addressSearchInput.trim()}
+                        className="text-xs h-9 px-3"
+                      >
+                        {searchingAddress ? (
+                          <>
+                            <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" />
+                            Searching...
+                          </>
+                        ) : (
+                          <>
+                            <Search className="h-3.5 w-3.5 mr-1.5" />
+                            Lookup
+                          </>
+                        )}
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={handleDetectLocation}
+                        disabled={detectingLocation}
+                        title="Use device GPS location"
+                        className="text-xs h-9 px-3 border-border/80"
+                      >
+                        {detectingLocation ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Crosshair className="h-3.5 w-3.5 mr-1.5 text-sky-400" />
+                        )}
+                        <span>Detect GPS</span>
+                      </Button>
+                    </div>
+                  </div>
+                </form>
+
+                {/* Candidate Suggestions */}
+                {geocodeCandidates.length > 0 && (
+                  <div className="rounded-md border border-border/80 bg-background/95 p-2 space-y-1 shadow-md max-h-56 overflow-y-auto">
+                    <div className="text-[11px] font-semibold text-muted-foreground px-2 py-0.5">
+                      Select Matching Location:
+                    </div>
+                    {geocodeCandidates.map((cand, idx) => (
+                      <button
+                        key={idx}
+                        type="button"
+                        onClick={() => handleSelectCandidate(cand)}
+                        className="w-full text-left px-2.5 py-2 rounded hover:bg-sky-500/10 text-xs transition-colors flex items-start justify-between gap-3 border border-transparent hover:border-sky-500/30"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="font-medium text-foreground truncate">
+                            {cand.name || cand.display_name.split(",")[0]}
+                          </div>
+                          <div className="text-[11px] text-muted-foreground line-clamp-1">
+                            {cand.display_name}
+                          </div>
+                        </div>
+                        <div className="text-[11px] font-mono text-sky-400 shrink-0 text-right pt-0.5">
+                          {cand.lat.toFixed(4)}, {cand.lon.toFixed(4)}
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {/* Active Coordinates & Collapsible Manual Fine-Tuning */}
+                <div className="pt-2 border-t border-border/40">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="text-muted-foreground shrink-0">Current Coordinates:</span>
+                      <span className="font-mono font-medium text-foreground truncate">
+                        {homeLat || "—"}, {homeLon || "—"}
+                      </span>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => setShowManualCoords(!showManualCoords)}
+                      className="h-7 text-[11px] text-muted-foreground hover:text-foreground px-2"
+                    >
+                      <span>{showManualCoords ? "Hide manual coordinates" : "Edit coordinates manually"}</span>
+                      {showManualCoords ? (
+                        <ChevronUp className="h-3 w-3 ml-1" />
+                      ) : (
+                        <ChevronDown className="h-3 w-3 ml-1" />
+                      )}
+                    </Button>
+                  </div>
+
+                  {/* Manual Coordinates Form */}
+                  {showManualCoords && (
+                    <div className="mt-3 p-3 rounded-lg bg-background/50 border border-border/50 grid grid-cols-1 sm:grid-cols-2 gap-3 min-w-0">
+                      <div className="space-y-1">
+                        <Label htmlFor="home-lat" className="text-xs font-medium">Latitude (Decimal Degrees)</Label>
+                        <Input
+                          id="home-lat"
+                          type="number"
+                          step="0.000001"
+                          value={homeLat}
+                          onChange={(e) => {
+                            setHomeLat(e.target.value);
+                            setHomeAddress("");
+                          }}
+                          className="font-mono text-xs"
+                          placeholder="51.050000"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <Label htmlFor="home-lon" className="text-xs font-medium">Longitude (Decimal Degrees)</Label>
+                        <Input
+                          id="home-lon"
+                          type="number"
+                          step="0.000001"
+                          value={homeLon}
+                          onChange={(e) => {
+                            setHomeLon(e.target.value);
+                            setHomeAddress("");
+                          }}
+                          className="font-mono text-xs"
+                          placeholder="1.500000"
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+
               {/* Radio Button Selector for Geofence Mode */}
               <div className="space-y-2">
                 <Label className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">
@@ -454,30 +753,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               {/* Radial Mode Settings */}
               {geofenceMode === "RADIUS" && (
                 <div className="space-y-4 rounded-lg border border-border/70 bg-card p-4">
-                  <div className="text-xs font-medium text-foreground">Radial Parameters</div>
-                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                    <div className="space-y-1.5">
-                      <Label htmlFor="home-lat" className="text-xs">Home Latitude</Label>
-                      <Input
-                        id="home-lat"
-                        type="number"
-                        step="0.0001"
-                        value={homeLat}
-                        onChange={(e) => setHomeLat(e.target.value)}
-                        className="font-mono text-xs"
-                      />
-                    </div>
-                    <div className="space-y-1.5">
-                      <Label htmlFor="home-lon" className="text-xs">Home Longitude</Label>
-                      <Input
-                        id="home-lon"
-                        type="number"
-                        step="0.0001"
-                        value={homeLon}
-                        onChange={(e) => setHomeLon(e.target.value)}
-                        className="font-mono text-xs"
-                      />
-                    </div>
+                  <div className="space-y-0.5">
+                    <div className="text-xs font-medium text-foreground">Radial Detection Coverage</div>
+                    <p className="text-xs text-muted-foreground">
+                      Monitors all vessels that pass within {radiusKm} km of your Home Reference Point.
+                    </p>
                   </div>
 
                   <div className="space-y-2 pt-1">
@@ -1035,8 +1315,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </AccordionTrigger>
             <AccordionContent className="space-y-5 px-3 sm:px-6 pt-2 pb-6 border-t border-border/40 bg-background/30">
               {!enableDebug ? (
-                <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-4 text-xs text-amber-200">
-                  Debug simulator is disabled. Set <code className="font-mono text-amber-100">ENABLE_DEBUG=true</code> in your environment file to enable vessel injectors and simulation controls.
+                <div className="flex items-start gap-2.5 rounded-lg border border-amber-500/30 bg-amber-500/10 p-4 text-xs text-amber-900 dark:text-amber-200">
+                  <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400 mt-0.5" />
+                  <div className="leading-relaxed">
+                    Debug simulator is disabled. Set{" "}
+                    <code className="rounded border border-amber-500/30 bg-amber-500/15 px-1.5 py-0.5 font-mono font-semibold text-amber-950 dark:bg-amber-950/40 dark:text-amber-100">
+                      ENABLE_DEBUG=true
+                    </code>{" "}
+                    in your environment file to enable vessel injectors and simulation controls.
+                  </div>
                 </div>
               ) : (
                 <>
@@ -1204,7 +1491,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <div className="text-[10px] uppercase text-muted-foreground">Version</div>
                     <div className="flex items-center gap-1.5 mt-0.5">
                       <span className="text-sm sm:text-base font-bold text-foreground">
-                        v{settingsData?.system?.version || "1.0.7"}
+                        v{settingsData?.system?.version || "1.0.8"}
                       </span>
                       <button
                         type="button"
@@ -1402,6 +1689,42 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <AlertDialog>
                   <AlertDialogTrigger asChild>
                     <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={saving || resetting}
+                      className="gap-1.5 text-xs h-9"
+                    >
+                      <RotateCcw className={`h-3.5 w-3.5 ${resetting ? "animate-spin" : ""}`} />
+                      <span>{resetting ? "Resetting..." : "Reset to Defaults"}</span>
+                    </Button>
+                  </AlertDialogTrigger>
+                  <AlertDialogContent>
+                    <AlertDialogHeader>
+                      <AlertDialogTitle className="flex items-center gap-2 text-foreground">
+                        <RotateCcw className="h-5 w-5 text-sky-400" />
+                        Reset to Defaults?
+                      </AlertDialogTitle>
+                      <AlertDialogDescription className="space-y-2">
+                        <p>
+                          This will reset all system configuration back to initial environment defaults.
+                        </p>
+                      </AlertDialogDescription>
+                    </AlertDialogHeader>
+                    <AlertDialogFooter>
+                      <AlertDialogCancel>Cancel</AlertDialogCancel>
+                      <AlertDialogAction
+                        onClick={handleResetSettings}
+                        className="bg-primary hover:bg-primary/90 text-primary-foreground"
+                      >
+                        Reset to Defaults
+                      </AlertDialogAction>
+                    </AlertDialogFooter>
+                  </AlertDialogContent>
+                </AlertDialog>
+
+                <AlertDialog>
+                  <AlertDialogTrigger asChild>
+                    <Button
                       variant="destructive"
                       size="sm"
                       disabled={restarting}
@@ -1459,7 +1782,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       <ReleaseNotesDialog
         open={releaseNotesOpen}
         onOpenChange={setReleaseNotesOpen}
-        currentVersion={settingsData?.system?.version || "1.0.7"}
+        currentVersion={settingsData?.system?.version || "1.0.8"}
       />
     </div>
   );

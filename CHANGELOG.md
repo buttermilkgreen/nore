@@ -1,5 +1,23 @@
 # Changelog
 
+## [1.0.8] - 2026-11-02
+
+### Live Map & Dashboard
+- Added a home icon marker on the live map showing your configured home location coordinates.
+- Streamlined map header controls with clean icon-only buttons for zoom-to-fit, perimeter boundary toggling, and collapsing the map.
+- Cleaned up the live map header by removing redundant subtitle text and provider badges.
+- Fixed vessel thumbnail rendering in the live fleet table and story circle to reliably display newly downloaded ship photos.
+
+### Leaderboards & Metrics
+- Aggregated Longest Moored leaderboard statistics into single running totals so each vessel appears only once.
+- Eliminated horizontal scrolling on leaderboard cards with condensed headers, tighter spacing, and responsive text truncation.
+
+### Settings & Geofencing
+- Added address, harbour, and postcode search with one-click device GPS detection to easily set geofence home coordinates.
+- Moved Home Reference Point into top-level Geofence settings with collapsible manual coordinate controls.
+- Added a one-click Reset to Defaults button and ensured saved dashboard settings reliably persist across container reboots.
+- Improved text contrast in the Simulator panel for clear legibility across light and dark themes.
+
 ## [1.0.7] - 2026-11-02
 
 ### Home Assistant & Ingress
