@@ -1,9 +1,20 @@
 ### Change Logging Rule
 Whenever you finish implementing or modifying a feature:
-- Create a markdown file inside `.changes/` named with a short slug of the task (e.g., `.changes/add-dark-mode-toggle.md`).
-- Inside, write up to 3 bullet points, very briefly, concisely and broadly describing what was added, fixed, or modified in simple, plain-English terms suitable for non-technical users.
+- Create a markdown file inside `.changes/` named with a short slug (e.g., `.changes/add-dark-mode-toggle.md`).
+- Write 1 to 3 punchy, high-signal bullet points suitable for non-technical users.
+- **Strict Brevity & Style**:
+  - Maximum 1 sentence per bullet point (target 15–25 words).
+  - Start directly with an active verb (*Added*, *Fixed*, *Updated*, *Moved*, *Removed*).
+  - Focus strictly on the user-facing outcome—no implementation details, code names, or narrative backstory.
+  - Group tightly coupled sub-tweaks into a single bullet rather than splitting them into separate sentences.
 - Do not touch other files in `.changes/`.
-- Do not include changes that fix build issues
+- Do not include internal build/refactor fixes unless they impact end-user behavior.
+
+### Release & Changelog Compilation Rule
+When preparing a version release and updating `CHANGELOG.md`:
+- **Synthesize & Condense**: Never simply copy/paste `.changes/` verbatim. Merge overlapping points from different `.changes/` files into single, cohesive bullets.
+- **Category Grouping**: Group points into 3–5 logical thematic headings (e.g., `### Live Map & Layout`, `### Tides & Water Levels`, `### Settings & Configuration`, `### Fixes`).
+- **Target Density**: Aim for 3–5 bullet points per category, keeping each bullet concise, crisp, and high-impact.
 
 ### Frontend & UI Architecture Rule
 When building, modifying, or extending user interface features:

@@ -1,5 +1,5 @@
 import React, { useState, useRef, useMemo, useId } from "react";
-import { Waves, ArrowUp, ArrowDown, ExternalLink } from "lucide-react";
+import { Waves, ArrowUp, ArrowDown } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import type { TideData } from "@/types/shipsy";
 
@@ -150,31 +150,13 @@ export const TideCard: React.FC<TideCardProps> = ({ tides }) => {
   return (
     <Card className="relative min-w-0 max-w-full overflow-hidden select-none transition-colors hover:border-sky-500/50">
       <CardContent className="relative z-10 flex h-full flex-col justify-between p-2 sm:p-4">
-        {/* Top Row: Station / Direct Verification Link + Scrubbed Time & Height */}
+        {/* Top Row: Station + Scrubbed Time & Height */}
         <div className="flex items-center justify-between gap-1 sm:gap-2 min-w-0">
-          <div className="flex items-center gap-1 min-w-0 truncate">
-            {tides?.verification_url ? (
-              <a
-                href={tides.verification_url}
-                target="_blank"
-                rel="noopener noreferrer"
-                title={`Verify against official ${tides.source_label || "UKHO Admiralty EasyTide"} table (opens external link)`}
-                className="group/tide flex items-center gap-1 truncate text-[10px] sm:text-xs font-medium text-muted-foreground hover:text-sky-400 transition-colors cursor-pointer"
-              >
-                <span className="sm:hidden truncate">Tide</span>
-                <span className="hidden sm:inline truncate">
-                  {tides?.station_name ? `Tide · ${tides.station_name}` : "Tide"}
-                </span>
-                <ExternalLink className="h-2.5 w-2.5 sm:h-3 sm:w-3 shrink-0 opacity-60 group-hover/tide:opacity-100 transition-opacity" />
-              </a>
-            ) : (
-              <span className="truncate text-[10px] sm:text-xs font-medium text-muted-foreground">
-                <span className="sm:hidden truncate">Tide</span>
-                <span className="hidden sm:inline truncate">
-                  {tides?.station_name ? `Tide · ${tides.station_name}` : "Tide"}
-                </span>
-              </span>
-            )}
+          <div className="flex items-center gap-1 min-w-0 truncate text-[10px] sm:text-xs font-medium text-muted-foreground">
+            <span className="sm:hidden truncate">Tide</span>
+            <span className="hidden sm:inline truncate">
+              {tides?.station_name ? `Tide · ${tides.station_name}` : "Tide"}
+            </span>
           </div>
 
           {/* Right badge: Shows live or scrubbed height */}

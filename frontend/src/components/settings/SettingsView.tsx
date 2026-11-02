@@ -21,7 +21,6 @@ import {
   Database,
   HardDrive,
   Clock,
-  ScrollText,
   Waves,
   Zap,
 } from "lucide-react";
@@ -276,24 +275,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         toast.error(data.detail || "Action failed");
       } else {
         toast.success(data.message || "Action executed");
-        onRefresh();
-      }
-    } catch (err) {
-      toast.error(String(err));
-    } finally {
-      setActionBusy(false);
-    }
-  };
-
-  // Backfill photos
-  const handleBackfillPhotos = async () => {
-    setActionBusy(true);
-    try {
-      const res = await fetch(apiUrl("/api/photos/backfill"), { method: "POST" });
-      const data = await res.json();
-      if (!res.ok) toast.error(data.detail || "Backfill failed");
-      else {
-        toast.success(data.message || "Photos backfilled");
         onRefresh();
       }
     } catch (err) {
@@ -1214,26 +1195,26 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <AccordionContent className="space-y-5 px-3 sm:px-6 pt-2 pb-6 border-t border-border/40 bg-background/30">
               {/* System Diagnostics & Database Metrics Grid */}
               <div className="space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5 text-xs font-semibold text-muted-foreground uppercase tracking-wider">
-                    <Database className="h-3.5 w-3.5 text-sky-400" />
-                    <span>Runtime &amp; Database Diagnostics</span>
-                  </div>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => setReleaseNotesOpen(true)}
-                    className="gap-1.5 text-xs h-7 px-2.5 font-normal hover:border-sky-500/50 hover:text-sky-400 transition-colors"
-                  >
-                    <ScrollText className="h-3.5 w-3.5 text-sky-400" />
-                    <span>Release Notes</span>
-                  </Button>
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-muted-foreground uppercase tracking-wider">
+                  <Database className="h-3.5 w-3.5 text-sky-400" />
+                  <span>Runtime &amp; Database Diagnostics</span>
                 </div>
                 <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 rounded-lg border border-border/70 bg-card p-4 font-mono text-xs">
                   <div>
                     <div className="text-[10px] uppercase text-muted-foreground">Version</div>
-                    <div className="text-sm sm:text-base font-bold text-foreground mt-0.5">
-                      v{settingsData?.system?.version || "1.0.6"}
+                    <div className="flex items-center gap-1.5 mt-0.5">
+                      <span className="text-sm sm:text-base font-bold text-foreground">
+                        v{settingsData?.system?.version || "1.0.7"}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setReleaseNotesOpen(true)}
+                        className="inline-flex items-center justify-center h-5 w-5 rounded-full text-muted-foreground hover:text-sky-400 hover:bg-sky-500/15 transition-colors focus:outline-none focus:ring-1 focus:ring-sky-500 cursor-pointer shrink-0"
+                        title="Release Notes"
+                        aria-label="Release Notes"
+                      >
+                        <Info className="h-3.5 w-3.5" />
+                      </button>
                     </div>
                   </div>
                   <div>
@@ -1312,20 +1293,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 {/* Photo Library Management Actions */}
                 <div className="rounded-lg border border-border/60 bg-card/60 p-3.5 space-y-3">
                   <div className="text-xs text-muted-foreground">
-                    Manage vessel imagery: backfill missing ship photos, reset blacklisted images, or delete all custom uploads.
+                    Manage vessel imagery: reset blacklisted images or delete all custom uploads.
                   </div>
                   <div className="flex flex-wrap items-center gap-2.5">
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      disabled={actionBusy}
-                      onClick={handleBackfillPhotos}
-                      className="gap-1.5 text-xs h-8"
-                    >
-                      <RefreshCw className={`h-3.5 w-3.5 text-emerald-400 ${actionBusy ? "animate-spin" : ""}`} />
-                      <span>Backfill Photos</span>
-                    </Button>
-
                     <Button
                       variant="outline"
                       size="sm"
@@ -1428,19 +1398,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
 
               {/* Actions & Process Control */}
-              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border/60 pt-4">
-                <div className="flex flex-wrap items-center gap-2">
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => setReleaseNotesOpen(true)}
-                    className="gap-1.5 text-xs h-9 hover:border-sky-500/50 hover:text-sky-400 transition-colors"
-                  >
-                    <ScrollText className="h-3.5 w-3.5 text-sky-400" />
-                    <span>Release Notes</span>
-                  </Button>
-                </div>
-
+              <div className="flex flex-wrap items-center justify-end gap-3 border-t border-border/60 pt-4">
                 <AlertDialog>
                   <AlertDialogTrigger asChild>
                     <Button
@@ -1501,7 +1459,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       <ReleaseNotesDialog
         open={releaseNotesOpen}
         onOpenChange={setReleaseNotesOpen}
-        currentVersion={settingsData?.system?.version || "1.0.6"}
+        currentVersion={settingsData?.system?.version || "1.0.7"}
       />
     </div>
   );

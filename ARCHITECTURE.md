@@ -180,7 +180,7 @@ Provides real-time local tidal curves and water level predictions with global pr
    - Candidate station discovery via `GET /api/tides/stations?lat={lat}&lon={lon}&provider={provider}`.
    - Automatic offset calculation via `GET /api/tides/auto-offset?lat={lat}&lon={lon}&station_id={station_id}`.
    - Configured via a dedicated "🌊 Tides & Water Level" accordion in Settings (`SettingsView.tsx`) with an "⚡ Auto-Calculate Offset" action.
-   - Rendered in `TideCard.tsx` as a standard 24h tide tracker card with a full continuous wave stroke, ambient water fill, live "Now" marker, hover scrubbing, and direct link for official chart verification. Dynamically hidden when `tides_enabled` is false.
+   - Rendered in `TideCard.tsx` as a standard 24h tide tracker card with a full continuous wave stroke, ambient water fill, live "Now" marker, and hover scrubbing. Dynamically hidden when `tides_enabled` is false.
 
 ### 2.7 Interactive Live Map Subsystem (`LiveVesselsMap.tsx`)
 Provides edge-rendered real-time spatial visualization using Leaflet and OpenStreetMap:
