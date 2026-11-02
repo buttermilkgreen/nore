@@ -1,5 +1,36 @@
 # Changelog
 
+## [1.0.6] - 2026-11-02
+
+### Live Map & Dashboard Layout
+- Added a real-time OpenStreetMap/Leaflet map that displays active vessels with heading arrows and movement trails when ships are in view.
+- Positioned the live map alongside the "Currently in View" table on desktop (with aligned heights, synchronized scrolling, and a collapsible "Hide Map" toggle) and directly below it on mobile.
+- Supported clicking any vessel marker or trail on the map to instantly open its detailed vessel card.
+- Condensed the "Currently in View" table layout with fixed proportional columns, sticky headers, and internal scrolling to eliminate horizontal scrollbars.
+
+### Tides & Water Levels
+- Added an interactive Ocean Watch–style Tide card displaying a continuous 24-hour tide curve, live water level fill, upcoming high/low times, and interactive cursor/touch scrubbing.
+- Added global tide settings supporting UK Admiralty EasyTide and US NOAA CO-OPS stations with automatic regional port detection.
+- Added an automatic tidal offset calculator to estimate the lead or lag between your location and the reference port, with options for vertical datums and height units (metres or feet).
+- Improved tide reference port detection and station status labeling so full-range primary ports are preferred over drying secondary stations.
+
+### Vessel Details & Photo Management
+- Added a three-way photo action menu on vessel cards: Refresh (re-fetch image), Upload (custom user photo), and Delete (clear cached photos and revert to placeholder).
+- Added the vessel's flag (country of registry) and last-seen timestamp to ship cards while streamlining redundant coordinate, heading, and overlay badges.
+- Improved ship photo overlays, leaderboard single-line typography, and dialog alignment on mobile screens.
+- Enhanced gesture sensitivity on the 24-hour maritime story to prevent vertical scrolling from accidentally triggering slide changes.
+
+### Deep Linking & Navigation
+- Added URL hash deep linking support (`#<mmsi>` to open any vessel modal directly, and `#story` for the 24-hour story) with automatic two-way address bar syncing.
+- Added toast alerts when navigating to an unrecognized or unrecorded MMSI hash link.
+
+### Settings & Release Notes
+- Added an interactive in-app Release Notes viewer in Settings with keyword search and version filtering, backed by a dedicated API endpoint.
+- Consolidated all photo metrics, custom upload counters, and photo management tools into a single dedicated section in Settings.
+
+### Home Assistant & Ingress Support
+- Added `resolvePhotoUrl()` helper to ensure all vessel thumbnails, story hero images, and dialog photos resolve seamlessly under Home Assistant Ingress subpaths without 404 errors.
+
 ## [1.0.5] - 2026-11-01
 
 ### Dashboard & Layout

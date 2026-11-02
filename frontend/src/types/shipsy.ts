@@ -27,6 +27,7 @@ export interface LiveVessel {
   imo_number?: string | null;
   ship_length?: number | null;
   photo_urls?: string[];
+  track?: [number, number][];
   is_live?: boolean;
 }
 
@@ -68,6 +69,7 @@ export interface GeofenceInfo {
   lat_max?: number | null;
   lon_min?: number | null;
   lon_max?: number | null;
+  bbox?: [number, number, number, number];
   exit_hysteresis_factor?: number;
 }
 
@@ -126,10 +128,13 @@ export interface FrequentVesselRow {
   mmsi: number;
   vessel_name: string;
   vessel_type: string;
+  ship_length?: number | null;
+  destination?: string | null;
   transit_count: number;
   total_duration_seconds: number;
   top_speed_knots: number;
   closest_approach_km: number;
+  start_time?: string;
   last_seen: string;
 }
 
@@ -138,6 +143,8 @@ export interface FastestTransitRow {
   mmsi: number;
   vessel_name: string;
   vessel_type: string;
+  ship_length?: number | null;
+  destination?: string | null;
   max_sog_knots: number;
   min_distance_km: number | null;
   duration_seconds: number;
@@ -150,6 +157,9 @@ export interface MooredVesselRow {
   mmsi: number;
   vessel_name: string;
   vessel_type: string;
+  ship_length?: number | null;
+  destination?: string | null;
+  max_sog_knots?: number | null;
   moored_duration_seconds: number;
   duration_seconds: number;
   min_distance_km: number | null;
@@ -163,6 +173,7 @@ export interface LongestShipRow {
   vessel_name: string;
   vessel_type: string;
   ship_length: number;
+  destination?: string | null;
   max_sog_knots: number | null;
   min_distance_km: number | null;
   duration_seconds: number;
@@ -176,6 +187,7 @@ export interface ClosestCpaRow {
   vessel_name: string;
   vessel_type: string;
   ship_length: number | null;
+  destination?: string | null;
   max_sog_knots: number | null;
   min_distance_km: number;
   duration_seconds: number;
@@ -341,6 +353,7 @@ export interface SettingsResponse {
     total_size_human: string;
     photos_dir: string;
     blacklisted_count?: number;
+    custom_photos_count?: number;
   };
   database?: {
     total_records: number;
@@ -368,6 +381,15 @@ export interface SettingsResponse {
     timezone?: string;
     ingest_mode: string;
     enable_debug: boolean;
+    tides_enabled?: boolean;
+    tide_provider?: string;
+    tide_station_id?: string | null;
+    tide_station_name?: string | null;
+    tide_time_offset_min?: number;
+    tide_datum?: string;
+    tide_unit?: string;
+    ukho_api_key?: string | null;
+    worldtides_api_key?: string | null;
   };
   system: {
     version: string;
@@ -381,6 +403,15 @@ export interface SettingsResponse {
     timezone?: string;
     ingest_mode: string;
     enable_debug: boolean;
+    tides_enabled?: boolean;
+    tide_provider?: string;
+    tide_station_id?: string | null;
+    tide_station_name?: string | null;
+    tide_time_offset_min?: number;
+    tide_datum?: string;
+    tide_unit?: string;
+    ukho_api_key?: string | null;
+    worldtides_api_key?: string | null;
   };
 }
 
@@ -390,4 +421,62 @@ export interface WsEventPayload {
   event: "snapshot" | "vessel_entered" | "vessel_updated" | "transit_completed" | "purged";
   timestamp?: string;
   data: unknown;
+}
+
+export interface TideStationCandidate {
+  id: string;
+  name: string;
+  raw_name?: string;
+  distance_km: number;
+  lat: number;
+  lon: number;
+  provider: string;
+  reference_datum: string;
+  is_primary?: boolean;
+}
+
+export interface TidePoint {
+  timestamp: string;
+  time: string;
+  height?: number;
+  height_m: number;
+  norm: number;
+}
+
+export interface TideExtreme {
+  type: "H" | "L";
+  time: string;
+  timestamp: string;
+  height?: number;
+  height_m: number;
+}
+
+export interface TideData {
+  enabled?: boolean;
+  station_id?: string | null;
+  station_name: string;
+  source: string;
+  source_label?: string;
+  verification_url?: string | null;
+  reference_datum?: string;
+  unit?: string;
+  time_offset_min?: number;
+  current_height?: number;
+  current_height_m: number;
+  current_norm: number;
+  state: "rising" | "falling" | "slack";
+  now_progress: number;
+  now_time: string;
+  min_height?: number;
+  max_height?: number;
+  min_height_m: number;
+  max_height_m: number;
+  low_tide: TideExtreme | null;
+  high_tide: TideExtreme | null;
+  next_low?: TideExtreme | null;
+  next_high?: TideExtreme | null;
+  today_low?: TideExtreme | null;
+  today_high?: TideExtreme | null;
+  extrema: TideExtreme[];
+  curve: TidePoint[];
 }

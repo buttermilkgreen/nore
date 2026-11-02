@@ -35,6 +35,18 @@ export function apiUrl(endpoint: string): string {
 }
 
 /**
+ * Resolves a vessel photo URL ensuring it is correctly prefixed with the Ingress
+ * base path if it is a local /api/photos/... endpoint, while leaving external/data URLs untouched.
+ */
+export function resolvePhotoUrl(url?: string | null): string {
+  if (!url) return "";
+  if (url.startsWith("http://") || url.startsWith("https://") || url.startsWith("data:")) {
+    return url;
+  }
+  return apiUrl(url);
+}
+
+/**
  * Returns the WebSocket URL dynamically resolving to the current host and ingress subpath.
  */
 export function wsUrl(endpoint: string = "/ws/live"): string {

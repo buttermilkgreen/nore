@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from "react";
-import { Eye, Ship } from "lucide-react";
+import { Ship } from "lucide-react";
 import {
   Card,
   CardHeader,
@@ -16,15 +16,18 @@ import {
   TableCell,
 } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
 import { VesselInspectorDialog } from "@/components/dashboard/VesselInspectorDialog";
-import { formatDuration, formatVesselType } from "@/lib/formatters";
+import { LiveVesselsMap } from "@/components/dashboard/LiveVesselsMap";
+import { formatDuration, formatVesselName, formatVesselType } from "@/lib/formatters";
 import { apiUrl } from "@/lib/api";
 import type { LiveSnapshot, LiveVessel } from "@/types/shipsy";
 
 interface LiveVesselsPanelProps {
   live: LiveSnapshot | null;
+  onSelectVessel?: (vessel: LiveVessel) => void;
 }
+
+const MAP_MINIMIZED_STORAGE_KEY = "shipsy_map_minimized";
 
 const VesselThumbnail: React.FC<{ vessel: LiveVessel }> = ({ vessel }) => {
   const [imgError, setImgError] = useState(false);
@@ -51,8 +54,38 @@ const VesselThumbnail: React.FC<{ vessel: LiveVessel }> = ({ vessel }) => {
   );
 };
 
-export const LiveVesselsPanel: React.FC<LiveVesselsPanelProps> = ({ live }) => {
-  const [selectedVessel, setSelectedVessel] = useState<LiveVessel | null>(null);
+export const LiveVesselsPanel: React.FC<LiveVesselsPanelProps> = ({
+  live,
+  onSelectVessel,
+}) => {
+  const [internalSelectedVessel, setInternalSelectedVessel] = useState<LiveVessel | null>(null);
+  const handleVesselClick = (v: LiveVessel) => {
+    const vessel = { ...v, is_live: true };
+    if (onSelectVessel) {
+      onSelectVessel(vessel);
+    } else {
+      setInternalSelectedVessel(vessel);
+    }
+  };
+  const [mapMinimized, setMapMinimized] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(MAP_MINIMIZED_STORAGE_KEY) === "1";
+    } catch {
+      return false;
+    }
+  });
+
+  const handleToggleMinimize = () => {
+    setMapMinimized((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(MAP_MINIMIZED_STORAGE_KEY, next ? "1" : "0");
+      } catch {
+        // Ignore storage errors
+      }
+      return next;
+    });
+  };
 
   const vessels = live?.vessels || [];
   const count = live?.count ?? vessels.length;
@@ -63,265 +96,291 @@ export const LiveVesselsPanel: React.FC<LiveVesselsPanelProps> = ({ live }) => {
 
   return (
     <>
-      <Card className="w-full min-w-0 max-w-full overflow-hidden border-sky-500/35">
-        <CardHeader className="border-b border-border/60 pb-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="space-y-1">
-              <CardTitle className="flex items-center gap-2.5 text-base sm:text-lg">
-                <span>🔭 Currently in View</span>
-                <Badge variant="live" className="font-mono text-xs">
-                  {count} active
-                </Badge>
-              </CardTitle>
-              <CardDescription>
-                Vessels actively transmitting AIS telemetry inside the geofenced
-                zone
-              </CardDescription>
+      <div
+        className={
+          mapMinimized
+            ? "flex flex-col gap-3 w-full min-w-0 max-w-full"
+            : "grid grid-cols-1 lg:grid-cols-2 gap-4 items-start lg:items-stretch w-full min-w-0 max-w-full"
+        }
+      >
+        {/* Currently in View Card (Half width on desktop when map is open, full width when map is minimised) */}
+        <Card
+          className={`w-full min-w-0 max-w-full overflow-hidden border-sky-500/35 flex flex-col ${
+            mapMinimized ? "" : "lg:h-full lg:max-h-[580px]"
+          }`}
+        >
+          <CardHeader className="border-b border-border/60 py-3 px-4 shrink-0">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="space-y-0.5 min-w-0">
+                <CardTitle className="flex items-center gap-2.5 text-base sm:text-lg">
+                  <span>🔭 Currently in View</span>
+                  <Badge variant="live" className="font-mono text-xs">
+                    {count} active
+                  </Badge>
+                </CardTitle>
+                <CardDescription className="text-xs truncate">
+                  Vessels actively transmitting AIS telemetry inside the
+                  geofenced zone
+                </CardDescription>
+              </div>
             </div>
-          </div>
-        </CardHeader>
+          </CardHeader>
 
-        <CardContent className="p-0">
-          {/* Desktop View: Full shadcn/ui Table */}
-          <div className="hidden md:block">
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Vessel</TableHead>
-                  <TableHead>Type / Class</TableHead>
-                  <TableHead>Speed (SOG)</TableHead>
-                  <TableHead>Length</TableHead>
-                  <TableHead>Distance</TableHead>
-                  <TableHead>Status / Moored</TableHead>
-                  <TableHead>Time in Zone</TableHead>
-                  <TableHead className="text-right">Last Ping</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {vessels.map((v) => {
-                  const isMoored =
-                    (v.sog !== null && v.sog < 0.5) ||
-                    v.nav_status_string === "Moored";
+          <CardContent className="p-0 flex-1 flex flex-col min-h-0">
+            {/* Desktop View: shadcn/ui Table */}
+            <div className="hidden md:flex flex-col flex-1 min-h-0 overflow-hidden">
+              <Table
+                className="w-full table-fixed"
+                containerClassName="flex-1 min-h-0 overflow-y-auto"
+              >
+                <TableHeader className="sticky top-0 z-10 bg-card/95 backdrop-blur-sm shadow-[0_1px_0_0_hsl(var(--border))]">
+                  <TableRow>
+                    <TableHead className={mapMinimized ? "w-[30%]" : "w-[40%]"}>Vessel</TableHead>
+                    {mapMinimized && <TableHead className="w-[18%]">Type / Class</TableHead>}
+                    <TableHead className={mapMinimized ? "w-[14%]" : "w-[20%]"}>Speed (SOG)</TableHead>
+                    {mapMinimized && <TableHead className="w-[10%]">Length</TableHead>}
+                    <TableHead className={mapMinimized ? "w-[14%]" : "w-[20%]"}>Distance</TableHead>
+                    <TableHead className={mapMinimized ? "w-[14%]" : "w-[20%]"}>Status</TableHead>
+                    {mapMinimized && <TableHead className="w-[14%]">Time in Zone</TableHead>}
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {vessels.map((v) => {
+                    const isMoored =
+                      (v.sog !== null && v.sog < 0.5) ||
+                      v.nav_status_string === "Moored";
 
-                  return (
-                    <TableRow
-                      key={v.mmsi}
-                      onClick={() => setSelectedVessel(v)}
-                      className="cursor-pointer"
-                    >
-                      <TableCell>
-                        <div className="flex items-center gap-3 min-w-0">
-                          <VesselThumbnail vessel={v} />
-                          <div className="min-w-0">
-                            <div className="font-semibold text-foreground truncate">
-                              {v.vessel_name}
-                            </div>
-                            <div className="font-mono text-xs text-muted-foreground truncate">
-                              MMSI {v.mmsi}
-                              {v.destination ? ` • Dest: ${v.destination}` : ""}
+                    return (
+                      <TableRow
+                        key={v.mmsi}
+                        onClick={() => handleVesselClick(v)}
+                        className="cursor-pointer"
+                      >
+                        <TableCell className="overflow-hidden">
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <VesselThumbnail vessel={v} />
+                            <div className="min-w-0 flex-1">
+                              <div className="font-semibold text-foreground truncate">
+                                {formatVesselName(v.vessel_name)}
+                              </div>
+                              <div className="font-mono text-xs text-muted-foreground truncate">
+                                MMSI {String(v.mmsi).trim()}
+                                {!mapMinimized && v.ship_length
+                                  ? ` • ${v.ship_length}m`
+                                  : ""}
+                                {v.destination ? ` • ${v.destination.trim()}` : ""}
+                              </div>
+                              {!mapMinimized && (
+                                <div className="mt-0.5 flex flex-wrap items-center gap-1">
+                                  <Badge
+                                    variant="secondary"
+                                    className="text-[10px] px-1 py-0 leading-tight truncate max-w-full"
+                                  >
+                                    {formatVesselType(v.vessel_type)}
+                                  </Badge>
+                                </div>
+                              )}
                             </div>
                           </div>
-                        </div>
-                      </TableCell>
+                        </TableCell>
 
-                      <TableCell>
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <Badge variant="secondary">
-                            {formatVesselType(v.vessel_type)}
-                          </Badge>
-                          <Badge
-                            variant={
-                              v.vessel_class === "Class B"
-                                ? "purple"
-                                : "outline"
-                            }
-                          >
-                            {v.vessel_class || "Class A"}
-                          </Badge>
-                        </div>
-                      </TableCell>
+                        {mapMinimized && (
+                          <TableCell className="overflow-hidden">
+                            <div className="flex flex-wrap items-center gap-1">
+                              <Badge variant="secondary" className="truncate max-w-full">
+                                {formatVesselType(v.vessel_type)}
+                              </Badge>
+                              <Badge
+                                variant={
+                                  v.vessel_class === "Class B"
+                                    ? "purple"
+                                    : "outline"
+                                }
+                              >
+                                {v.vessel_class || "Class A"}
+                              </Badge>
+                            </div>
+                          </TableCell>
+                        )}
 
-                      <TableCell className="font-mono">
-                        <div className="font-semibold text-foreground">
-                          {v.sog !== null && v.sog !== undefined
-                            ? `${Number(v.sog).toFixed(1)} kn`
-                            : "—"}
-                        </div>
-                        <div className="text-xs text-muted-foreground">
-                          max {Number(v.max_sog_knots || 0).toFixed(1)} kn
-                        </div>
-                      </TableCell>
+                        <TableCell className="font-mono whitespace-nowrap overflow-hidden">
+                          <div className="font-semibold text-foreground">
+                            {v.sog !== null && v.sog !== undefined
+                              ? `${Number(v.sog).toFixed(1)} kn`
+                              : "—"}
+                          </div>
+                          <div className="text-xs text-muted-foreground">
+                            max {Number(v.max_sog_knots || 0).toFixed(1)} kn
+                          </div>
+                        </TableCell>
 
-                      <TableCell className="font-mono font-semibold">
-                        {v.ship_length ? `${v.ship_length}m` : "—"}
-                      </TableCell>
+                        {mapMinimized && (
+                          <TableCell className="font-mono font-semibold whitespace-nowrap overflow-hidden">
+                            {v.ship_length ? `${v.ship_length}m` : "—"}
+                          </TableCell>
+                        )}
 
-                      <TableCell className="font-mono">
-                        <div className="font-semibold text-foreground">
-                          {Number(v.current_distance_km).toFixed(2)} km
-                        </div>
-                        <div className="text-xs text-muted-foreground">
-                          Min: {Number(v.min_distance_km).toFixed(2)} km
-                        </div>
-                      </TableCell>
+                        <TableCell className="font-mono whitespace-nowrap overflow-hidden">
+                          <div className="font-semibold text-foreground">
+                            {Number(v.current_distance_km).toFixed(2)} km
+                          </div>
+                          <div className="text-xs text-muted-foreground">
+                            Min: {Number(v.min_distance_km).toFixed(2)} km
+                          </div>
+                        </TableCell>
 
-                      <TableCell>
+                        <TableCell className="whitespace-nowrap overflow-hidden">
+                          {isMoored ? (
+                            <Badge variant="moored">
+                              ⚓ Moored ({formatDuration(v.moored_seconds)})
+                            </Badge>
+                          ) : (
+                            <Badge variant="live">
+                              ● {v.nav_status_string || "Under way"}
+                            </Badge>
+                          )}
+                        </TableCell>
+
+                        {mapMinimized && (
+                          <TableCell className="font-mono font-medium whitespace-nowrap overflow-hidden">
+                            {formatDuration(v.duration_seconds)}
+                          </TableCell>
+                        )}
+                      </TableRow>
+                    );
+                  })}
+                </TableBody>
+              </Table>
+            </div>
+
+            {/* Mobile View: Edge-to-Edge shadcn Card Deck */}
+            <div className="flex flex-col gap-3 p-3 md:hidden">
+              {vessels.map((v) => {
+                const isMoored =
+                  (v.sog !== null && v.sog < 0.5) ||
+                  v.nav_status_string === "Moored";
+
+                return (
+                  <div
+                    key={v.mmsi}
+                    onClick={() => handleVesselClick(v)}
+                    className="flex flex-col gap-2.5 rounded-lg border border-border bg-background/70 p-3.5 transition-colors hover:border-sky-500/40 active:bg-accent/30 cursor-pointer min-w-0 max-w-full overflow-hidden"
+                  >
+                    <div className="flex items-start justify-between gap-2 min-w-0">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <VesselThumbnail vessel={v} />
+                        <div className="min-w-0">
+                          <div className="text-sm font-semibold text-foreground truncate">
+                            {formatVesselName(v.vessel_name)}
+                          </div>
+                          <div className="font-mono text-[11px] text-muted-foreground truncate">
+                            MMSI {String(v.mmsi).trim()}
+                            {v.destination ? ` • ${v.destination.trim()}` : ""}
+                          </div>
+                        </div>
+                      </div>
+                      <div className="shrink-0">
                         {isMoored ? (
                           <Badge variant="moored">
                             ⚓ Moored ({formatDuration(v.moored_seconds)})
                           </Badge>
                         ) : (
                           <Badge variant="live">
-                            ● {v.nav_status_string || "Under way"}
+                            ●{" "}
+                            {v.sog !== null
+                              ? `${Number(v.sog).toFixed(1)} kn`
+                              : "Live"}
                           </Badge>
                         )}
-                      </TableCell>
-
-                      <TableCell className="font-mono font-medium">
-                        {formatDuration(v.duration_seconds)}
-                      </TableCell>
-
-                      <TableCell className="text-right font-mono">
-                        <div className="flex items-center justify-end gap-2">
-                          <span className="text-xs text-muted-foreground">
-                            {formatDuration(v.idle_seconds)} ago
-                          </span>
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            className="h-7 px-2 text-xs text-sky-400 hover:text-sky-300"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setSelectedVessel(v);
-                            }}
-                          >
-                            <Eye className="h-3.5 w-3.5" />
-                          </Button>
-                        </div>
-                      </TableCell>
-                    </TableRow>
-                  );
-                })}
-              </TableBody>
-            </Table>
-          </div>
-
-          {/* Mobile View: Edge-to-Edge shadcn Card Deck */}
-          <div className="flex flex-col gap-3 p-3 md:hidden">
-            {vessels.map((v) => {
-              const isMoored =
-                (v.sog !== null && v.sog < 0.5) ||
-                v.nav_status_string === "Moored";
-
-              return (
-                <div
-                  key={v.mmsi}
-                  onClick={() => setSelectedVessel(v)}
-                  className="flex flex-col gap-2.5 rounded-lg border border-border bg-background/70 p-3.5 transition-colors hover:border-sky-500/40 active:bg-accent/30 cursor-pointer min-w-0 max-w-full overflow-hidden"
-                >
-                  <div className="flex items-start justify-between gap-2 min-w-0">
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <VesselThumbnail vessel={v} />
-                      <div className="min-w-0">
-                        <div className="text-sm font-semibold text-foreground truncate">
-                          {v.vessel_name}
-                        </div>
-                        <div className="font-mono text-[11px] text-muted-foreground truncate">
-                          MMSI {v.mmsi}
-                          {v.destination ? ` • ${v.destination}` : ""}
-                        </div>
                       </div>
                     </div>
-                    <div className="shrink-0">
-                      {isMoored ? (
-                        <Badge variant="moored">
-                          ⚓ Moored ({formatDuration(v.moored_seconds)})
-                        </Badge>
-                      ) : (
-                        <Badge variant="live">
-                          ●{" "}
-                          {v.sog !== null
-                            ? `${Number(v.sog).toFixed(1)} kn`
-                            : "Live"}
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Badge variant="secondary">
+                        {formatVesselType(v.vessel_type)}
+                      </Badge>
+                      <Badge
+                        variant={
+                          v.vessel_class === "Class B" ? "purple" : "outline"
+                        }
+                      >
+                        {v.vessel_class || "Class A"}
+                      </Badge>
+                      {v.ship_length && (
+                        <Badge variant="outline" className="font-mono">
+                          {v.ship_length}m
                         </Badge>
                       )}
                     </div>
-                  </div>
 
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <Badge variant="secondary">
-                      {formatVesselType(v.vessel_type)}
-                    </Badge>
-                    <Badge
-                      variant={
-                        v.vessel_class === "Class B" ? "purple" : "outline"
-                      }
-                    >
-                      {v.vessel_class || "Class A"}
-                    </Badge>
-                    {v.ship_length && (
-                      <Badge variant="outline" className="font-mono">
-                        {v.ship_length}m
-                      </Badge>
-                    )}
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-2 rounded-md border border-border/60 bg-card p-2.5 font-mono text-xs">
-                    <div>
-                      <div className="text-[10px] uppercase text-muted-foreground">
-                        Speed (SOG)
+                    <div className="grid grid-cols-2 gap-2 rounded-md border border-border/60 bg-card p-2.5 font-mono text-xs">
+                      <div>
+                        <div className="text-[10px] uppercase text-muted-foreground">
+                          Speed (SOG)
+                        </div>
+                        <div className="font-semibold text-foreground">
+                          {v.sog !== null
+                            ? `${Number(v.sog).toFixed(1)} kn`
+                            : "—"}{" "}
+                          <span className="text-[10px] font-normal text-muted-foreground">
+                            (max {Number(v.max_sog_knots || 0).toFixed(1)})
+                          </span>
+                        </div>
                       </div>
-                      <div className="font-semibold text-foreground">
-                        {v.sog !== null
-                          ? `${Number(v.sog).toFixed(1)} kn`
-                          : "—"}{" "}
-                        <span className="text-[10px] font-normal text-muted-foreground">
-                          (max {Number(v.max_sog_knots || 0).toFixed(1)})
-                        </span>
+                      <div>
+                        <div className="text-[10px] uppercase text-muted-foreground">
+                          Distance
+                        </div>
+                        <div className="font-semibold text-foreground">
+                          {Number(v.current_distance_km).toFixed(2)} km{" "}
+                          <span className="text-[10px] font-normal text-muted-foreground">
+                            (Min {Number(v.min_distance_km).toFixed(2)})
+                          </span>
+                        </div>
                       </div>
-                    </div>
-                    <div>
-                      <div className="text-[10px] uppercase text-muted-foreground">
-                        Distance
+                      <div>
+                        <div className="text-[10px] uppercase text-muted-foreground">
+                          Zone Time
+                        </div>
+                        <div className="font-semibold text-foreground">
+                          {formatDuration(v.duration_seconds)}
+                        </div>
                       </div>
-                      <div className="font-semibold text-foreground">
-                        {Number(v.current_distance_km).toFixed(2)} km{" "}
-                        <span className="text-[10px] font-normal text-muted-foreground">
-                          (Min {Number(v.min_distance_km).toFixed(2)})
-                        </span>
-                      </div>
-                    </div>
-                    <div>
-                      <div className="text-[10px] uppercase text-muted-foreground">
-                        Zone Time
-                      </div>
-                      <div className="font-semibold text-foreground">
-                        {formatDuration(v.duration_seconds)}
-                      </div>
-                    </div>
-                    <div>
-                      <div className="text-[10px] uppercase text-muted-foreground">
-                        Last Ping
-                      </div>
-                      <div className="font-semibold text-muted-foreground">
-                        {formatDuration(v.idle_seconds)} ago
+                      <div>
+                        <div className="text-[10px] uppercase text-muted-foreground">
+                          Last Ping
+                        </div>
+                        <div className="font-semibold text-muted-foreground">
+                          {formatDuration(v.idle_seconds)} ago
+                        </div>
                       </div>
                     </div>
                   </div>
-                </div>
-              );
-            })}
-          </div>
-        </CardContent>
-      </Card>
+                );
+              })}
+            </div>
+          </CardContent>
+        </Card>
 
-      <VesselInspectorDialog
-        vessel={selectedVessel}
-        open={Boolean(selectedVessel)}
-        onOpenChange={(open) => {
-          if (!open) setSelectedVessel(null);
-        }}
-      />
+        {/* Live Bounding Box Map (Right of table on desktop, below on mobile; or thin accordion strip when minimised) */}
+        <LiveVesselsMap
+          vessels={vessels}
+          geofence={live?.geofence}
+          minimized={mapMinimized}
+          onToggleMinimize={handleToggleMinimize}
+          onSelectVessel={(vessel) => handleVesselClick(vessel)}
+        />
+      </div>
+
+      {!onSelectVessel && (
+        <VesselInspectorDialog
+          vessel={internalSelectedVessel}
+          open={Boolean(internalSelectedVessel)}
+          onOpenChange={(open) => {
+            if (!open) setInternalSelectedVessel(null);
+          }}
+        />
+      )}
     </>
   );
 };

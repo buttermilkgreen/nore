@@ -61,6 +61,7 @@ class PhotoManager:
         self._attempted_mmsis: set[int] = set()
         self._tasks: set[asyncio.Task[Any]] = set()
         self._blacklisted_count_cache: int = 0
+        self._custom_photos_count_cache: int = 0
 
     def mark_debug_vessel(self, mmsi: int) -> None:
         """Register a synthetic simulator MMSI so it is provided with generated card graphics."""
@@ -185,9 +186,25 @@ class PhotoManager:
         """Return existing unique local image files for `mmsi` sorted by index."""
         return self._deduplicate_and_reindex_vessel(mmsi, allow_svg=allow_svg)
 
+    def _is_photo_deleted(self, mmsi: int) -> bool:
+        """Return True if the user explicitly binned/deleted photos for `mmsi`."""
+        vessel_dir = self.photos_dir / str(int(mmsi))
+        return (vessel_dir / ".deleted").is_file()
+
+    def _clear_deleted_marker(self, mmsi: int) -> None:
+        """Remove the `.deleted` marker for `mmsi` if present."""
+        marker = self.photos_dir / str(int(mmsi)) / ".deleted"
+        if marker.is_file():
+            try:
+                marker.unlink()
+            except OSError:
+                pass
+
     def has_resolved_photos(self, mmsi: int, is_debug: bool | None = None) -> bool:
         """Return True if photos exist or have already been resolved/attempted for `mmsi`."""
         mmsi_int = int(mmsi)
+        if self._is_photo_deleted(mmsi_int):
+            return True
         dbg = is_debug if is_debug is not None else self.is_debug_vessel(mmsi_int)
         if len(self.get_existing_files(mmsi_int, allow_svg=dbg)) > 0:
             return True
@@ -261,6 +278,11 @@ class PhotoManager:
 
         vessel_dir = self.photos_dir / str(mmsi_int)
         vessel_dir.mkdir(parents=True, exist_ok=True)
+
+        # If the user explicitly binned all photos for this vessel, stay on placeholder
+        if self._is_photo_deleted(mmsi_int):
+            self._attempted_mmsis.add(mmsi_int)
+            return []
 
         # For genuine ships, remove any stale placeholder SVG cards from previous runs
         if not debug_flag:
@@ -423,6 +445,7 @@ class PhotoManager:
             self._blacklisted_count_cache = await self.db.get_blacklisted_photos_count()
 
         # 2. Reset attempted state and try to fetch an alternative non-blacklisted photo
+        self._clear_deleted_marker(mmsi_int)
         self._attempted_mmsis.discard(mmsi_int)
         return await self.ensure_photos_for_vessel(
             mmsi=mmsi_int,
@@ -446,6 +469,7 @@ class PhotoManager:
     ) -> list[str]:
         """Re-attempt photo search for `mmsi` (excluding any blacklisted photos)."""
         mmsi_int = int(mmsi)
+        self._clear_deleted_marker(mmsi_int)
         self._attempted_mmsis.discard(mmsi_int)
         return await self.ensure_photos_for_vessel(
             mmsi=mmsi_int,
@@ -457,11 +481,177 @@ class PhotoManager:
             is_debug=is_debug,
         )
 
+    async def delete_vessel_photos(
+        self,
+        mmsi: int,
+        blacklist_current: bool = True,
+    ) -> list[str]:
+        """Delete all stored photos for `mmsi` and mark it to stay on the placeholder until refreshed or uploaded."""
+        mmsi_int = int(mmsi)
+        debug_flag = self.is_debug_vessel(mmsi_int)
+
+        record = await self.db.get_vessel_photo_record(mmsi_int, 1)
+        existing_file = self.find_photo_file(mmsi_int, 1, is_debug=debug_flag)
+
+        img_hash = record.get("image_hash") if record else None
+        src_url = record.get("source_url") if record else None
+        src_type = record.get("source") if record else None
+
+        if existing_file and existing_file.is_file():
+            try:
+                raw_bytes = existing_file.read_bytes()
+                if not img_hash and raw_bytes:
+                    img_hash = hashlib.sha256(raw_bytes).hexdigest()
+            except OSError:
+                pass
+
+        vessel_dir = self.photos_dir / str(mmsi_int)
+        vessel_dir.mkdir(parents=True, exist_ok=True)
+        for f in vessel_dir.glob("*.*"):
+            if f.name == ".deleted":
+                continue
+            try:
+                f.unlink()
+            except OSError:
+                pass
+
+        await self.db.delete_vessel_photos_for_mmsi(mmsi_int)
+        self._custom_photos_count_cache = await self.db.get_custom_photos_count()
+
+        if blacklist_current and img_hash and src_type != "user_upload":
+            await self.db.add_blacklisted_photo(
+                mmsi=mmsi_int, image_hash=img_hash, source_url=src_url
+            )
+            self._blacklisted_count_cache = await self.db.get_blacklisted_photos_count()
+
+        try:
+            (vessel_dir / ".deleted").write_text("deleted", encoding="utf-8")
+        except OSError:
+            pass
+        self._attempted_mmsis.add(mmsi_int)
+        return []
+
+    @staticmethod
+    def _detect_image_extension(
+        raw_bytes: bytes,
+        content_type: str | None = None,
+        filename: str | None = None,
+    ) -> str | None:
+        """Validate image magic bytes (or extension fallback) and return canonical extension."""
+        if not raw_bytes or len(raw_bytes) < 12:
+            return None
+        if raw_bytes.startswith(b"\xff\xd8\xff"):
+            return ".jpg"
+        if raw_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+            return ".png"
+        if raw_bytes[:4] == b"RIFF" and raw_bytes[8:12] == b"WEBP":
+            return ".webp"
+
+        ct = (content_type or "").lower()
+        if "jpeg" in ct or "jpg" in ct:
+            return ".jpg"
+        if "png" in ct:
+            return ".png"
+        if "webp" in ct:
+            return ".webp"
+
+        if filename:
+            lower_name = filename.lower()
+            for ext in (".jpg", ".jpeg", ".png", ".webp"):
+                if lower_name.endswith(ext):
+                    return ".jpg" if ext == ".jpeg" else ext
+        return None
+
+    async def save_uploaded_photo(
+        self,
+        mmsi: int,
+        raw_bytes: bytes,
+        content_type: str | None = None,
+        filename: str | None = None,
+    ) -> list[str]:
+        """Validate and store a single user-uploaded photo for `mmsi`, replacing any existing photos."""
+        mmsi_int = int(mmsi)
+        max_bytes = 15 * 1024 * 1024
+        if not raw_bytes:
+            raise ValueError("Uploaded file is empty")
+        if len(raw_bytes) > max_bytes:
+            raise ValueError("Uploaded photo exceeds 15 MB limit")
+
+        ext = self._detect_image_extension(
+            raw_bytes, content_type=content_type, filename=filename
+        )
+        if ext is None:
+            raise ValueError("Unsupported image format. Please upload a JPEG, PNG, or WebP image.")
+
+        vessel_dir = self.photos_dir / str(mmsi_int)
+        vessel_dir.mkdir(parents=True, exist_ok=True)
+
+        self._clear_deleted_marker(mmsi_int)
+        for old_f in vessel_dir.glob("*.*"):
+            try:
+                old_f.unlink()
+            except OSError:
+                pass
+
+        await self.db.delete_vessel_photos_for_mmsi(mmsi_int)
+
+        target_path = vessel_dir / f"1{ext}"
+        target_path.write_bytes(raw_bytes)
+        img_hash = hashlib.sha256(raw_bytes).hexdigest()
+
+        await self.db.record_vessel_photo(
+            mmsi=mmsi_int,
+            photo_index=1,
+            file_path=str(target_path),
+            file_size_bytes=len(raw_bytes),
+            source="user_upload",
+            source_url=filename or "user_upload",
+            image_hash=img_hash,
+        )
+        self._custom_photos_count_cache = await self.db.get_custom_photos_count()
+        self._attempted_mmsis.add(mmsi_int)
+        return self.get_vessel_photo_urls(mmsi_int)
+
+    async def delete_all_custom_photos(self) -> int:
+        """Delete all user-uploaded vessel photos from disk and SQLite."""
+        custom_records = await self.db.get_custom_photos()
+        for rec in custom_records:
+            mmsi = int(rec["mmsi"])
+            fpath = Path(rec["file_path"]) if rec.get("file_path") else None
+            if fpath and fpath.is_file():
+                try:
+                    fpath.unlink()
+                except OSError:
+                    pass
+            vessel_dir = self.photos_dir / str(mmsi)
+            if vessel_dir.is_dir():
+                for f in vessel_dir.glob("*.*"):
+                    if f.name != ".deleted":
+                        try:
+                            f.unlink()
+                        except OSError:
+                            pass
+            self._attempted_mmsis.discard(mmsi)
+
+        deleted = await self.db.delete_custom_photos()
+        self._custom_photos_count_cache = 0
+        _LOGGER.info("Deleted %d custom uploaded vessel photo(s)", deleted)
+        return deleted
+
     async def clear_blacklist(self) -> int:
         """Clear all blacklisted photos from the database and reset attempted lookup cache."""
         cleared = await self.db.clear_blacklisted_photos()
         self._blacklisted_count_cache = 0
         self._attempted_mmsis.clear()
+        if self.photos_dir.is_dir():
+            for child in self.photos_dir.iterdir():
+                if child.is_dir():
+                    marker = child / ".deleted"
+                    if marker.is_file():
+                        try:
+                            marker.unlink()
+                        except OSError:
+                            pass
         return cleared
 
     def _fetch_online_images_sync(
@@ -899,11 +1089,13 @@ class PhotoManager:
             "total_bytes": total_bytes,
             "total_size_human": size_human,
             "blacklisted_count": self._blacklisted_count_cache,
+            "custom_photos_count": self._custom_photos_count_cache,
         }
 
     async def get_library_stats_async(self) -> dict[str, Any]:
-        """Compute photo library statistics including the live database count of blacklisted photos."""
+        """Compute photo library statistics including live counts of blacklisted and custom photos."""
         self._blacklisted_count_cache = await self.db.get_blacklisted_photos_count()
+        self._custom_photos_count_cache = await self.db.get_custom_photos_count()
         return self.get_library_stats()
 
     async def purge_all_photos(self) -> int:
@@ -919,6 +1111,7 @@ class PhotoManager:
                     except OSError:
                         pass
         await self.db.delete_all_vessel_photos()
+        self._custom_photos_count_cache = 0
         self._attempted_mmsis.clear()
         _LOGGER.warning("🧹 Purged %d vessel photo(s) from %s", deleted_count, self.photos_dir)
         return int(deleted_count)

@@ -11,6 +11,7 @@
     "moduleResolution": "bundler",
     "jsx": "react-jsx",
     "types": ["vite/client"],
+    "noEmit": true,
 
     /* Linting */
     "strict": true,

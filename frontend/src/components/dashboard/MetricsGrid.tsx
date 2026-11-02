@@ -1,13 +1,15 @@
 import React from "react";
 import { Calendar, BarChart3, CalendarDays, Trophy } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
-import type { StatsCounts } from "@/types/shipsy";
+import { TideCard } from "@/components/dashboard/TideCard";
+import type { StatsCounts, TideData } from "@/types/shipsy";
 
 interface MetricsGridProps {
   counts: StatsCounts | null;
+  tides?: TideData | null;
 }
 
-export const MetricsGrid: React.FC<MetricsGridProps> = ({ counts }) => {
+export const MetricsGrid: React.FC<MetricsGridProps> = ({ counts, tides = null }) => {
   const b = counts?.breakdown;
   const todayUnique = b?.today?.unique_vessels ?? counts?.today ?? 0;
   const todayTotal = counts?.today ?? b?.today?.transits ?? 0;
@@ -52,14 +54,22 @@ export const MetricsGrid: React.FC<MetricsGridProps> = ({ counts }) => {
     },
   ];
 
+  const showTides = tides ? tides.enabled !== false : true;
+
   return (
-    <section className="grid grid-cols-4 gap-1.5 sm:gap-3 w-full min-w-0 max-w-full">
+    <section
+      className={`grid gap-1.5 sm:gap-3 w-full min-w-0 max-w-full ${
+        showTides
+          ? "grid-cols-4 sm:grid-cols-5"
+          : "grid-cols-2 sm:grid-cols-4"
+      }`}
+    >
       {cards.map((c) => (
         <Card
           key={c.label}
           className="min-w-0 max-w-full overflow-hidden transition-colors hover:border-border/90"
         >
-          <CardContent className="flex flex-col justify-between p-2 sm:p-4">
+          <CardContent className="flex h-full flex-col justify-between p-2 sm:p-4">
             <div className="flex items-center justify-between gap-1 sm:gap-2 min-w-0">
               <span className="truncate text-[10px] sm:text-xs font-medium text-muted-foreground">
                 <span className="sm:hidden">{c.mobileLabel}</span>
@@ -82,6 +92,11 @@ export const MetricsGrid: React.FC<MetricsGridProps> = ({ counts }) => {
           </CardContent>
         </Card>
       ))}
+      {showTides && (
+        <div className="col-span-4 sm:col-span-1 min-w-0 max-w-full">
+          <TideCard tides={tides} />
+        </div>
+      )}
     </section>
   );
 };

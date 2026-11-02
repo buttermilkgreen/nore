@@ -1,0 +1,559 @@
+import React, { useEffect, useRef, useState, useCallback, useMemo } from "react";
+import L from "leaflet";
+import "leaflet/dist/leaflet.css";
+import {
+  Map as MapIcon,
+  ChevronUp,
+  ChevronDown,
+  Maximize2,
+  Navigation,
+} from "lucide-react";
+import {
+  Card,
+  CardHeader,
+  CardTitle,
+  CardDescription,
+  CardContent,
+} from "@/components/ui/card";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import type { GeofenceInfo, LiveVessel } from "@/types/shipsy";
+
+interface LiveVesselsMapProps {
+  vessels: LiveVessel[];
+  geofence?: GeofenceInfo | null;
+  minimized: boolean;
+  onToggleMinimize: () => void;
+  onSelectVessel: (vessel: LiveVessel) => void;
+}
+
+const OSM_TILE_URL = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
+const OPENSEAMAP_TILE_URL =
+  "https://tiles.openseamap.org/seamark/{z}/{x}/{y}.png";
+const TILE_ATTRIBUTION =
+  '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a> contributors';
+
+function computeBoundingBox(
+  geofence: GeofenceInfo | null | undefined,
+  vessels: LiveVessel[]
+): [number, number, number, number] {
+  if (geofence?.bbox && geofence.bbox.length === 4) {
+    return geofence.bbox;
+  }
+  if (
+    geofence &&
+    geofence.lat_min !== null &&
+    geofence.lat_min !== undefined &&
+    geofence.lat_max !== null &&
+    geofence.lat_max !== undefined &&
+    geofence.lon_min !== null &&
+    geofence.lon_min !== undefined &&
+    geofence.lon_max !== null &&
+    geofence.lon_max !== undefined
+  ) {
+    return [
+      Math.min(geofence.lat_min, geofence.lat_max),
+      Math.min(geofence.lon_min, geofence.lon_max),
+      Math.max(geofence.lat_min, geofence.lat_max),
+      Math.max(geofence.lon_min, geofence.lon_max),
+    ];
+  }
+  if (geofence && geofence.home_lat && geofence.home_lon) {
+    const rKm = Math.max(1, geofence.radius_km || 10);
+    const dLat = rKm / 111.32;
+    const cosLat = Math.max(0.1, Math.cos((geofence.home_lat * Math.PI) / 180));
+    const dLon = rKm / (111.32 * cosLat);
+    return [
+      geofence.home_lat - dLat,
+      geofence.home_lon - dLon,
+      geofence.home_lat + dLat,
+      geofence.home_lon + dLon,
+    ];
+  }
+  if (vessels.length > 0) {
+    const lats = vessels.map((v) => v.latitude);
+    const lons = vessels.map((v) => v.longitude);
+    const minLat = Math.min(...lats) - 0.01;
+    const maxLat = Math.max(...lats) + 0.01;
+    const minLon = Math.min(...lons) - 0.015;
+    const maxLon = Math.max(...lons) + 0.015;
+    return [minLat, minLon, maxLat, maxLon];
+  }
+  return [51.4, -2.9, 51.6, -2.6];
+}
+
+function escapeHtml(str: string): string {
+  return str
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function buildVesselMarkerIcon(vessel: LiveVessel, isDark: boolean): L.DivIcon {
+  const isMoored =
+    (vessel.sog !== null && vessel.sog < 0.5) ||
+    vessel.nav_status_string === "Moored";
+  const rotation =
+    vessel.heading !== null && vessel.heading !== undefined
+      ? vessel.heading
+      : vessel.cog !== null && vessel.cog !== undefined
+      ? vessel.cog
+      : 0;
+
+  const badgeBg = isDark ? "rgba(9, 9, 11, 0.9)" : "rgba(255, 255, 255, 0.94)";
+  const badgeText = isDark ? "#f8fafc" : "#0f172a";
+  const badgeBorder = isMoored
+    ? "rgba(245, 158, 11, 0.6)"
+    : "rgba(14, 165, 233, 0.6)";
+  const accentColor = isMoored ? "#f59e0b" : "#0284c7";
+  const pulseColor = isMoored
+    ? "rgba(245, 158, 11, 0.35)"
+    : "rgba(14, 165, 233, 0.35)";
+
+  const speedLabel = isMoored
+    ? "⚓ Moored"
+    : vessel.sog !== null && vessel.sog !== undefined
+    ? `${Number(vessel.sog).toFixed(1)} kn`
+    : "Live";
+
+  const shortName = escapeHtml(
+    vessel.vessel_name.length > 16
+      ? `${vessel.vessel_name.slice(0, 15)}…`
+      : vessel.vessel_name
+  );
+
+  const centerGlyph = isMoored
+    ? `<div style="width:26px;height:26px;border-radius:9999px;background:${accentColor};border:2px solid #fff;display:flex;align-items:center;justify-content:center;box-shadow:0 2px 8px rgba(0,0,0,0.35);font-size:13px;line-height:1;">⚓</div>`
+    : `<div style="width:28px;height:28px;border-radius:9999px;background:${accentColor};border:2px solid #fff;display:flex;align-items:center;justify-content:center;box-shadow:0 2px 8px rgba(0,0,0,0.35);transform:rotate(${rotation}deg);">
+         <svg width="14" height="14" viewBox="0 0 24 24" fill="#ffffff" stroke="#ffffff" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+           <polygon points="12 2 19 21 12 17 5 21 12 2" />
+         </svg>
+       </div>`;
+
+  const html = `
+    <div style="position:relative;display:flex;flex-direction:column;align-items:center;cursor:pointer;user-select:none;transform:translate(-50%, -14px);">
+      <div style="position:relative;display:flex;align-items:center;justify-content:center;width:34px;height:34px;">
+        <span style="position:absolute;inset:0;border-radius:9999px;background:${pulseColor};animation:ping 2s cubic-bezier(0,0,0.2,1) infinite;"></span>
+        ${centerGlyph}
+      </div>
+      <div style="margin-top:2px;padding:1px 6px;border-radius:6px;background:${badgeBg};color:${badgeText};border:1px solid ${badgeBorder};box-shadow:0 2px 6px rgba(0,0,0,0.22);font-size:10px;font-weight:600;white-space:nowrap;display:flex;align-items:center;gap:4px;line-height:1.35;">
+        <span>${shortName}</span>
+        <span style="opacity:0.85;font-family:ui-monospace,monospace;font-weight:500;">• ${speedLabel}</span>
+      </div>
+    </div>
+  `;
+
+  return L.divIcon({
+    className: "shipsy-ship-marker",
+    html,
+    iconSize: [0, 0],
+    iconAnchor: [0, 0],
+  });
+}
+
+export const LiveVesselsMap: React.FC<LiveVesselsMapProps> = ({
+  vessels,
+  geofence,
+  minimized,
+  onToggleMinimize,
+  onSelectVessel,
+}) => {
+  const mapContainerRef = useRef<HTMLDivElement | null>(null);
+  const mapInstanceRef = useRef<L.Map | null>(null);
+  const overlayLayerGroupRef = useRef<L.LayerGroup | null>(null);
+  const prevBboxKeyRef = useRef<string>("");
+
+  const [isDark, setIsDark] = useState<boolean>(() =>
+    typeof document !== "undefined"
+      ? document.documentElement.classList.contains("dark")
+      : true
+  );
+
+  // Track dark/light theme changes on <html>
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const root = document.documentElement;
+    const observer = new MutationObserver(() => {
+      setIsDark(root.classList.contains("dark"));
+    });
+    observer.observe(root, { attributes: true, attributeFilter: ["class"] });
+    return () => observer.disconnect();
+  }, []);
+
+  const bbox = useMemo(
+    () => computeBoundingBox(geofence, vessels),
+    [geofence, vessels]
+  );
+  const bboxKey = `${bbox[0].toFixed(4)},${bbox[1].toFixed(4)},${bbox[2].toFixed(4)},${bbox[3].toFixed(4)}`;
+
+  const fitMapToBoundingBox = useCallback(() => {
+    const map = mapInstanceRef.current;
+    if (!map) return;
+    map.invalidateSize();
+    const bounds = L.latLngBounds(
+      [bbox[0], bbox[1]],
+      [bbox[2], bbox[3]]
+    );
+    vessels.forEach((v) => {
+      if (
+        typeof v.latitude === "number" &&
+        typeof v.longitude === "number"
+      ) {
+        bounds.extend([v.latitude, v.longitude]);
+      }
+    });
+    map.fitBounds(bounds, { padding: [18, 18], maxZoom: 17 });
+  }, [bbox, vessels]);
+
+  // Initialize or tear down Leaflet map when minimized state changes
+  useEffect(() => {
+    if (minimized) {
+      if (mapInstanceRef.current) {
+        mapInstanceRef.current.remove();
+        mapInstanceRef.current = null;
+        overlayLayerGroupRef.current = null;
+      }
+      return;
+    }
+
+    const container = mapContainerRef.current;
+    if (!container || mapInstanceRef.current) return;
+
+    const map = L.map(container, {
+      zoomControl: true,
+      attributionControl: true,
+      scrollWheelZoom: true,
+    });
+
+    // Free, open-source OpenStreetMap base tiles (no API key required)
+    L.tileLayer(OSM_TILE_URL, {
+      attribution: TILE_ATTRIBUTION,
+      maxZoom: 19,
+    }).addTo(map);
+
+    // Optional OpenSeaMap nautical seamarks overlay
+    L.tileLayer(OPENSEAMAP_TILE_URL, {
+      maxZoom: 18,
+      opacity: 0.85,
+    }).addTo(map);
+
+    const overlayGroup = L.layerGroup().addTo(map);
+
+    mapInstanceRef.current = map;
+    overlayLayerGroupRef.current = overlayGroup;
+
+    // Fit initial bounding box
+    const bounds = L.latLngBounds([bbox[0], bbox[1]], [bbox[2], bbox[3]]);
+    vessels.forEach((v) => {
+      bounds.extend([v.latitude, v.longitude]);
+    });
+    map.fitBounds(bounds, { padding: [18, 18], maxZoom: 17 });
+    prevBboxKeyRef.current = bboxKey;
+
+    // Re-validate size and re-fit after grid layout settles
+    const resizeTimer = window.setTimeout(() => {
+      map.invalidateSize();
+      map.fitBounds(bounds, { padding: [18, 18], maxZoom: 17 });
+    }, 150);
+
+    // Keep map canvas in sync whenever the companion table stretches or shrinks the card
+    let resizeObserver: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined") {
+      resizeObserver = new ResizeObserver(() => {
+        map.invalidateSize();
+      });
+      resizeObserver.observe(container);
+    }
+
+    return () => {
+      if (resizeObserver) {
+        resizeObserver.disconnect();
+      }
+      window.clearTimeout(resizeTimer);
+      map.remove();
+      mapInstanceRef.current = null;
+      overlayLayerGroupRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [minimized]);
+
+  // Re-fit bounds if the configured geofence bounding box changes
+  useEffect(() => {
+    if (minimized || !mapInstanceRef.current) return;
+    if (prevBboxKeyRef.current !== bboxKey) {
+      prevBboxKeyRef.current = bboxKey;
+      fitMapToBoundingBox();
+    }
+  }, [bboxKey, minimized, fitMapToBoundingBox]);
+
+  // Render bounding box perimeter, vessel movement trails, and interactive ship markers
+  useEffect(() => {
+    if (minimized) return;
+    const group = overlayLayerGroupRef.current;
+    if (!group) return;
+
+    group.clearLayers();
+
+    const latSpan = Math.max(0.002, bbox[2] - bbox[0]);
+
+    // 1. Draw the Bounding Box rectangle
+    const rectBounds: L.LatLngBoundsExpression = [
+      [bbox[0], bbox[1]],
+      [bbox[2], bbox[3]],
+    ];
+    L.rectangle(rectBounds, {
+      color: "#0284c7",
+      weight: 2,
+      opacity: 0.85,
+      dashArray: "6 6",
+      fillColor: "#38bdf8",
+      fillOpacity: isDark ? 0.06 : 0.05,
+      interactive: false,
+    }).addTo(group);
+
+    // If RADIUS mode, also draw the circular radius inside the bounding box
+    if (
+      geofence &&
+      geofence.mode === "RADIUS" &&
+      geofence.home_lat &&
+      geofence.home_lon &&
+      geofence.radius_km
+    ) {
+      L.circle([geofence.home_lat, geofence.home_lon], {
+        radius: geofence.radius_km * 1000,
+        color: "#10b981",
+        weight: 1.5,
+        opacity: 0.65,
+        dashArray: "4 6",
+        fill: false,
+        interactive: false,
+      }).addTo(group);
+    }
+
+    // 2. Draw each active vessel's movement trail & ship marker
+    vessels.forEach((vessel) => {
+      if (
+        typeof vessel.latitude !== "number" ||
+        typeof vessel.longitude !== "number"
+      ) {
+        return;
+      }
+
+      const isMoored =
+        (vessel.sog !== null && vessel.sog < 0.5) ||
+        vessel.nav_status_string === "Moored";
+      const trailColor = isMoored ? "#f59e0b" : "#0284c7";
+
+      // Build coordinate array from vessel.track + current position
+      const rawTrack: [number, number][] = Array.isArray(vessel.track)
+        ? [...vessel.track]
+        : [];
+      const currentPt: [number, number] = [vessel.latitude, vessel.longitude];
+      if (
+        rawTrack.length === 0 ||
+        rawTrack[rawTrack.length - 1][0] !== currentPt[0] ||
+        rawTrack[rawTrack.length - 1][1] !== currentPt[1]
+      ) {
+        rawTrack.push(currentPt);
+      }
+
+      // Draw movement wake polyline if at least 2 points exist
+      if (rawTrack.length >= 2) {
+        const glowLine = L.polyline(rawTrack, {
+          color: trailColor,
+          weight: 6,
+          opacity: 0.25,
+          lineCap: "round",
+          lineJoin: "round",
+        });
+        glowLine.on("click", () => onSelectVessel(vessel));
+        glowLine.addTo(group);
+
+        const trailLine = L.polyline(rawTrack, {
+          color: trailColor,
+          weight: 2.5,
+          opacity: 0.95,
+          dashArray: "5 5",
+          lineCap: "round",
+          lineJoin: "round",
+        });
+        trailLine.on("click", () => onSelectVessel(vessel));
+        trailLine.addTo(group);
+
+        // Draw small waypoint dots along historical positions
+        rawTrack.slice(0, -1).forEach((pt, idx) => {
+          L.circleMarker(pt, {
+            radius: idx === 0 ? 3.5 : 2.5,
+            color: trailColor,
+            fillColor: "#ffffff",
+            fillOpacity: 0.95,
+            weight: 1.5,
+          })
+            .on("click", () => onSelectVessel(vessel))
+            .addTo(group);
+        });
+      }
+
+      // Draw short projected course vector ahead of moving ships (scaled to bbox size)
+      const courseDeg =
+        vessel.cog !== null && vessel.cog !== undefined
+          ? vessel.cog
+          : vessel.heading;
+      if (!isMoored && courseDeg !== null && courseDeg !== undefined) {
+        const rad = (courseDeg * Math.PI) / 180;
+        const projDeg = latSpan * 0.14;
+        const cosLat = Math.max(
+          0.1,
+          Math.cos((vessel.latitude * Math.PI) / 180)
+        );
+        const headLat = vessel.latitude + projDeg * Math.cos(rad);
+        const headLon =
+          vessel.longitude + (projDeg * Math.sin(rad)) / cosLat;
+        L.polyline(
+          [
+            [vessel.latitude, vessel.longitude],
+            [headLat, headLon],
+          ],
+          {
+            color: "#0284c7",
+            weight: 2,
+            opacity: 0.7,
+            dashArray: "3 4",
+            interactive: false,
+          }
+        ).addTo(group);
+      }
+
+      // Draw interactive ship marker; tapping opens VesselInspectorDialog
+      const marker = L.marker([vessel.latitude, vessel.longitude], {
+        icon: buildVesselMarkerIcon(vessel, isDark),
+        keyboard: true,
+        title: `${vessel.vessel_name} (MMSI ${vessel.mmsi})`,
+      });
+      marker.on("click", () => onSelectVessel(vessel));
+      marker.addTo(group);
+    });
+  }, [vessels, bbox, geofence, isDark, minimized, onSelectVessel]);
+
+  // Minimised Accordion Strip View
+  if (minimized) {
+    return (
+      <Card
+        role="button"
+        tabIndex={0}
+        onClick={onToggleMinimize}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            onToggleMinimize();
+          }
+        }}
+        aria-expanded={false}
+        aria-label="Show live bounding box map"
+        className="w-full min-w-0 max-w-full overflow-hidden border-sky-500/35 bg-card/85 transition-colors hover:border-sky-500/60 hover:bg-accent/30 cursor-pointer"
+      >
+        <div className="flex items-center justify-between gap-3 px-4 py-2.5">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-sky-500/15 text-sky-400">
+              <MapIcon className="h-4 w-4" />
+            </div>
+            <span className="text-sm font-semibold text-foreground truncate">
+              Bounding Box Map
+            </span>
+            <Badge variant="live" className="font-mono text-[11px] shrink-0">
+              {vessels.length} {vessels.length === 1 ? "ship" : "ships"}
+            </Badge>
+            <span className="hidden sm:inline text-xs text-muted-foreground truncate">
+              • Tap to expand live movement radar
+            </span>
+          </div>
+
+          <Button
+            variant="ghost"
+            size="sm"
+            className="h-7 gap-1.5 px-2.5 text-xs text-sky-400 hover:text-sky-300 shrink-0"
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleMinimize();
+            }}
+          >
+            <span>Show Map</span>
+            <ChevronDown className="h-4 w-4" />
+          </Button>
+        </div>
+      </Card>
+    );
+  }
+
+  // Expanded Map Card View
+  return (
+    <Card
+      className={`w-full min-w-0 max-w-full overflow-hidden border-sky-500/35 flex flex-col ${
+        minimized ? "" : "lg:h-full lg:max-h-[580px]"
+      }`}
+    >
+      <CardHeader className="border-b border-border/60 py-3 px-4 shrink-0">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="space-y-0.5 min-w-0">
+            <CardTitle className="flex items-center gap-2 text-base sm:text-lg">
+              <MapIcon className="h-4 w-4 text-sky-400 shrink-0" />
+              <span className="truncate">Bounding Box Map</span>
+              <Badge variant="secondary" className="font-mono text-[11px]">
+                OpenStreetMap
+              </Badge>
+            </CardTitle>
+            <CardDescription className="text-xs truncate">
+              Tap a vessel marker to open its card • Dashed line shows movement
+              trail
+            </CardDescription>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-7 gap-1 px-2 text-xs"
+              onClick={fitMapToBoundingBox}
+              title="Re-center map on bounding box"
+            >
+              <Maximize2 className="h-3.5 w-3.5 text-sky-400" />
+              <span className="hidden sm:inline">Fit Box</span>
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-7 gap-1 px-2.5 text-xs"
+              onClick={onToggleMinimize}
+              title="Minimise map to thin strip"
+            >
+              <span>Hide Map</span>
+              <ChevronUp className="h-3.5 w-3.5" />
+            </Button>
+          </div>
+        </div>
+      </CardHeader>
+
+      <CardContent className="p-0 relative z-0 isolate flex-1 flex flex-col min-h-0">
+        <div
+          ref={mapContainerRef}
+          className="shipsy-leaflet-container w-full flex-1 min-h-[260px] sm:min-h-[300px] lg:min-h-[320px]"
+        />
+
+        {/* Subtle Bottom-Left Legend Overlay */}
+        <div className="pointer-events-none absolute bottom-2 left-2 z-[400] flex flex-wrap items-center gap-2 rounded-md border border-border/80 bg-card/85 px-2.5 py-1 text-[10px] font-mono text-muted-foreground backdrop-blur-md shadow-sm">
+          <span className="flex items-center gap-1 text-foreground">
+            <Navigation className="h-2.5 w-2.5 text-sky-400" />
+            Underway
+          </span>
+          <span>•</span>
+          <span className="flex items-center gap-1 text-foreground">
+            <span className="text-amber-400">⚓</span> Moored
+          </span>
+          <span>•</span>
+          <span className="text-sky-400">--- Zone Bounds</span>
+        </div>
+      </CardContent>
+    </Card>
+  );
+};

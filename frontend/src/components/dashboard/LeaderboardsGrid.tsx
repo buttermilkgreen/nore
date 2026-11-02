@@ -18,7 +18,7 @@ import {
   CardTitle,
   CardContent,
 } from "@/components/ui/card";
-import { apiUrl } from "@/lib/api";
+import { apiUrl, resolvePhotoUrl } from "@/lib/api";
 import {
   Table,
   TableHeader,
@@ -27,24 +27,26 @@ import {
   TableHead,
   TableCell,
 } from "@/components/ui/table";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { VesselInspectorDialog } from "@/components/dashboard/VesselInspectorDialog";
 import {
   formatDuration,
   formatShortTime,
+  formatVesselName,
   formatVesselType,
 } from "@/lib/formatters";
 import type { LeaderboardsData, LiveVessel } from "@/types/shipsy";
 
 interface LeaderboardsGridProps {
   leaderboards: LeaderboardsData | null;
+  onSelectVessel?: (vessel: LiveVessel) => void;
 }
 
 export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
   leaderboards,
+  onSelectVessel,
 }) => {
-  const [selectedVessel, setSelectedVessel] = useState<LiveVessel | null>(null);
+  const [internalSelectedVessel, setInternalSelectedVessel] = useState<LiveVessel | null>(null);
   const [expandedCards, setExpandedCards] = useState<Record<string, boolean>>({});
 
   const toggleCard = (id: string) => {
@@ -86,9 +88,14 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
     type: string,
     length?: number | null,
     sog?: number | null,
-    cpa?: number | null
+    cpa?: number | null,
+    firstSeen?: string | null,
+    lastSeen?: string | null,
+    durationSeconds?: number | null,
+    destination?: string | null
   ) => {
-    setSelectedVessel({
+    const fallbackNow = new Date().toISOString();
+    const vessel: LiveVessel = {
       mmsi,
       vessel_name: name,
       vessel_type: type,
@@ -100,10 +107,10 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
       heading: null,
       nav_status_string: "Completed Transit",
       icon: "mdi:ferry",
-      first_seen: new Date().toISOString(),
-      last_seen: new Date().toISOString(),
-      spotted_time: new Date().toISOString(),
-      duration_seconds: 0,
+      first_seen: firstSeen || lastSeen || fallbackNow,
+      last_seen: lastSeen || firstSeen || fallbackNow,
+      spotted_time: lastSeen || firstSeen || fallbackNow,
+      duration_seconds: durationSeconds ?? 0,
       idle_seconds: 0,
       max_sog_knots: sog ?? 0,
       min_distance_km: cpa ?? 0,
@@ -111,11 +118,18 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
       was_moored: false,
       moored_seconds: 0,
       ping_count: 1,
+      destination: destination ?? null,
       ship_length: length,
+      is_live: false,
       photo_urls: [
-        apiUrl(`/api/photos/${mmsi}/1`),
+        resolvePhotoUrl(`/api/photos/${mmsi}/1`),
       ],
-    });
+    };
+    if (onSelectVessel) {
+      onSelectVessel(vessel);
+    } else {
+      setInternalSelectedVessel(vessel);
+    }
   };
 
   const frequent = leaderboards?.most_frequent_vessels || [];
@@ -171,15 +185,10 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
         {/* 1. Most Frequent Vessels */}
         <Card className="w-full min-w-0 max-w-full overflow-hidden">
           <CardHeader className="border-b border-border/60 py-3 px-4">
-            <div className="flex items-center justify-between">
-              <CardTitle className="flex items-center gap-2 text-sm font-semibold">
-                <RotateCcw className="h-4 w-4 text-sky-400" />
-                Most Frequent Vessels
-              </CardTitle>
-              <Badge variant="secondary" className="font-mono text-[10px]">
-                Count
-              </Badge>
-            </div>
+            <CardTitle className="flex items-center gap-2 text-sm font-semibold">
+              <RotateCcw className="h-4 w-4 text-sky-400" />
+              Most Frequent Vessels
+            </CardTitle>
           </CardHeader>
           <CardContent className="p-0">
             <Table>
@@ -204,18 +213,29 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
                       key={r.mmsi}
                       className="cursor-pointer hover:bg-muted/40"
                       onClick={() =>
-                        openInspector(r.mmsi, r.vessel_name, r.vessel_type, null, r.top_speed_knots, r.closest_approach_km)
+                        openInspector(
+                          r.mmsi,
+                          r.vessel_name,
+                          r.vessel_type,
+                          r.ship_length,
+                          r.top_speed_knots,
+                          r.closest_approach_km,
+                          r.start_time || r.last_seen,
+                          r.last_seen,
+                          r.total_duration_seconds,
+                          r.destination
+                        )
                       }
                     >
                       <TableCell className="py-2 sm:py-2.5">{getRankBadge(i)}</TableCell>
                       <TableCell className="py-2 sm:py-2.5">
-                        <div className="font-medium text-foreground text-xs leading-snug truncate max-w-[120px] sm:max-w-none">
-                          {r.vessel_name}
+                        <div className="font-medium text-foreground text-xs leading-snug truncate max-w-[180px] sm:max-w-none">
+                          {formatVesselName(r.vessel_name)}
                         </div>
-                        <div className="flex items-center gap-1 font-mono text-[10px] text-muted-foreground">
-                          <span>MMSI {r.mmsi}</span>
-                          <span>•</span>
-                          <span>{formatVesselType(r.vessel_type)}</span>
+                        <div className="flex items-center gap-1 font-mono text-[10px] text-muted-foreground whitespace-nowrap">
+                          <span className="shrink-0">MMSI {String(r.mmsi).trim()}</span>
+                          <span className="shrink-0">•</span>
+                          <span className="truncate">{formatVesselType(r.vessel_type)}</span>
                         </div>
                       </TableCell>
                       <TableCell className="py-2 sm:py-2.5 text-right font-mono text-xs font-semibold text-sky-400">
@@ -239,15 +259,10 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
         {/* 2. Fastest Ships */}
         <Card className="w-full min-w-0 max-w-full overflow-hidden">
           <CardHeader className="border-b border-border/60 py-3 px-4">
-            <div className="flex items-center justify-between">
-              <CardTitle className="flex items-center gap-2 text-sm font-semibold">
-                <Zap className="h-4 w-4 text-amber-400" />
-                Fastest Ships
-              </CardTitle>
-              <Badge variant="secondary" className="font-mono text-[10px]">
-                Knots
-              </Badge>
-            </div>
+            <CardTitle className="flex items-center gap-2 text-sm font-semibold">
+              <Zap className="h-4 w-4 text-amber-400" />
+              Fastest Ships
+            </CardTitle>
           </CardHeader>
           <CardContent className="p-0">
             <Table>
@@ -272,18 +287,29 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
                       key={r.id || `${r.mmsi}-${i}`}
                       className="cursor-pointer hover:bg-muted/40"
                       onClick={() =>
-                        openInspector(r.mmsi, r.vessel_name, r.vessel_type, null, r.max_sog_knots, r.min_distance_km)
+                        openInspector(
+                          r.mmsi,
+                          r.vessel_name,
+                          r.vessel_type,
+                          r.ship_length,
+                          r.max_sog_knots,
+                          r.min_distance_km,
+                          r.start_time,
+                          r.end_time,
+                          r.duration_seconds,
+                          r.destination
+                        )
                       }
                     >
                       <TableCell className="py-2 sm:py-2.5">{getRankBadge(i)}</TableCell>
                       <TableCell className="py-2 sm:py-2.5">
-                        <div className="font-medium text-foreground text-xs leading-snug truncate max-w-[120px] sm:max-w-none">
-                          {r.vessel_name}
+                        <div className="font-medium text-foreground text-xs leading-snug truncate max-w-[180px] sm:max-w-none">
+                          {formatVesselName(r.vessel_name)}
                         </div>
-                        <div className="flex items-center gap-1 font-mono text-[10px] text-muted-foreground">
-                          <span>MMSI {r.mmsi}</span>
-                          <span>•</span>
-                          <span>{formatVesselType(r.vessel_type)}</span>
+                        <div className="flex items-center gap-1 font-mono text-[10px] text-muted-foreground whitespace-nowrap">
+                          <span className="shrink-0">MMSI {String(r.mmsi).trim()}</span>
+                          <span className="shrink-0">•</span>
+                          <span className="truncate">{formatVesselType(r.vessel_type)}</span>
                         </div>
                       </TableCell>
                       <TableCell className="py-2 sm:py-2.5 text-right font-mono text-xs font-bold text-amber-400">
@@ -307,15 +333,10 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
         {/* 3. Longest Moored Vessels */}
         <Card className="w-full min-w-0 max-w-full overflow-hidden">
           <CardHeader className="border-b border-border/60 py-3 px-4">
-            <div className="flex items-center justify-between">
-              <CardTitle className="flex items-center gap-2 text-sm font-semibold">
-                <Anchor className="h-4 w-4 text-emerald-400" />
-                Longest Moored
-              </CardTitle>
-              <Badge variant="secondary" className="font-mono text-[10px]">
-                &lt; 0.5 Knots
-              </Badge>
-            </div>
+            <CardTitle className="flex items-center gap-2 text-sm font-semibold">
+              <Anchor className="h-4 w-4 text-emerald-400" />
+              Longest Moored
+            </CardTitle>
           </CardHeader>
           <CardContent className="p-0">
             <Table>
@@ -340,16 +361,27 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
                       key={r.id || `${r.mmsi}-${i}`}
                       className="cursor-pointer hover:bg-muted/40"
                       onClick={() =>
-                        openInspector(r.mmsi, r.vessel_name, r.vessel_type, null, null, r.min_distance_km)
+                        openInspector(
+                          r.mmsi,
+                          r.vessel_name,
+                          r.vessel_type,
+                          r.ship_length,
+                          r.max_sog_knots,
+                          r.min_distance_km,
+                          r.start_time,
+                          r.end_time,
+                          r.duration_seconds,
+                          r.destination
+                        )
                       }
                     >
                       <TableCell className="py-2 sm:py-2.5">{getRankBadge(i)}</TableCell>
                       <TableCell className="py-2 sm:py-2.5">
-                        <div className="font-medium text-foreground text-xs leading-snug truncate max-w-[120px] sm:max-w-none">
-                          {r.vessel_name}
+                        <div className="font-medium text-foreground text-xs leading-snug truncate max-w-[180px] sm:max-w-none">
+                          {formatVesselName(r.vessel_name)}
                         </div>
-                        <div className="font-mono text-[10px] text-muted-foreground">
-                          MMSI {r.mmsi}
+                        <div className="font-mono text-[10px] text-muted-foreground whitespace-nowrap">
+                          MMSI {String(r.mmsi).trim()}
                         </div>
                       </TableCell>
                       <TableCell className="py-2 sm:py-2.5 text-right font-mono text-xs font-semibold text-emerald-400">
@@ -373,15 +405,10 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
         {/* 4. Peak Hourly Concurrency */}
         <Card className="w-full min-w-0 max-w-full overflow-hidden">
           <CardHeader className="border-b border-border/60 py-3 px-4">
-            <div className="flex items-center justify-between">
-              <CardTitle className="flex items-center gap-2 text-sm font-semibold">
-                <TrendingUp className="h-4 w-4 text-indigo-400" />
-                Peak Ships
-              </CardTitle>
-              <Badge variant="secondary" className="font-mono text-[10px]">
-                Hourly Window
-              </Badge>
-            </div>
+            <CardTitle className="flex items-center gap-2 text-sm font-semibold">
+              <TrendingUp className="h-4 w-4 text-indigo-400" />
+              Peak Ships
+            </CardTitle>
           </CardHeader>
           <CardContent className="p-0">
             <Table>
@@ -428,15 +455,10 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
         {/* 5. Longest Ships */}
         <Card className="w-full min-w-0 max-w-full overflow-hidden">
           <CardHeader className="border-b border-border/60 py-3 px-4">
-            <div className="flex items-center justify-between">
-              <CardTitle className="flex items-center gap-2 text-sm font-semibold">
-                <Ruler className="h-4 w-4 text-purple-400" />
-                Longest Ships
-              </CardTitle>
-              <Badge variant="secondary" className="font-mono text-[10px]">
-                Meters
-              </Badge>
-            </div>
+            <CardTitle className="flex items-center gap-2 text-sm font-semibold">
+              <Ruler className="h-4 w-4 text-purple-400" />
+              Longest Ships
+            </CardTitle>
           </CardHeader>
           <CardContent className="p-0">
             <Table>
@@ -461,18 +483,29 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
                       key={r.id || `${r.mmsi}-${i}`}
                       className="cursor-pointer hover:bg-muted/40"
                       onClick={() =>
-                        openInspector(r.mmsi, r.vessel_name, r.vessel_type, r.ship_length, r.max_sog_knots, r.min_distance_km)
+                        openInspector(
+                          r.mmsi,
+                          r.vessel_name,
+                          r.vessel_type,
+                          r.ship_length,
+                          r.max_sog_knots,
+                          r.min_distance_km,
+                          r.start_time,
+                          r.end_time,
+                          r.duration_seconds,
+                          r.destination
+                        )
                       }
                     >
                       <TableCell className="py-2 sm:py-2.5">{getRankBadge(i)}</TableCell>
                       <TableCell className="py-2 sm:py-2.5">
-                        <div className="font-medium text-foreground text-xs leading-snug truncate max-w-[120px] sm:max-w-none">
-                          {r.vessel_name}
+                        <div className="font-medium text-foreground text-xs leading-snug truncate max-w-[180px] sm:max-w-none">
+                          {formatVesselName(r.vessel_name)}
                         </div>
-                        <div className="flex items-center gap-1 font-mono text-[10px] text-muted-foreground">
-                          <span>MMSI {r.mmsi}</span>
-                          <span>•</span>
-                          <span>{formatVesselType(r.vessel_type)}</span>
+                        <div className="flex items-center gap-1 font-mono text-[10px] text-muted-foreground whitespace-nowrap">
+                          <span className="shrink-0">MMSI {String(r.mmsi).trim()}</span>
+                          <span className="shrink-0">•</span>
+                          <span className="truncate">{formatVesselType(r.vessel_type)}</span>
                         </div>
                       </TableCell>
                       <TableCell className="py-2 sm:py-2.5 text-right font-mono text-xs font-bold text-purple-400">
@@ -496,15 +529,10 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
         {/* 6. Closest Distance */}
         <Card className="w-full min-w-0 max-w-full overflow-hidden">
           <CardHeader className="border-b border-border/60 py-3 px-4">
-            <div className="flex items-center justify-between">
-              <CardTitle className="flex items-center gap-2 text-sm font-semibold">
-                <Crosshair className="h-4 w-4 text-emerald-400" />
-                Closest Distance
-              </CardTitle>
-              <Badge variant="secondary" className="font-mono text-[10px]">
-                Distance
-              </Badge>
-            </div>
+            <CardTitle className="flex items-center gap-2 text-sm font-semibold">
+              <Crosshair className="h-4 w-4 text-emerald-400" />
+              Closest Distance
+            </CardTitle>
           </CardHeader>
           <CardContent className="p-0">
             <Table>
@@ -529,18 +557,29 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
                       key={r.id || `${r.mmsi}-${i}`}
                       className="cursor-pointer hover:bg-muted/40"
                       onClick={() =>
-                        openInspector(r.mmsi, r.vessel_name, r.vessel_type, r.ship_length, r.max_sog_knots, r.min_distance_km)
+                        openInspector(
+                          r.mmsi,
+                          r.vessel_name,
+                          r.vessel_type,
+                          r.ship_length,
+                          r.max_sog_knots,
+                          r.min_distance_km,
+                          r.start_time,
+                          r.end_time,
+                          r.duration_seconds,
+                          r.destination
+                        )
                       }
                     >
                       <TableCell className="py-2 sm:py-2.5">{getRankBadge(i)}</TableCell>
                       <TableCell className="py-2 sm:py-2.5">
-                        <div className="font-medium text-foreground text-xs leading-snug truncate max-w-[120px] sm:max-w-none">
-                          {r.vessel_name}
+                        <div className="font-medium text-foreground text-xs leading-snug truncate max-w-[180px] sm:max-w-none">
+                          {formatVesselName(r.vessel_name)}
                         </div>
-                        <div className="flex items-center gap-1 font-mono text-[10px] text-muted-foreground">
-                          <span>MMSI {r.mmsi}</span>
-                          <span>•</span>
-                          <span>{formatVesselType(r.vessel_type)}</span>
+                        <div className="flex items-center gap-1 font-mono text-[10px] text-muted-foreground whitespace-nowrap">
+                          <span className="shrink-0">MMSI {String(r.mmsi).trim()}</span>
+                          <span className="shrink-0">•</span>
+                          <span className="truncate">{formatVesselType(r.vessel_type)}</span>
                         </div>
                       </TableCell>
                       <TableCell className="py-2 sm:py-2.5 text-right font-mono text-xs font-bold text-emerald-400">
@@ -564,15 +603,10 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
         {/* 7. Flag */}
         <Card className="w-full min-w-0 max-w-full overflow-hidden">
           <CardHeader className="border-b border-border/60 py-3 px-4">
-            <div className="flex items-center justify-between">
-              <CardTitle className="flex items-center gap-2 text-sm font-semibold">
-                <Flag className="h-4 w-4 text-rose-400" />
-                Flag
-              </CardTitle>
-              <Badge variant="secondary" className="font-mono text-[10px]">
-                Transits
-              </Badge>
-            </div>
+            <CardTitle className="flex items-center gap-2 text-sm font-semibold">
+              <Flag className="h-4 w-4 text-rose-400" />
+              Flag
+            </CardTitle>
           </CardHeader>
           <CardContent className="p-0">
             <Table>
@@ -621,15 +655,10 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
         {/* 8. Vessel Category */}
         <Card className="w-full min-w-0 max-w-full overflow-hidden">
           <CardHeader className="border-b border-border/60 py-3 px-4">
-            <div className="flex items-center justify-between">
-              <CardTitle className="flex items-center gap-2 text-sm font-semibold">
-                <Layers className="h-4 w-4 text-cyan-400" />
-                Vessel Category
-              </CardTitle>
-              <Badge variant="secondary" className="font-mono text-[10px]">
-                Transits
-              </Badge>
-            </div>
+            <CardTitle className="flex items-center gap-2 text-sm font-semibold">
+              <Layers className="h-4 w-4 text-cyan-400" />
+              Vessel Category
+            </CardTitle>
           </CardHeader>
           <CardContent className="p-0">
             <Table>
@@ -677,15 +706,10 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
         {/* 9. Day of the Week */}
         <Card className="w-full min-w-0 max-w-full overflow-hidden">
           <CardHeader className="border-b border-border/60 py-3 px-4">
-            <div className="flex items-center justify-between">
-              <CardTitle className="flex items-center gap-2 text-sm font-semibold">
-                <Calendar className="h-4 w-4 text-amber-400" />
-                Day of the Week
-              </CardTitle>
-              <Badge variant="secondary" className="font-mono text-[10px]">
-                Transits
-              </Badge>
-            </div>
+            <CardTitle className="flex items-center gap-2 text-sm font-semibold">
+              <Calendar className="h-4 w-4 text-amber-400" />
+              Day of the Week
+            </CardTitle>
           </CardHeader>
           <CardContent className="p-0">
             <Table>
@@ -731,13 +755,15 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
         </Card>
       </section>
 
-      <VesselInspectorDialog
-        vessel={selectedVessel}
-        open={Boolean(selectedVessel)}
-        onOpenChange={(open) => {
-          if (!open) setSelectedVessel(null);
-        }}
-      />
+      {!onSelectVessel && (
+        <VesselInspectorDialog
+          vessel={internalSelectedVessel}
+          open={Boolean(internalSelectedVessel)}
+          onOpenChange={(open) => {
+            if (!open) setInternalSelectedVessel(null);
+          }}
+        />
+      )}
     </>
   );
 };

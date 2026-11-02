@@ -8,6 +8,7 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 import { formatShortTime } from "@/lib/formatters";
+import { resolvePhotoUrl } from "@/lib/api";
 import type {
   IngestionStatus,
   StatsCounts,
@@ -37,7 +38,8 @@ export const Header: React.FC<HeaderProps> = ({
 }) => {
   const [imgError, setImgError] = useState(false);
   const sp = counts?.story_preview;
-  const photoUrl = sp?.preview_photo_url || counts?.story_preview_photo || null;
+  const rawPhoto = sp?.preview_photo_url || counts?.story_preview_photo || null;
+  const photoUrl = resolvePhotoUrl(rawPhoto);
   const hasLive = Boolean(sp?.has_live || (counts?.currently_in_view ?? 0) > 0);
   const latestTime = sp?.latest_time || "";
 

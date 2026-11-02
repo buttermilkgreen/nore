@@ -21,19 +21,22 @@ import { VesselInspectorDialog } from "@/components/dashboard/VesselInspectorDia
 import {
   formatDuration,
   formatShortTime,
+  formatVesselName,
   formatVesselType,
 } from "@/lib/formatters";
-import { apiUrl } from "@/lib/api";
+import { apiUrl, resolvePhotoUrl } from "@/lib/api";
 import type { CompletedTransit, LiveVessel, RecentTransitsResponse } from "@/types/shipsy";
 
 interface RecentTransitsPanelProps {
   recentTransits: RecentTransitsResponse | null;
+  onSelectVessel?: (vessel: LiveVessel) => void;
 }
 
 export const RecentTransitsPanel: React.FC<RecentTransitsPanelProps> = ({
   recentTransits,
+  onSelectVessel,
 }) => {
-  const [selectedVessel, setSelectedVessel] = useState<LiveVessel | null>(null);
+  const [internalSelectedVessel, setInternalSelectedVessel] = useState<LiveVessel | null>(null);
   const [currentPage, setCurrentPage] = useState(1);
 
   const rawTransits = recentTransits?.transits || [];
@@ -93,7 +96,7 @@ export const RecentTransitsPanel: React.FC<RecentTransitsPanelProps> = ({
   };
 
   const openInspector = (t: CompletedTransit) => {
-    setSelectedVessel({
+    const vessel: LiveVessel = {
       mmsi: t.mmsi,
       vessel_name: t.vessel_name,
       vessel_type: t.vessel_type,
@@ -119,10 +122,17 @@ export const RecentTransitsPanel: React.FC<RecentTransitsPanelProps> = ({
       destination: t.destination,
       imo_number: t.imo_number,
       ship_length: t.ship_length,
-      photo_urls: t.photo_urls || [
-        apiUrl(`/api/photos/${t.mmsi}/1`),
-      ],
-    });
+      is_live: Boolean(t.is_live),
+      photo_urls:
+        t.photo_urls && t.photo_urls.length > 0
+          ? t.photo_urls.map(resolvePhotoUrl)
+          : [resolvePhotoUrl(`/api/photos/${t.mmsi}/1`)],
+    };
+    if (onSelectVessel) {
+      onSelectVessel(vessel);
+    } else {
+      setInternalSelectedVessel(vessel);
+    }
   };
 
   return (
@@ -187,10 +197,10 @@ export const RecentTransitsPanel: React.FC<RecentTransitsPanelProps> = ({
                       >
                         <TableCell>
                           <div className="font-semibold text-foreground text-xs">
-                            {t.vessel_name}
+                            {formatVesselName(t.vessel_name)}
                           </div>
                           <div className="font-mono text-[10px] text-muted-foreground">
-                            MMSI {t.mmsi}
+                            MMSI {String(t.mmsi).trim()}
                             {t.ship_length ? ` • ${t.ship_length}m` : ""}
                           </div>
                         </TableCell>
@@ -265,10 +275,10 @@ export const RecentTransitsPanel: React.FC<RecentTransitsPanelProps> = ({
                     <div className="flex items-start justify-between gap-2">
                       <div>
                         <div className="text-xs font-semibold text-foreground">
-                          {t.vessel_name}
+                          {formatVesselName(t.vessel_name)}
                         </div>
                         <div className="font-mono text-[10px] text-muted-foreground">
-                          MMSI {t.mmsi} • {t.ship_length ? `${t.ship_length}m • ` : ""}
+                          MMSI {String(t.mmsi).trim()} • {t.ship_length ? `${t.ship_length}m • ` : ""}
                           {formatVesselType(t.vessel_type)}
                         </div>
                       </div>
@@ -379,13 +389,15 @@ export const RecentTransitsPanel: React.FC<RecentTransitsPanelProps> = ({
         )}
       </Card>
 
-      <VesselInspectorDialog
-        vessel={selectedVessel}
-        open={Boolean(selectedVessel)}
-        onOpenChange={(open) => {
-          if (!open) setSelectedVessel(null);
-        }}
-      />
+      {!onSelectVessel && (
+        <VesselInspectorDialog
+          vessel={internalSelectedVessel}
+          open={Boolean(internalSelectedVessel)}
+          onOpenChange={(open) => {
+            if (!open) setInternalSelectedVessel(null);
+          }}
+        />
+      )}
     </>
   );
 };

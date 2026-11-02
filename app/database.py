@@ -432,10 +432,13 @@ class Database:
                     'Unknown Vessel'
                 ) AS vessel_name,
                 COALESCE(MAX(vessel_type), 'Unknown') AS vessel_type,
+                MAX(ship_length) AS ship_length,
+                MAX(destination) AS destination,
                 COUNT(*) AS transit_count,
                 SUM(duration_seconds) AS total_duration_seconds,
                 MAX(max_sog_knots) AS top_speed_knots,
                 MIN(min_distance_km) AS closest_approach_km,
+                MAX(start_time) AS start_time,
                 MAX(end_time) AS last_seen
             FROM transits
             GROUP BY mmsi
@@ -453,6 +456,8 @@ class Database:
                 mmsi,
                 COALESCE(vessel_name, 'Unknown Vessel') AS vessel_name,
                 COALESCE(vessel_type, 'Unknown') AS vessel_type,
+                ship_length,
+                destination,
                 max_sog_knots,
                 min_distance_km,
                 duration_seconds,
@@ -474,6 +479,9 @@ class Database:
                 mmsi,
                 COALESCE(vessel_name, 'Unknown Vessel') AS vessel_name,
                 COALESCE(vessel_type, 'Unknown') AS vessel_type,
+                ship_length,
+                destination,
+                max_sog_knots,
                 moored_duration_seconds,
                 duration_seconds,
                 min_distance_km,
@@ -517,6 +525,7 @@ class Database:
                         'Unknown'
                     ) AS vessel_type,
                     ship_length,
+                    destination,
                     max_sog_knots,
                     min_distance_km,
                     duration_seconds,
@@ -535,6 +544,7 @@ class Database:
                 vessel_name,
                 vessel_type,
                 ship_length,
+                destination,
                 max_sog_knots,
                 min_distance_km,
                 duration_seconds,
@@ -587,6 +597,7 @@ class Database:
                             ORDER BY t2.end_time DESC LIMIT 1
                         )
                     ) AS ship_length,
+                    destination,
                     max_sog_knots,
                     min_distance_km,
                     duration_seconds,
@@ -605,6 +616,7 @@ class Database:
                 vessel_name,
                 vessel_type,
                 ship_length,
+                destination,
                 max_sog_knots,
                 min_distance_km,
                 duration_seconds,
@@ -876,6 +888,37 @@ class Database:
         )
         return [dict(r) for r in await cur.fetchall()]
 
+    async def get_latest_transit_by_mmsi(self, mmsi: int) -> dict[str, Any] | None:
+        """Fetch the most recent completed transit for a specific MMSI."""
+        cur = await self.conn.execute(
+            """
+            SELECT
+                id,
+                mmsi,
+                COALESCE(vessel_name, 'Unknown Vessel') AS vessel_name,
+                COALESCE(vessel_type, 'Unknown') AS vessel_type,
+                vessel_class,
+                call_sign,
+                imo_number,
+                ship_length,
+                destination,
+                start_time,
+                end_time,
+                duration_seconds,
+                max_sog_knots,
+                min_distance_km,
+                was_moored,
+                moored_duration_seconds
+            FROM transits
+            WHERE mmsi = ?
+            ORDER BY end_time DESC, id DESC
+            LIMIT 1
+            """,
+            (int(mmsi),),
+        )
+        row = await cur.fetchone()
+        return dict(row) if row else None
+
     async def record_vessel_photo(
         self,
         mmsi: int,
@@ -940,6 +983,43 @@ class Database:
         """Remove all rows from vessel_photos."""
         await self.conn.execute("DELETE FROM vessel_photos;")
         await self.conn.commit()
+
+    async def get_custom_photos_count(self) -> int:
+        """Return total number of user-uploaded ship photos."""
+        try:
+            cur = await self.conn.execute(
+                "SELECT COUNT(*) AS count FROM vessel_photos WHERE source = 'user_upload';"
+            )
+            row = await cur.fetchone()
+            return int(row["count"]) if row else 0
+        except Exception:  # noqa: BLE001
+            return 0
+
+    async def get_custom_photos(self) -> list[dict[str, Any]]:
+        """Return all user-uploaded ship photo records."""
+        try:
+            cur = await self.conn.execute(
+                """
+                SELECT mmsi, photo_index, file_path, source_url, image_hash
+                FROM vessel_photos
+                WHERE source = 'user_upload';
+                """
+            )
+            return [dict(r) for r in await cur.fetchall()]
+        except Exception:  # noqa: BLE001
+            return []
+
+    async def delete_custom_photos(self) -> int:
+        """Delete all vessel_photos records with source = 'user_upload'."""
+        try:
+            count = await self.get_custom_photos_count()
+            await self.conn.execute(
+                "DELETE FROM vessel_photos WHERE source = 'user_upload';"
+            )
+            await self.conn.commit()
+            return count
+        except Exception:  # noqa: BLE001
+            return 0
 
     async def add_blacklisted_photo(
         self, mmsi: int, image_hash: str, source_url: str | None = None
@@ -1010,8 +1090,8 @@ class Database:
             "moored_time_threshold_minutes",
             "session_timeout_minutes",
         }
-        bool_keys = {"include_class_b"}
-        int_keys = {"daily_report_ship_count", "daily_report_largest_pool"}
+        bool_keys = {"include_class_b", "tides_enabled"}
+        int_keys = {"daily_report_ship_count", "daily_report_largest_pool", "tide_time_offset_min"}
 
         for row in rows:
             k = row["key"]

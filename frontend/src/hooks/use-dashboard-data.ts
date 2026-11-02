@@ -9,11 +9,13 @@ import type {
   LeaderboardsData,
   RecentTransitsResponse,
   SettingsResponse,
+  TideData,
 } from "@/types/shipsy";
 
 export function useDashboardData() {
   const [live, setLive] = useState<LiveSnapshot | null>(null);
   const [counts, setCounts] = useState<StatsCounts | null>(null);
+  const [tides, setTides] = useState<TideData | null>(null);
   const [leaderboards, setLeaderboards] = useState<LeaderboardsData | null>(
     null
   );
@@ -28,11 +30,12 @@ export function useDashboardData() {
   const fetchAll = useCallback(async (silent = false) => {
     if (!silent) setIsRefreshing(true);
     try {
-      const [liveRes, countsRes, lbRes, recentRes] = await Promise.all([
+      const [liveRes, countsRes, lbRes, recentRes, tidesRes] = await Promise.all([
         fetch(apiUrl("/api/live")),
         fetch(apiUrl("/api/stats/counts")),
         fetch(apiUrl("/api/stats/leaderboards")),
         fetch(apiUrl("/api/transits/recent?limit=50")),
+        fetch(apiUrl("/api/tides")),
       ]);
 
       if (liveRes.ok) {
@@ -50,6 +53,10 @@ export function useDashboardData() {
       if (recentRes.ok) {
         const data = (await recentRes.json()) as RecentTransitsResponse;
         setRecentTransits(data);
+      }
+      if (tidesRes.ok) {
+        const data = (await tidesRes.json()) as TideData;
+        setTides(data);
       }
     } catch (err) {
       console.error("Error refreshing dashboard data:", err);
@@ -147,6 +154,7 @@ export function useDashboardData() {
   return {
     live,
     counts,
+    tides,
     leaderboards,
     recentTransits,
     settingsData,

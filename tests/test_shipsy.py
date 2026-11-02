@@ -13,6 +13,7 @@ from app.database import Database
 from app.geofence import Geofence
 from app.ingestor import IngestionManager, extract_ais_messages
 from app.photos import PhotoManager
+from app.tides import TideManager
 from app.tracker import TransitTracker
 
 
@@ -1411,6 +1412,17 @@ class TestShipsyCore(unittest.IsolatedAsyncioTestCase):
                 # Verify restart endpoint returns status
                 restart_res = await post_restart()
                 self.assertEqual(restart_res["status"], "restarting")
+
+                # Verify changelog endpoint
+                get_changelog = None
+                for route in app.routes:
+                    if getattr(route, "path", None) == "/api/changelog" and "GET" in getattr(route, "methods", set()):
+                        get_changelog = route.endpoint
+                        break
+                self.assertIsNotNone(get_changelog)
+                cl_resp = await get_changelog()
+                self.assertEqual(cl_resp.status_code, 200)
+                self.assertIn("# Changelog", cl_resp.body.decode("utf-8"))
             finally:
                 await app.state.db.close()
 
@@ -1793,6 +1805,393 @@ class TestShipsyCore(unittest.IsolatedAsyncioTestCase):
             finally:
                 await db.close()
 
+    async def test_photo_delete_and_upload_lifecycle(self) -> None:
+        """Verify binning deletes all photos and stays on placeholder, and uploading replaces with a single photo."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = str(Path(tmpdir) / "test_photo_del_up.db")
+            photos_dir = str(Path(tmpdir) / "photos")
+            db = Database(db_path)
+            await db.connect()
+            try:
+                pm = PhotoManager(db, photos_dir=photos_dir)
+                mmsi = 235081100
+                pm.mark_debug_vessel(mmsi)
+
+                # 1. Generate initial photo
+                urls_init = await pm.ensure_photos_for_vessel(
+                    mmsi=mmsi,
+                    imo_number="9460887",
+                    vessel_name="SEVERN SPIRIT",
+                    vessel_type="Passenger Ship",
+                    ship_length=213,
+                    allow_network=False,
+                    is_debug=True,
+                )
+                self.assertEqual(len(urls_init), 1)
+
+                # 2. Bin (Delete all photos for MMSI) -> reverts to placeholder and suppresses auto-ensure
+                urls_after_del = await pm.delete_vessel_photos(mmsi)
+                self.assertEqual(urls_after_del, [])
+                self.assertIsNone(pm.find_photo_file(mmsi, 1, is_debug=True))
+                self.assertTrue(pm.has_resolved_photos(mmsi, is_debug=True))
+
+                # Background ensure must not recreate a photo while binned
+                urls_auto = await pm.ensure_photos_for_vessel(
+                    mmsi=mmsi,
+                    imo_number="9460887",
+                    vessel_name="SEVERN SPIRIT",
+                    vessel_type="Passenger Ship",
+                    ship_length=213,
+                    allow_network=False,
+                    is_debug=True,
+                )
+                self.assertEqual(urls_auto, [])
+
+                # 3. Upload a custom PNG photo -> replaces placeholder with uploaded image
+                sample_png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+                urls_uploaded = await pm.save_uploaded_photo(
+                    mmsi=mmsi,
+                    raw_bytes=sample_png,
+                    content_type="image/png",
+                    filename="custom_ship.png",
+                )
+                self.assertEqual(urls_uploaded, [f"/api/photos/{mmsi}/1"])
+                saved_file = pm.find_photo_file(mmsi, 1, is_debug=True)
+                self.assertIsNotNone(saved_file)
+                self.assertEqual(saved_file.suffix, ".png")  # type: ignore[union-attr]
+                self.assertEqual(saved_file.read_bytes(), sample_png)  # type: ignore[union-attr]
+                rec = await db.get_vessel_photo_record(mmsi, 1)
+                self.assertIsNotNone(rec)
+                self.assertEqual(rec["source"], "user_upload")  # type: ignore[index]
+            finally:
+                await db.close()
+
+    async def test_delete_all_custom_photos_and_stats_metric(self) -> None:
+        """Verify custom_photos_count metric accurately reflects uploads and delete_all_custom_photos clears them."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = str(Path(tmpdir) / "test_custom_photos.db")
+            photos_dir = str(Path(tmpdir) / "photos")
+            db = Database(db_path)
+            await db.connect()
+            try:
+                pm = PhotoManager(db, photos_dir=photos_dir)
+                sample_png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+
+                # 1. Upload custom photos for 2 ships
+                await pm.save_uploaded_photo(
+                    mmsi=235001001,
+                    raw_bytes=sample_png,
+                    content_type="image/png",
+                    filename="ship_a.png",
+                )
+                await pm.save_uploaded_photo(
+                    mmsi=235002002,
+                    raw_bytes=sample_png,
+                    content_type="image/png",
+                    filename="ship_b.png",
+                )
+
+                stats = await pm.get_library_stats_async()
+                self.assertEqual(stats["custom_photos_count"], 2)
+                self.assertEqual(await db.get_custom_photos_count(), 2)
+
+                # 2. Delete all custom photos
+                deleted = await pm.delete_all_custom_photos()
+                self.assertEqual(deleted, 2)
+
+                stats_after = await pm.get_library_stats_async()
+                self.assertEqual(stats_after["custom_photos_count"], 0)
+                self.assertEqual(await db.get_custom_photos_count(), 0)
+                self.assertIsNone(pm.find_photo_file(235001001, 1))
+                self.assertIsNone(pm.find_photo_file(235002002, 1))
+            finally:
+                await db.close()
+
+    async def test_vessel_movement_track_and_geofence_bbox(self) -> None:
+        """Verify live vessel sessions record movement tracks and geofence exposes bbox."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_file = Path(tmpdir) / "test_track.db"
+            settings = Settings(
+                DB_PATH=str(db_file),
+                GEOFENCE_MODE="BBOX",
+                LAT_MIN=51.40,
+                LAT_MAX=51.60,
+                LON_MIN=-2.90,
+                LON_MAX=-2.70,
+            )
+            db = Database(settings.db_path)
+            await db.connect()
+            geo = Geofence(settings)
+            tracker = TransitTracker(settings, db, geo)
+            try:
+                desc = geo.describe()
+                self.assertEqual(desc["bbox"], [51.4, -2.9, 51.6, -2.7])
+
+                t0 = datetime(2026, 10, 19, 12, 0, 0, tzinfo=timezone.utc)
+                t1 = datetime(2026, 10, 19, 12, 2, 0, tzinfo=timezone.utc)
+                await tracker.process_normalized_message(
+                    {
+                        "mmsi": 235081100,
+                        "vessel_name": "SEVERN SPIRIT",
+                        "latitude": 51.45,
+                        "longitude": -2.85,
+                        "sog": 12.0,
+                        "cog": 45.0,
+                        "timestamp": t0,
+                    }
+                )
+                await tracker.process_normalized_message(
+                    {
+                        "mmsi": 235081100,
+                        "latitude": 51.46,
+                        "longitude": -2.84,
+                        "sog": 12.5,
+                        "cog": 45.0,
+                        "timestamp": t1,
+                    }
+                )
+                snap = tracker.get_live_snapshot(now=t1)
+                self.assertEqual(snap["count"], 1)
+                vessel = snap["vessels"][0]
+                self.assertEqual(len(vessel["track"]), 2)
+                self.assertEqual(vessel["track"][0], [51.45, -2.85])
+                self.assertEqual(vessel["track"][1], [51.46, -2.84])
+            finally:
+                await db.close()
+
+    async def test_tide_manager_curve_and_extrema(self) -> None:
+        """Verify TideManager produces a 24h curve and HH:MM low/high tide times."""
+        tm = TideManager()
+        data = await tm.get_tide_data(
+            lat=51.5125,
+            lon=-2.8053,
+            tz_name="Europe/London",
+            allow_network=False,
+        )
+        self.assertEqual(data["station_name"], "Portishead")
+        self.assertIn(data["state"], ("rising", "falling"))
+        self.assertIsNotNone(data["low_tide"])
+        self.assertIsNotNone(data["high_tide"])
+        self.assertRegex(data["low_tide"]["time"], r"^\d{2}:\d{2}$")
+        self.assertRegex(data["high_tide"]["time"], r"^\d{2}:\d{2}$")
+        self.assertGreaterEqual(len(data["curve"]), 90)
+        for pt in data["curve"]:
+            self.assertRegex(pt["time"], r"^\d{2}:\d{2}$")
+            self.assertGreaterEqual(pt["norm"], 0.0)
+            self.assertLessEqual(pt["norm"], 1.0)
+
+    async def test_tide_manager_disabled_and_feet_offset(self) -> None:
+        """Verify TideManager handles disabled state, feet unit conversion, and time offset."""
+        tm = TideManager()
+        # 1. Disabled state
+        disabled_data = await tm.get_tide_data(
+            lat=51.5125,
+            lon=-2.8053,
+            tides_enabled=False,
+            allow_network=False,
+        )
+        self.assertFalse(disabled_data["enabled"])
+        self.assertEqual(disabled_data["status"], "disabled")
+        self.assertEqual(len(disabled_data["curve"]), 0)
+
+        # 2. Feet conversion and time offset
+        feet_data = await tm.get_tide_data(
+            lat=51.5125,
+            lon=-2.8053,
+            tz_name="Europe/London",
+            tides_enabled=True,
+            unit="FEET",
+            time_offset_min=30,
+            allow_network=False,
+        )
+        self.assertTrue(feet_data["enabled"])
+        self.assertEqual(feet_data["unit"], "ft")
+        self.assertEqual(feet_data["time_offset_min"], 30)
+        self.assertGreater(feet_data["current_height"], feet_data["current_height_m"])
+        self.assertGreaterEqual(len(feet_data["curve"]), 90)
+
+    async def test_tide_candidate_stations(self) -> None:
+        """Verify list_candidate_stations lists nearest ports sorted by distance."""
+        tm = TideManager()
+        cands = await tm.list_candidate_stations(lat=51.5125, lon=-2.8053, provider="AUTO")
+        self.assertGreater(len(cands), 0)
+        self.assertEqual(cands[0]["raw_name"], "Portishead")
+        self.assertIn("Portishead", cands[0]["name"])
+        self.assertFalse(cands[0]["is_primary"])
+        self.assertLess(cands[0]["distance_km"], 10.0)
+
+        # Check auto-offset calculation for Portishead relative to Avonmouth
+        offset_info = tm.calculate_time_offset(lat=51.5125, lon=-2.8053, reference_station_id="0523")
+        self.assertEqual(offset_info["offset_min"], -15)
+        self.assertIn("Portishead", offset_info["explanation"])
+
+        # Check NOAA candidate listing
+        us_cands = await tm.list_candidate_stations(lat=40.7128, lon=-74.0060, provider="NOAA")
+        self.assertGreater(len(us_cands), 0)
+        self.assertIn("The Battery, NY", us_cands[0]["name"])
+
+    async def test_tide_settings_persistence(self) -> None:
+        """Verify tide settings persist and roundtrip through database system settings."""
+        with tempfile.TemporaryDirectory() as td:
+            db_path = Path(td) / "test.db"
+            db = Database(str(db_path))
+            await db.connect()
+            try:
+                updates = {
+                    "tides_enabled": False,
+                    "tide_provider": "NOAA",
+                    "tide_station_id": "8518750",
+                    "tide_station_name": "The Battery, NY",
+                    "tide_time_offset_min": 15,
+                    "tide_datum": "MLLW",
+                    "tide_unit": "FEET",
+                }
+                await db.update_system_settings(updates)
+                saved = await db.get_system_settings()
+                self.assertFalse(saved["tides_enabled"])
+                self.assertEqual(saved["tide_provider"], "NOAA")
+                self.assertEqual(saved["tide_station_id"], "8518750")
+                self.assertEqual(saved["tide_station_name"], "The Battery, NY")
+                self.assertEqual(saved["tide_time_offset_min"], 15)
+                self.assertEqual(saved["tide_datum"], "MLLW")
+                self.assertEqual(saved["tide_unit"], "FEET")
+            finally:
+                await db.close()
+
+    async def test_database_get_latest_transit_by_mmsi(self) -> None:
+        """Verify Database.get_latest_transit_by_mmsi fetches the most recent transit for an MMSI."""
+        with tempfile.TemporaryDirectory() as td:
+            db_path = Path(td) / "test_mmsi.db"
+            db = Database(str(db_path))
+            await db.connect()
+            try:
+                # None if not found
+                res_none = await db.get_latest_transit_by_mmsi(235055512)
+                self.assertIsNone(res_none)
+
+                # Insert older transit
+                await db.insert_transit({
+                    "mmsi": 235055512,
+                    "vessel_name": "ATLANTIC EXPRESS OLD",
+                    "vessel_type": "High-Speed Craft",
+                    "vessel_class": "Class A",
+                    "imo_number": "9650014",
+                    "ship_length": 118,
+                    "destination": "CARDIFF",
+                    "start_time": "2026-11-01T08:00:00Z",
+                    "end_time": "2026-11-01T08:30:00Z",
+                    "duration_seconds": 1800,
+                    "max_sog_knots": 30.0,
+                    "min_distance_km": 2.0,
+                    "was_moored": False,
+                    "moored_duration_seconds": 0,
+                })
+
+                # Insert newer transit
+                await db.insert_transit({
+                    "mmsi": 235055512,
+                    "vessel_name": "ATLANTIC EXPRESS",
+                    "vessel_type": "High-Speed Craft",
+                    "vessel_class": "Class A",
+                    "imo_number": "9650014",
+                    "ship_length": 118,
+                    "destination": "CARDIFF",
+                    "start_time": "2026-11-01T12:00:00Z",
+                    "end_time": "2026-11-01T12:30:00Z",
+                    "duration_seconds": 1800,
+                    "max_sog_knots": 34.2,
+                    "min_distance_km": 1.1,
+                    "was_moored": False,
+                    "moored_duration_seconds": 0,
+                })
+
+                latest = await db.get_latest_transit_by_mmsi(235055512)
+                self.assertIsNotNone(latest)
+                self.assertEqual(latest["vessel_name"], "ATLANTIC EXPRESS")
+                self.assertEqual(latest["max_sog_knots"], 34.2)
+                self.assertEqual(latest["end_time"], "2026-11-01T12:30:00Z")
+            finally:
+                await db.close()
+
+    async def test_get_vessel_by_mmsi_endpoint(self) -> None:
+        """Verify GET /api/vessels/{mmsi} resolves active vessels, historical transits, and returns 404 for unknown MMSIs."""
+        try:
+            from app.main import create_app
+            import httpx
+        except ImportError:
+            self.skipTest("fastapi or httpx is not installed in bare host environment")
+
+        with tempfile.TemporaryDirectory() as td:
+            db_path = Path(td) / "test_vessel_api.db"
+            photos_dir = Path(td) / "photos"
+            cfg = Settings(db_path=str(db_path), enable_debug=True)
+            app = create_app(custom_settings=cfg, photos_dir=str(photos_dir))
+
+            async with app.router.lifespan_context(app):
+                # 1. Unknown MMSI -> 404
+                client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
+                async with client:
+                    resp_404 = await client.get("/api/vessels/999999999")
+                    self.assertEqual(resp_404.status_code, 404)
+                    self.assertIn("not found", resp_404.json()["detail"].lower())
+
+                    # 2. Insert completed historical transit into database
+                    db: Database = app.state.db
+                    await db.insert_transit({
+                        "mmsi": 235055512,
+                        "vessel_name": "ATLANTIC EXPRESS",
+                        "vessel_type": "High-Speed Craft",
+                        "vessel_class": "Class A",
+                        "imo_number": "9650014",
+                        "ship_length": 118,
+                        "destination": "CARDIFF",
+                        "start_time": "2026-11-01T10:00:00Z",
+                        "end_time": "2026-11-01T10:30:00Z",
+                        "duration_seconds": 1800,
+                        "max_sog_knots": 32.5,
+                        "min_distance_km": 1.25,
+                        "was_moored": False,
+                        "moored_duration_seconds": 0,
+                    })
+
+                    resp_hist = await client.get("/api/vessels/235055512")
+                    self.assertEqual(resp_hist.status_code, 200)
+                    hist_data = resp_hist.json()
+                    self.assertEqual(hist_data["mmsi"], 235055512)
+                    self.assertEqual(hist_data["vessel_name"], "ATLANTIC EXPRESS")
+                    self.assertEqual(hist_data["vessel_type"], "High-Speed Craft")
+                    self.assertEqual(hist_data["ship_length"], 118)
+                    self.assertFalse(hist_data["is_live"])
+                    self.assertIn("photo_urls", hist_data)
+
+                    # 3. Simulate active live transit in Tracker
+                    tracker: TransitTracker = app.state.tracker
+                    ingestor = app.state.ingestor
+                    # Ingest ping inside geofence
+                    geofence = app.state.geofence
+                    lat, lon = geofence.sample_point(inside=True)
+                    packet = {
+                        "mmsi": 235081100,
+                        "shipname": "SEVERN SPIRIT",
+                        "shiptype": 60,
+                        "length": 213,
+                        "lat": lat,
+                        "lon": lon,
+                        "speed": 14.2,
+                        "course": 90.0,
+                        "heading": 90,
+                        "status": 0,
+                        "destination": "BRISTOL",
+                    }
+                    await ingestor.ingest_raw_payload(json.dumps(packet), source="TEST")
+                    self.assertIn(235081100, tracker.active_transits)
+
+                    resp_live = await client.get("/api/vessels/235081100")
+                    self.assertEqual(resp_live.status_code, 200)
+                    live_data = resp_live.json()
+                    self.assertEqual(live_data["mmsi"], 235081100)
+                    self.assertEqual(live_data["vessel_name"], "SEVERN SPIRIT")
+                    self.assertTrue(live_data["is_live"])
 
 
 if __name__ == "__main__":

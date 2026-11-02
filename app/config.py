@@ -76,6 +76,15 @@ class _SettingsMixin:
     port: int
     log_level: str
     enable_debug: bool
+    tides_enabled: bool
+    tide_provider: str
+    tide_station_id: str | None
+    tide_station_name: str | None
+    tide_time_offset_min: int
+    tide_datum: str
+    tide_unit: str
+    ukho_api_key: str | None
+    worldtides_api_key: str | None
 
     @property
     def effective_geofence_mode(self) -> Literal["RADIUS", "BBOX", "NONE"]:
@@ -195,6 +204,31 @@ class _SettingsMixin:
                 mode = str(v or "AUTO").strip().upper()
                 if mode in ("AUTO", "RADIUS", "BBOX", "NONE"):
                     setattr(self, k_lower, mode)
+            elif k_lower == "tides_enabled":
+                setattr(self, k_lower, _parse_bool(v, default=True))
+            elif k_lower == "tide_provider":
+                setattr(self, k_lower, str(v or "AUTO").strip().upper())
+            elif k_lower == "tide_station_id":
+                val = str(v).strip() if v is not None and str(v).strip() not in ("", "none", "null") else None
+                setattr(self, k_lower, val)
+            elif k_lower == "tide_station_name":
+                val = str(v).strip() if v is not None and str(v).strip() not in ("", "none", "null") else None
+                setattr(self, k_lower, val)
+            elif k_lower == "tide_time_offset_min":
+                try:
+                    setattr(self, k_lower, int(v))
+                except (ValueError, TypeError):
+                    setattr(self, k_lower, 0)
+            elif k_lower == "tide_datum":
+                setattr(self, k_lower, str(v or "CHART_DATUM").strip().upper())
+            elif k_lower == "tide_unit":
+                setattr(self, k_lower, str(v or "METRES").strip().upper())
+            elif k_lower == "ukho_api_key":
+                val = str(v).strip() if v is not None and str(v).strip() not in ("", "none", "null") else None
+                setattr(self, k_lower, val)
+            elif k_lower == "worldtides_api_key":
+                val = str(v).strip() if v is not None and str(v).strip() not in ("", "none", "null") else None
+                setattr(self, k_lower, val)
 
 
 def sync_to_env_file(updates: dict[str, Any], env_path: Path | str = ".env") -> bool:
@@ -221,6 +255,15 @@ def sync_to_env_file(updates: dict[str, Any], env_path: Path | str = ".env") -> 
         "vessel_blacklist": "VESSEL_BLACKLIST",
         "timezone": "TIMEZONE",
         "ingest_mode": "INGEST_MODE",
+        "tides_enabled": "TIDES_ENABLED",
+        "tide_provider": "TIDE_PROVIDER",
+        "tide_station_id": "TIDE_STATION_ID",
+        "tide_station_name": "TIDE_STATION_NAME",
+        "tide_time_offset_min": "TIDE_TIME_OFFSET_MIN",
+        "tide_datum": "TIDE_DATUM",
+        "tide_unit": "TIDE_UNIT",
+        "ukho_api_key": "UKHO_API_KEY",
+        "worldtides_api_key": "WORLDTIDES_API_KEY",
     }
 
     try:
@@ -321,6 +364,16 @@ if _HAS_PYDANTIC_SETTINGS:
         vessel_blacklist: str = Field(default="", validation_alias="VESSEL_BLACKLIST")
         timezone: str = Field(default="Europe/London", validation_alias="TIMEZONE")
 
+        tides_enabled: bool = Field(default=True, validation_alias="TIDES_ENABLED")
+        tide_provider: str = Field(default="AUTO", validation_alias="TIDE_PROVIDER")
+        tide_station_id: str | None = Field(default=None, validation_alias="TIDE_STATION_ID")
+        tide_station_name: str | None = Field(default=None, validation_alias="TIDE_STATION_NAME")
+        tide_time_offset_min: int = Field(default=0, validation_alias="TIDE_TIME_OFFSET_MIN")
+        tide_datum: str = Field(default="CHART_DATUM", validation_alias="TIDE_DATUM")
+        tide_unit: str = Field(default="METRES", validation_alias="TIDE_UNIT")
+        ukho_api_key: str | None = Field(default=None, validation_alias="UKHO_API_KEY")
+        worldtides_api_key: str | None = Field(default=None, validation_alias="WORLDTIDES_API_KEY")
+
         db_path: str = Field(default="/data/ais_records.db", validation_alias="DB_PATH")
         host: str = Field(default="0.0.0.0", validation_alias="HOST")
         port: int = Field(default=8000, validation_alias="PORT")
@@ -339,6 +392,10 @@ if _HAS_PYDANTIC_SETTINGS:
             "lat_max",
             "lon_min",
             "lon_max",
+            "tide_station_id",
+            "tide_station_name",
+            "ukho_api_key",
+            "worldtides_api_key",
             mode="before",
         )
         @classmethod
@@ -354,10 +411,10 @@ if _HAS_PYDANTIC_SETTINGS:
                 return ""
             return str(v).strip()
 
-        @field_validator("include_class_b", "enable_debug", mode="before")
+        @field_validator("include_class_b", "enable_debug", "tides_enabled", mode="before")
         @classmethod
         def _normalize_bools(cls, v: Any, info: Any) -> bool:
-            default = True if info.field_name == "include_class_b" else False
+            default = True if info.field_name in ("include_class_b", "tides_enabled") else False
             return _parse_bool(v, default=default)
 
 else:
@@ -430,6 +487,17 @@ else:
             self.timezone = str(
                 _get("timezone", "TIMEZONE", "Europe/London")
             )
+            self.tides_enabled = _parse_bool(
+                _get("tides_enabled", "TIDES_ENABLED", True), True
+            )
+            self.tide_provider = str(_get("tide_provider", "TIDE_PROVIDER", "AUTO")).upper()
+            self.tide_station_id = _get("tide_station_id", "TIDE_STATION_ID", None)
+            self.tide_station_name = _get("tide_station_name", "TIDE_STATION_NAME", None)
+            self.tide_time_offset_min = int(_get("tide_time_offset_min", "TIDE_TIME_OFFSET_MIN", 0))
+            self.tide_datum = str(_get("tide_datum", "TIDE_DATUM", "CHART_DATUM")).upper()
+            self.tide_unit = str(_get("tide_unit", "TIDE_UNIT", "METRES")).upper()
+            self.ukho_api_key = _get("ukho_api_key", "UKHO_API_KEY", None)
+            self.worldtides_api_key = _get("worldtides_api_key", "WORLDTIDES_API_KEY", None)
             self.db_path = str(_get("db_path", "DB_PATH", "/data/ais_records.db"))
             self.host = str(_get("host", "HOST", "0.0.0.0"))
             self.port = int(_get("port", "PORT", 8000))

@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 import json
 import logging
+import math
 import os
 from pathlib import Path
 import random
@@ -13,9 +15,10 @@ import shutil
 import signal
 import sys
 from typing import Any
+import urllib.parse
 
 from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
@@ -25,6 +28,7 @@ from .database import Database
 from .geofence import Geofence
 from .ingestor import IngestionManager
 from .photos import PhotoManager
+from .tides import TideManager
 from .tracker import TransitTracker
 
 _LOGGER = logging.getLogger("shipsy.main")
@@ -61,6 +65,7 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
     database = Database(settings.db_path)
     geofence = Geofence(settings)
     photo_manager = PhotoManager(database, photos_dir=photos_dir)
+    tide_manager = TideManager()
     tracker = TransitTracker(settings, database, geofence, photo_manager=photo_manager)
     ingestor = IngestionManager(settings, tracker)
 
@@ -124,6 +129,7 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
     app.state.db = database
     app.state.geofence = geofence
     app.state.photos = photo_manager
+    app.state.tides = tide_manager
     app.state.tracker = tracker
     app.state.ingestor = ingestor
 
@@ -250,6 +256,59 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
             r["photo_urls"] = photo_manager.get_photo_urls(int(r["mmsi"]))
         return {"count": len(rows), "transits": rows}
 
+    @app.get("/api/tides")
+    async def get_tides() -> dict[str, Any]:
+        """Return 24-hour tidal curve and Low/High tide times for the active home coordinates."""
+        home_lat, home_lon = settings.effective_home_coords
+        return await tide_manager.get_tide_data(
+            lat=home_lat,
+            lon=home_lon,
+            tz_name=settings.timezone or "Europe/London",
+            tides_enabled=settings.tides_enabled,
+            provider=settings.tide_provider,
+            station_id=settings.tide_station_id,
+            station_name=settings.tide_station_name,
+            time_offset_min=settings.tide_time_offset_min,
+            datum=settings.tide_datum,
+            unit=settings.tide_unit,
+            ukho_api_key=settings.ukho_api_key,
+            worldtides_api_key=settings.worldtides_api_key,
+        )
+
+    @app.get("/api/tides/stations")
+    async def get_tide_stations(
+        lat: float | None = Query(default=None, description="Center latitude"),
+        lon: float | None = Query(default=None, description="Center longitude"),
+        provider: str = Query(default="AUTO", description="Provider filter (AUTO, UKHO, NOAA)"),
+    ) -> dict[str, Any]:
+        """List nearby candidate tide stations for selection in Settings."""
+        home_lat, home_lon = settings.effective_home_coords
+        target_lat = lat if lat is not None else home_lat
+        target_lon = lon if lon is not None else home_lon
+        stations = await tide_manager.list_candidate_stations(
+            lat=target_lat,
+            lon=target_lon,
+            provider=provider or settings.tide_provider,
+        )
+        return {"count": len(stations), "stations": stations}
+
+    @app.get("/api/tides/auto-offset")
+    async def get_tide_auto_offset(
+        station_id: str | None = Query(default=None, description="Selected reference station ID"),
+        lat: float | None = Query(default=None, description="Local home latitude"),
+        lon: float | None = Query(default=None, description="Local home longitude"),
+    ) -> dict[str, Any]:
+        """Automatically calculate the tide lead/lag time offset between local coordinates and a reference port."""
+        home_lat, home_lon = settings.effective_home_coords
+        target_lat = lat if lat is not None else home_lat
+        target_lon = lon if lon is not None else home_lon
+        target_station_id = station_id or settings.tide_station_id
+        return tide_manager.calculate_time_offset(
+            lat=target_lat,
+            lon=target_lon,
+            reference_station_id=target_station_id,
+        )
+
     # -------------------------------------------------------------------------
     # Daily Ship Report ("Wrapped" Style) & Photo Library Routes
     # -------------------------------------------------------------------------
@@ -285,6 +344,54 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
             ship["photo_urls"] = photo_manager.get_photo_urls(mmsi)
 
         return report
+
+    @app.get("/api/vessels/{mmsi}")
+    async def get_vessel_by_mmsi(mmsi: int) -> dict[str, Any]:
+        """Look up details for an MMSI from active in-memory sessions or historical SQLite transits."""
+        # 1. If currently in view / active transit
+        if mmsi in tracker.active_transits:
+            session = tracker.active_transits[mmsi]
+            vessel_data = session.to_live_dict()
+            vessel_data["photo_urls"] = photo_manager.get_photo_urls(int(mmsi))
+            vessel_data["is_live"] = True
+            return vessel_data
+
+        # 2. Check historical SQLite records
+        transit = await database.get_latest_transit_by_mmsi(mmsi)
+        if transit is None:
+            raise HTTPException(status_code=404, detail=f"Vessel with MMSI {mmsi} not found")
+
+        # Format historical record as LiveVessel-compatible dict
+        return {
+            "mmsi": transit["mmsi"],
+            "vessel_name": transit["vessel_name"],
+            "vessel_type": transit["vessel_type"],
+            "vessel_class": transit.get("vessel_class") or "Class A",
+            "call_sign": transit.get("call_sign"),
+            "imo_number": transit.get("imo_number"),
+            "ship_length": transit.get("ship_length"),
+            "destination": transit.get("destination"),
+            "latitude": 0.0,
+            "longitude": 0.0,
+            "sog": transit.get("max_sog_knots"),
+            "cog": None,
+            "heading": None,
+            "nav_status_string": "Moored during transit" if transit.get("was_moored") else "Under way",
+            "icon": "mdi:ferry",
+            "first_seen": transit["start_time"],
+            "last_seen": transit["end_time"],
+            "spotted_time": transit["end_time"],
+            "duration_seconds": transit["duration_seconds"],
+            "idle_seconds": 0,
+            "max_sog_knots": transit.get("max_sog_knots") or 0.0,
+            "min_distance_km": transit.get("min_distance_km") or 0.0,
+            "current_distance_km": transit.get("min_distance_km") or 0.0,
+            "was_moored": bool(transit.get("was_moored")),
+            "moored_seconds": transit.get("moored_duration_seconds", 0),
+            "ping_count": 1,
+            "is_live": False,
+            "photo_urls": photo_manager.get_photo_urls(int(mmsi)),
+        }
 
     async def _lookup_vessel_meta(mmsi: int) -> dict[str, Any]:
         """Look up metadata for an MMSI from active sessions or SQLite history."""
@@ -383,6 +490,61 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
             "photo_library": stats,
         }
 
+    @app.post("/api/photos/{mmsi}/upload")
+    async def upload_vessel_photo_api(mmsi: int, request: Request) -> dict[str, Any]:
+        """Save a single user-uploaded photo for `mmsi`, replacing any existing photos."""
+        content_type = request.headers.get("content-type", "")
+        raw_filename = request.headers.get("x-filename", "")
+        filename = urllib.parse.unquote(raw_filename) if raw_filename else None
+
+        try:
+            if "application/json" in content_type.lower():
+                payload = await request.json()
+                b64_data = str(payload.get("image_base64") or payload.get("data_url") or "")
+                filename = payload.get("filename") or filename
+                if "," in b64_data and b64_data.startswith("data:"):
+                    header, b64_data = b64_data.split(",", 1)
+                    if ";" in header and ":" in header:
+                        content_type = header.split(":", 1)[1].split(";", 1)[0]
+                raw_bytes = base64.b64decode(b64_data)
+            else:
+                raw_bytes = await request.body()
+
+            urls = await photo_manager.save_uploaded_photo(
+                mmsi=mmsi,
+                raw_bytes=raw_bytes,
+                content_type=content_type,
+                filename=filename,
+            )
+        except ValueError as err:
+            raise HTTPException(status_code=400, detail=str(err)) from err
+        except Exception as err:
+            raise HTTPException(status_code=400, detail=f"Failed to process uploaded photo: {err}") from err
+
+        stats = await photo_manager.get_library_stats_async()
+        return {
+            "status": "ok",
+            "mmsi": int(mmsi),
+            "has_photo": len(urls) > 0,
+            "photo_urls": urls,
+            "blacklisted_count": stats.get("blacklisted_count", 0),
+            "photo_library": stats,
+        }
+
+    @app.delete("/api/photos/{mmsi}")
+    async def delete_vessel_photos_api(mmsi: int) -> dict[str, Any]:
+        """Delete all photos associated with `mmsi` and revert to the placeholder."""
+        urls = await photo_manager.delete_vessel_photos(mmsi=mmsi)
+        stats = await photo_manager.get_library_stats_async()
+        return {
+            "status": "ok",
+            "mmsi": int(mmsi),
+            "has_photo": False,
+            "photo_urls": urls,
+            "blacklisted_count": stats.get("blacklisted_count", 0),
+            "photo_library": stats,
+        }
+
     @app.post("/api/photos/blacklist/clear")
     async def clear_photo_blacklist_api() -> dict[str, Any]:
         """Clear all blacklisted ship photos so previously rejected images can be searched again."""
@@ -393,6 +555,19 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
             "cleared": cleared,
             "photo_library": stats,
             "message": f"Cleared {cleared} blacklisted ship photo(s).",
+        }
+
+    @app.delete("/api/photos/custom")
+    @app.post("/api/photos/custom/clear")
+    async def delete_custom_photos_api() -> dict[str, Any]:
+        """Delete all user-uploaded vessel photos and revert those vessels to default photos or placeholders."""
+        deleted = await photo_manager.delete_all_custom_photos()
+        stats = await photo_manager.get_library_stats_async()
+        return {
+            "status": "ok",
+            "deleted": deleted,
+            "photo_library": stats,
+            "message": f"Deleted {deleted} custom uploaded ship photo(s).",
         }
 
     @app.get("/api/settings")
@@ -423,6 +598,15 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
                 "timezone": settings.timezone,
                 "ingest_mode": settings.ingest_mode.upper(),
                 "enable_debug": settings.enable_debug,
+                "tides_enabled": settings.tides_enabled,
+                "tide_provider": settings.tide_provider,
+                "tide_station_id": settings.tide_station_id,
+                "tide_station_name": settings.tide_station_name,
+                "tide_time_offset_min": settings.tide_time_offset_min,
+                "tide_datum": settings.tide_datum,
+                "tide_unit": settings.tide_unit,
+                "ukho_api_key": settings.ukho_api_key,
+                "worldtides_api_key": settings.worldtides_api_key,
             },
             "system": {
                 "version": __version__,
@@ -436,6 +620,15 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
                 "timezone": settings.timezone,
                 "ingest_mode": settings.ingest_mode.upper(),
                 "enable_debug": settings.enable_debug,
+                "tides_enabled": settings.tides_enabled,
+                "tide_provider": settings.tide_provider,
+                "tide_station_id": settings.tide_station_id,
+                "tide_station_name": settings.tide_station_name,
+                "tide_time_offset_min": settings.tide_time_offset_min,
+                "tide_datum": settings.tide_datum,
+                "tide_unit": settings.tide_unit,
+                "ukho_api_key": settings.ukho_api_key,
+                "worldtides_api_key": settings.worldtides_api_key,
             },
         }
 
@@ -473,6 +666,15 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
             "vessel_watchlist",
             "vessel_blacklist",
             "timezone",
+            "tides_enabled",
+            "tide_provider",
+            "tide_station_id",
+            "tide_station_name",
+            "tide_time_offset_min",
+            "tide_datum",
+            "tide_unit",
+            "ukho_api_key",
+            "worldtides_api_key",
         }
         sys_updates = {k: payload[k] for k in sys_keys if k in payload}
         if sys_updates:
@@ -730,6 +932,7 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
                     shiptype = 40
                     name = f"HSC {name}"
 
+                course_deg = round(random.uniform(0.0, 359.0), 1)
                 packet = {
                     "mmsi": mmsi,
                     "imo": imo,
@@ -739,8 +942,8 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
                     "lat": lat,
                     "lon": lon,
                     "speed": sog,
-                    "course": round(random.uniform(0.0, 359.0), 1),
-                    "heading": int(random.uniform(0, 359)),
+                    "course": course_deg,
+                    "heading": int(course_deg),
                     "status": status,
                     "destination": template["dest"],
                 }
@@ -756,11 +959,30 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
                     allow_network=False,
                     is_debug=True,
                 )
-                if preset == "moored" and mmsi in tracker.active_transits:
-                    # Pre-accumulate 15 minutes of moored time so it shows up immediately
-                    tracker.active_transits[mmsi].first_seen -= timedelta(minutes=15)
-                    tracker.active_transits[mmsi].moored_seconds += 900.0
-                    tracker.active_transits[mmsi].was_moored = True
+                if mmsi in tracker.active_transits:
+                    session = tracker.active_transits[mmsi]
+                    if preset == "moored":
+                        # Pre-accumulate 15 minutes of moored time so it shows up immediately
+                        session.first_seen -= timedelta(minutes=15)
+                        session.moored_seconds += 900.0
+                        session.was_moored = True
+                    elif sog > 0.5:
+                        # Seed a short wake trail behind the vessel scaled to the active bounding box
+                        bbox_vals = geofence.get_bbox()
+                        lat_span_deg = max(0.001, abs(bbox_vals[2] - bbox_vals[0]))
+                        lon_span_deg = max(0.001, abs(bbox_vals[3] - bbox_vals[1]))
+                        step_deg = min(lat_span_deg, lon_span_deg) * 0.09
+                        rev_rad = math.radians((course_deg + 180.0) % 360.0)
+                        cos_lat = max(0.1, math.cos(math.radians(lat)))
+                        wake_pts: list[list[float]] = []
+                        for step_idx in (3, 2, 1):
+                            d_deg = step_idx * step_deg
+                            w_lat = round(lat + d_deg * math.cos(rev_rad), 6)
+                            w_lon = round(lon + (d_deg * math.sin(rev_rad)) / cos_lat, 6)
+                            wake_pts.append([w_lat, w_lon])
+                        wake_pts.append([round(lat, 6), round(lon, 6)])
+                        session.track = wake_pts
+                        session.ping_count = len(wake_pts)
                 spawned.append(f"{name} ({mmsi}, {length}m)")
 
             return {
@@ -899,6 +1121,23 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
             "active_vessels": len(tracker.active_transits),
             "total_messages_received": tracker.total_messages_received,
         }
+
+    @app.get("/api/changelog", response_class=PlainTextResponse)
+    async def get_changelog() -> Response:
+        """Return the raw markdown content of CHANGELOG.md for display in release notes dialogs."""
+        candidate_paths = [
+            Path(__file__).resolve().parent.parent / "CHANGELOG.md",
+            Path("/app/CHANGELOG.md"),
+            Path("CHANGELOG.md"),
+        ]
+        for p in candidate_paths:
+            if p.is_file():
+                try:
+                    content = p.read_text(encoding="utf-8")
+                    return PlainTextResponse(content, media_type="text/markdown; charset=utf-8")
+                except Exception as err:
+                    _LOGGER.warning("Could not read changelog from %s: %s", p, err)
+        return PlainTextResponse("# Changelog\n\nNo release notes found.", media_type="text/markdown; charset=utf-8")
 
     @app.websocket("/ws/live")
     async def websocket_live(ws: WebSocket) -> None:

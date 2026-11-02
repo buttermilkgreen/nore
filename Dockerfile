@@ -33,6 +33,7 @@ RUN pip install --upgrade pip \
     && pip install -r requirements.txt
 
 COPY --chown=shipsy:shipsy app ./app
+COPY --chown=shipsy:shipsy CHANGELOG.md ./CHANGELOG.md
 COPY --from=frontend-builder --chown=shipsy:shipsy /build/dist ./frontend/dist
 
 USER shipsy

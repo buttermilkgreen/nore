@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { toast } from "sonner";
 import {
   Ship,
@@ -9,6 +9,8 @@ import {
   Camera,
   ThumbsDown,
   RefreshCw,
+  Upload,
+  Trash2,
 } from "lucide-react";
 import {
   Dialog,
@@ -23,9 +25,11 @@ import { Button } from "@/components/ui/button";
 import {
   formatDuration,
   formatShortTime,
+  formatVesselName,
   formatVesselType,
+  getFlagForMmsi,
 } from "@/lib/formatters";
-import { apiUrl } from "@/lib/api";
+import { apiUrl, resolvePhotoUrl } from "@/lib/api";
 import type { LiveVessel } from "@/types/shipsy";
 
 interface VesselInspectorDialogProps {
@@ -44,6 +48,8 @@ export const VesselInspectorDialog: React.FC<VesselInspectorDialogProps> = ({
   const [customPhotoUrls, setCustomPhotoUrls] = useState<string[] | null>(null);
   const [cacheBuster, setCacheBuster] = useState<number>(0);
   const [photoActionBusy, setPhotoActionBusy] = useState(false);
+  const [showPhotoActions, setShowPhotoActions] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     setActivePhotoIdx(0);
@@ -51,6 +57,7 @@ export const VesselInspectorDialog: React.FC<VesselInspectorDialogProps> = ({
     setCustomPhotoUrls(null);
     setCacheBuster(0);
     setPhotoActionBusy(false);
+    setShowPhotoActions(false);
   }, [vessel?.mmsi, open]);
 
   const handleSelectPhoto = (idx: number) => {
@@ -59,16 +66,14 @@ export const VesselInspectorDialog: React.FC<VesselInspectorDialogProps> = ({
 
   if (!vessel) return null;
 
-  const isMoored =
-    (vessel.sog !== null && vessel.sog < 0.5) ||
-    vessel.nav_status_string === "Moored";
+  const flagInfo = getFlagForMmsi(vessel.mmsi);
 
   const basePhotoUrls =
     customPhotoUrls !== null
-      ? customPhotoUrls
+      ? customPhotoUrls.map(resolvePhotoUrl)
       : vessel.photo_urls && vessel.photo_urls.length > 0
-      ? vessel.photo_urls.map((u) => (u.startsWith("http") ? u : apiUrl(u)))
-      : [apiUrl(`/api/photos/${vessel.mmsi}/1`)];
+      ? vessel.photo_urls.map(resolvePhotoUrl)
+      : [resolvePhotoUrl(`/api/photos/${vessel.mmsi}/1`)];
 
   const photoUrls = basePhotoUrls.map((u) =>
     cacheBuster
@@ -90,21 +95,20 @@ export const VesselInspectorDialog: React.FC<VesselInspectorDialogProps> = ({
       );
       const data = await res.json();
       if (!res.ok) {
-        toast.error(data.detail || "Failed to blacklist photo");
+        toast.error(data.detail || "Failed to find alternative photo");
         return;
       }
-      const nextUrls: string[] = (data.photo_urls || []).map((u: string) =>
-        u.startsWith("http") ? u : apiUrl(u)
-      );
+      const nextUrls: string[] = (data.photo_urls || []).map(resolvePhotoUrl);
       setActivePhotoIdx(0);
       setFailedPhotos({});
       setCacheBuster(Date.now());
+      setShowPhotoActions(false);
       if (nextUrls.length > 0) {
         setCustomPhotoUrls(nextUrls);
-        toast.success("Photo blacklisted. Loaded alternative photo.");
+        toast.success("Loaded alternative ship photo.");
       } else {
         setCustomPhotoUrls([]);
-        toast.info("Photo blacklisted. No alternative photo found.");
+        toast.info("No alternative photo found.");
       }
     } catch (err) {
       toast.error(String(err));
@@ -127,12 +131,11 @@ export const VesselInspectorDialog: React.FC<VesselInspectorDialogProps> = ({
         toast.error(data.detail || "Failed to refresh photo");
         return;
       }
-      const nextUrls: string[] = (data.photo_urls || []).map((u: string) =>
-        u.startsWith("http") ? u : apiUrl(u)
-      );
+      const nextUrls: string[] = (data.photo_urls || []).map(resolvePhotoUrl);
       setActivePhotoIdx(0);
       setFailedPhotos({});
       setCacheBuster(Date.now());
+      setShowPhotoActions(false);
       if (nextUrls.length > 0) {
         setCustomPhotoUrls(nextUrls);
         toast.success("Found vessel photo!");
@@ -147,9 +150,88 @@ export const VesselInspectorDialog: React.FC<VesselInspectorDialogProps> = ({
     }
   };
 
+  const handleDeletePhotos = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (photoActionBusy) return;
+    setPhotoActionBusy(true);
+    try {
+      const res = await fetch(apiUrl(`/api/photos/${vessel.mmsi}`), {
+        method: "DELETE",
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        toast.error(data.detail || "Failed to delete vessel photos");
+        return;
+      }
+      setActivePhotoIdx(0);
+      setFailedPhotos({});
+      setCustomPhotoUrls([]);
+      setCacheBuster(Date.now());
+      setShowPhotoActions(false);
+      toast.success("Deleted ship photos and reverted to placeholder.");
+    } catch (err) {
+      toast.error(String(err));
+    } finally {
+      setPhotoActionBusy(false);
+    }
+  };
+
+  const handleUploadTrigger = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (photoActionBusy) return;
+    fileInputRef.current?.click();
+  };
+
+  const handleFileSelected = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file || photoActionBusy) return;
+
+    setPhotoActionBusy(true);
+    try {
+      const res = await fetch(apiUrl(`/api/photos/${vessel.mmsi}/upload`), {
+        method: "POST",
+        headers: {
+          "Content-Type": file.type || "application/octet-stream",
+          "X-Filename": encodeURIComponent(file.name),
+        },
+        body: file,
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        toast.error(data.detail || "Failed to upload ship photo");
+        return;
+      }
+      const nextUrls: string[] = (data.photo_urls || []).map(resolvePhotoUrl);
+      setActivePhotoIdx(0);
+      setFailedPhotos({});
+      setCacheBuster(Date.now());
+      setCustomPhotoUrls(
+        nextUrls.length > 0
+          ? nextUrls
+          : [resolvePhotoUrl(`/api/photos/${vessel.mmsi}/1`)]
+      );
+      setShowPhotoActions(false);
+      toast.success("Uploaded replacement ship photo!");
+    } catch (err) {
+      toast.error(String(err));
+    } finally {
+      setPhotoActionBusy(false);
+    }
+  };
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-xl p-0 overflow-hidden max-h-[92vh] flex flex-col">
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="image/jpeg,image/png,image/webp"
+          className="hidden"
+          onChange={handleFileSelected}
+        />
         {/* Top Photo Banner (Adapts naturally to image aspect ratio without truncating width or showing black bars) */}
         <div className="relative w-full bg-muted border-b border-border overflow-hidden flex items-center justify-center">
           {hasValidPhoto ? (
@@ -184,21 +266,66 @@ export const VesselInspectorDialog: React.FC<VesselInspectorDialogProps> = ({
                 </div>
               )}
 
-              {/* Thumbs Down Overlay Button to Blacklist & Replace Photo */}
-              <button
-                type="button"
-                onClick={handleBlacklistPhoto}
-                disabled={photoActionBusy}
-                title="Flag wrong or non-ship photo & try another"
-                aria-label="Flag wrong or non-ship photo"
-                className="absolute bottom-3 right-3 z-10 flex h-8 w-8 items-center justify-center rounded-full border border-border/80 bg-background/85 text-muted-foreground shadow-md backdrop-blur-md transition-all hover:scale-105 hover:bg-destructive hover:text-destructive-foreground hover:border-destructive focus:outline-none disabled:opacity-50"
-              >
-                {photoActionBusy ? (
-                  <RefreshCw className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <ThumbsDown className="h-3.5 w-3.5" />
-                )}
-              </button>
+              {/* Thumbs Down Overlay / 3-Icon Action Menu (Refresh, Upload, Bin) */}
+              {!showPhotoActions ? (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setShowPhotoActions(true);
+                  }}
+                  disabled={photoActionBusy}
+                  title="Photo options (replace, upload, or delete)"
+                  aria-label="Photo options"
+                  className="absolute bottom-3 right-3 z-10 flex h-8 w-8 items-center justify-center rounded-full border border-border/80 bg-background/85 text-muted-foreground shadow-md backdrop-blur-md transition-all hover:scale-105 hover:bg-accent hover:text-foreground focus:outline-none disabled:opacity-50"
+                >
+                  {photoActionBusy ? (
+                    <RefreshCw className="h-3.5 w-3.5 animate-spin text-sky-400" />
+                  ) : (
+                    <ThumbsDown className="h-3.5 w-3.5" />
+                  )}
+                </button>
+              ) : (
+                <div
+                  onClick={(e) => e.stopPropagation()}
+                  className="absolute bottom-3 right-3 z-10 flex items-center gap-1 rounded-full border border-border/80 bg-background/90 p-1 shadow-lg backdrop-blur-md animate-in fade-in zoom-in-95 duration-150"
+                >
+                  <button
+                    type="button"
+                    onClick={handleBlacklistPhoto}
+                    disabled={photoActionBusy}
+                    title="Search for another photo automatically"
+                    aria-label="Search for another photo automatically"
+                    className="flex h-7 w-7 items-center justify-center rounded-full text-muted-foreground transition-all hover:scale-105 hover:bg-accent hover:text-sky-400 focus:outline-none disabled:opacity-50"
+                  >
+                    <RefreshCw
+                      className={`h-3.5 w-3.5 ${
+                        photoActionBusy ? "animate-spin text-sky-400" : ""
+                      }`}
+                    />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleUploadTrigger}
+                    disabled={photoActionBusy}
+                    title="Upload a photo of this ship"
+                    aria-label="Upload a photo of this ship"
+                    className="flex h-7 w-7 items-center justify-center rounded-full text-muted-foreground transition-all hover:scale-105 hover:bg-accent hover:text-emerald-400 focus:outline-none disabled:opacity-50"
+                  >
+                    <Upload className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDeletePhotos}
+                    disabled={photoActionBusy}
+                    title="Delete all photos & revert to placeholder"
+                    aria-label="Delete all photos & revert to placeholder"
+                    className="flex h-7 w-7 items-center justify-center rounded-full text-muted-foreground transition-all hover:scale-105 hover:bg-destructive hover:text-destructive-foreground focus:outline-none disabled:opacity-50"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              )}
             </>
           ) : (
             <div className="relative flex h-48 sm:h-56 w-full flex-col items-center justify-center gap-2 bg-gradient-to-br from-sky-500/10 via-muted to-emerald-500/10 text-muted-foreground">
@@ -207,56 +334,51 @@ export const VesselInspectorDialog: React.FC<VesselInspectorDialogProps> = ({
                 MMSI {vessel.mmsi} • Telemetry View
               </span>
 
-              {/* Refresh Overlay Button to Re-attempt Photo Search */}
-              <button
-                type="button"
-                onClick={handleRefreshPhoto}
-                disabled={photoActionBusy}
-                title="Retry photo search"
-                aria-label="Retry photo search"
-                className="absolute bottom-3 right-3 z-10 flex h-8 w-8 items-center justify-center rounded-full border border-border/80 bg-background/85 text-muted-foreground shadow-md backdrop-blur-md transition-all hover:scale-105 hover:bg-accent hover:text-foreground focus:outline-none disabled:opacity-50"
-              >
-                <RefreshCw
-                  className={`h-3.5 w-3.5 ${photoActionBusy ? "animate-spin text-sky-400" : ""}`}
-                />
-              </button>
+              {/* Placeholder Overlay Actions: Refresh & Upload */}
+              <div className="absolute bottom-3 right-3 z-10 flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={handleUploadTrigger}
+                  disabled={photoActionBusy}
+                  title="Upload a photo of this ship"
+                  aria-label="Upload a photo of this ship"
+                  className="flex h-8 w-8 items-center justify-center rounded-full border border-border/80 bg-background/85 text-muted-foreground shadow-md backdrop-blur-md transition-all hover:scale-105 hover:bg-accent hover:text-emerald-400 focus:outline-none disabled:opacity-50"
+                >
+                  <Upload className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={handleRefreshPhoto}
+                  disabled={photoActionBusy}
+                  title="Retry photo search"
+                  aria-label="Retry photo search"
+                  className="flex h-8 w-8 items-center justify-center rounded-full border border-border/80 bg-background/85 text-muted-foreground shadow-md backdrop-blur-md transition-all hover:scale-105 hover:bg-accent hover:text-foreground focus:outline-none disabled:opacity-50"
+                >
+                  <RefreshCw
+                    className={`h-3.5 w-3.5 ${
+                      photoActionBusy ? "animate-spin text-sky-400" : ""
+                    }`}
+                  />
+                </button>
+              </div>
             </div>
           )}
-
-          {/* Overlay Status Pill */}
-          <div className="absolute left-3.5 top-3.5 pr-12 flex flex-wrap items-center gap-1.5">
-            {isMoored ? (
-              <Badge variant="moored" className="shadow-md backdrop-blur-md">
-                ⚓ Moored ({formatDuration(vessel.moored_seconds)})
-              </Badge>
-            ) : (
-              <Badge variant="live" className="shadow-md backdrop-blur-md">
-                ● {vessel.nav_status_string || "Under way"}
-              </Badge>
-            )}
-            <Badge
-              variant={vessel.vessel_class === "Class B" ? "purple" : "secondary"}
-              className="shadow-md"
-            >
-              {vessel.vessel_class || "Class A"}
-            </Badge>
-          </div>
         </div>
 
-        <div className="p-6 pt-4 space-y-4 overflow-y-auto flex-1">
-          <DialogHeader>
-            <div className="flex items-start justify-between gap-2">
-              <div>
-                <DialogTitle className="text-xl font-bold tracking-tight">
-                  {vessel.vessel_name}
+        <div className="p-6 pt-4 space-y-4 overflow-y-auto flex-1 text-left">
+          <DialogHeader className="text-left">
+            <div className="flex items-start justify-between gap-2 text-left">
+              <div className="text-left min-w-0">
+                <DialogTitle className="text-xl font-bold tracking-tight text-left">
+                  {formatVesselName(vessel.vessel_name)}
                 </DialogTitle>
-                <DialogDescription className="font-mono text-xs mt-1">
-                  MMSI {vessel.mmsi}
-                  {vessel.imo_number ? ` • IMO ${vessel.imo_number}` : ""}
-                  {vessel.call_sign ? ` • Callsign ${vessel.call_sign}` : ""}
+                <DialogDescription className="font-mono text-xs mt-1 text-left">
+                  MMSI {String(vessel.mmsi).trim()}
+                  {vessel.imo_number ? ` • IMO ${String(vessel.imo_number).trim()}` : ""}
+                  {vessel.call_sign ? ` • Callsign ${String(vessel.call_sign).trim()}` : ""}
                 </DialogDescription>
               </div>
-              <Badge variant="secondary">
+              <Badge variant="secondary" className="shrink-0">
                 {formatVesselType(vessel.vessel_type)}
               </Badge>
             </div>
@@ -326,22 +448,23 @@ export const VesselInspectorDialog: React.FC<VesselInspectorDialogProps> = ({
               </span>
             </div>
             <div>
-              <span className="text-muted-foreground">Course / Hdg: </span>
+              <span className="text-muted-foreground">Flag: </span>
               <span className="font-semibold text-foreground">
-                {vessel.cog !== null ? `${vessel.cog.toFixed(0)}°` : "—"} /{" "}
-                {vessel.heading !== null ? `${vessel.heading}°` : "—"}
-              </span>
-            </div>
-            <div>
-              <span className="text-muted-foreground">Position: </span>
-              <span className="font-semibold text-foreground">
-                {vessel.latitude.toFixed(4)}, {vessel.longitude.toFixed(4)}
+                {flagInfo.country !== "Unknown"
+                  ? `${flagInfo.flag} ${flagInfo.country}`
+                  : "Unknown"}
               </span>
             </div>
             <div>
               <span className="text-muted-foreground">Entered: </span>
               <span className="font-semibold text-foreground">
                 {formatShortTime(vessel.first_seen)}
+              </span>
+            </div>
+            <div>
+              <span className="text-muted-foreground">Last seen: </span>
+              <span className="font-semibold text-foreground">
+                {formatShortTime(vessel.last_seen)}
               </span>
             </div>
           </div>

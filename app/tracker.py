@@ -3,19 +3,22 @@ from __future__ import annotations
 
 import asyncio
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 import logging
+import math
+import re
 from typing import Any
 
 from .ais_constants import normalize_vessel_type
 from .config import Settings
 from .database import Database
-from .geofence import Geofence
+from .geofence import Geofence, haversine_km
 
 _LOGGER = logging.getLogger("shipsy.tracker")
 
 MAX_STATIC_CACHE_SIZE = 5000
+MAX_TRACK_POINTS = 150
 
 
 @dataclass
@@ -46,6 +49,7 @@ class TransitSession:
     call_sign: str | None = None
     imo_number: str | None = None
     ship_length: int | None = None
+    track: list[list[float]] = field(default_factory=list)
     db_id: int | None = None
     _last_db_save: datetime | None = None
 
@@ -93,6 +97,8 @@ class TransitSession:
             "call_sign": self.call_sign,
             "imo_number": self.imo_number,
             "ship_length": self.ship_length,
+            "is_live": True,
+            "track": self.track or [[round(self.latitude, 6), round(self.longitude, 6)]],
         }
 
     def to_ha_vessel_dict(self) -> dict[str, Any]:
@@ -229,6 +235,12 @@ class TransitTracker:
             for k, v in updates.items()
             if v not in (None, "", "Unknown", "Unknown Ship Name", "Unknown Vessel")
         }
+        if "vessel_name" in clean_updates and isinstance(clean_updates["vessel_name"], str):
+            clean_name = re.sub(r"^[@\s\u00A0\u200B]+|[@\s\u00A0\u200B]+$", "", clean_updates["vessel_name"]).strip()
+            if clean_name and clean_name.lower() not in ("unknown", "unknown ship", "unknown ship name", "unknown vessel"):
+                clean_updates["vessel_name"] = clean_name
+            else:
+                clean_updates.pop("vessel_name", None)
         if "vessel_type" in clean_updates:
             norm_type = normalize_vessel_type(clean_updates["vessel_type"])
             if norm_type:
@@ -393,6 +405,7 @@ class TransitTracker:
                     call_sign=known_static.get("call_sign"),
                     imo_number=known_static.get("imo_number"),
                     ship_length=known_static.get("ship_length"),
+                    track=[[round(lat_f, 6), round(lon_f, 6)]],
                 )
                 try:
                     session.db_id = await self.db.insert_transit(session.to_db_row())
@@ -450,6 +463,14 @@ class TransitTracker:
 
             session.latitude = lat_f
             session.longitude = lon_f
+            if not session.track:
+                session.track.append([round(lat_f, 6), round(lon_f, 6)])
+            else:
+                last_pt = session.track[-1]
+                if haversine_km(last_pt[0], last_pt[1], lat_f, lon_f) >= 0.005:
+                    session.track.append([round(lat_f, 6), round(lon_f, 6)])
+                    if len(session.track) > MAX_TRACK_POINTS:
+                        session.track = session.track[-MAX_TRACK_POINTS:]
             if sog is not None:
                 session.sog = sog
                 if sog > session.max_sog:
@@ -607,7 +628,36 @@ class TransitTracker:
                     session.moored_seconds += delta_sec
                     if session.moored_seconds >= moored_time_thresh_sec:
                         session.was_moored = True
+                elif session.sog and session.sog > 0.5:
+                    # Advance vessel slightly along its course while keeping it inside geofence
+                    course_deg = float(session.cog or session.heading or 45.0)
+                    step_km = min(0.8, max(0.15, float(session.sog) * (float(minutes) / 60.0) * 0.35))
+                    rad = math.radians(course_deg)
+                    d_lat = (step_km * math.cos(rad)) / 111.32
+                    cos_lat = max(0.1, math.cos(math.radians(session.latitude)))
+                    d_lon = (step_km * math.sin(rad)) / (111.32 * cos_lat)
+                    cand_lat = round(session.latitude + d_lat, 6)
+                    cand_lon = round(session.longitude + d_lon, 6)
+                    is_in, _, dist_km = self.geofence.evaluate(cand_lat, cand_lon)
+                    if not is_in:
+                        # Bounce course back toward home center
+                        session.cog = round((course_deg + 180.0) % 360.0, 1)
+                        session.heading = int(session.cog)
+                        rad = math.radians(session.cog)
+                        cand_lat = round(session.latitude + (step_km * math.cos(rad)) / 111.32, 6)
+                        cand_lon = round(session.longitude + (step_km * math.sin(rad)) / (111.32 * cos_lat), 6)
+                        is_in, _, dist_km = self.geofence.evaluate(cand_lat, cand_lon)
+                    if is_in:
+                        session.latitude = cand_lat
+                        session.longitude = cand_lon
+                        session.current_distance_km = dist_km
+                        if dist_km < session.min_distance_km:
+                            session.min_distance_km = dist_km
+                        session.track.append([cand_lat, cand_lon])
+                        if len(session.track) > MAX_TRACK_POINTS:
+                            session.track = session.track[-MAX_TRACK_POINTS:]
                 session.ping_count += 1
+                self._broadcast_ws("vessel_updated", session.to_live_dict(now_utc))
 
             return len(self.active_transits)
 

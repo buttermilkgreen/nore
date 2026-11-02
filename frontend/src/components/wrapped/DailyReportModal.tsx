@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import { toast } from "sonner";
 import {
   X,
@@ -12,6 +12,8 @@ import {
   RotateCcw,
   ThumbsDown,
   RefreshCw,
+  Upload,
+  Trash2,
 } from "lucide-react";
 import {
   Dialog,
@@ -21,12 +23,13 @@ import {
 } from "@/components/ui/dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { apiUrl } from "@/lib/api";
+import { apiUrl, resolvePhotoUrl } from "@/lib/api";
 import {
   formatDuration,
   formatShortTime,
   formatClockUtc,
   formatRelativeTime,
+  formatVesselName,
   formatVesselType,
 } from "@/lib/formatters";
 import type { DailyReportResponse, DailyReportShip } from "@/types/shipsy";
@@ -47,8 +50,17 @@ export const DailyReportModal: React.FC<DailyReportModalProps> = ({
   const [failedHeroMmsis, setFailedHeroMmsis] = useState<Record<number, boolean>>({});
   const [cacheBusters, setCacheBusters] = useState<Record<number, number>>({});
   const [photoActionBusy, setPhotoActionBusy] = useState(false);
+  const [showPhotoActions, setShowPhotoActions] = useState(false);
+  const [uploadTargetMmsi, setUploadTargetMmsi] = useState<number | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
   const [showFullRunningOrder, setShowFullRunningOrder] = useState(false);
-  const [touchStartX, setTouchStartX] = useState<number | null>(null);
+  const touchState = useRef<{
+    startX: number;
+    startY: number;
+    startTime: number;
+    isScrolling: boolean;
+  } | null>(null);
 
   const fetchReport = useCallback(async () => {
     setLoading(true);
@@ -108,7 +120,11 @@ export const DailyReportModal: React.FC<DailyReportModalProps> = ({
 
   useEffect(() => {
     setPhotoActionBusy(false);
-  }, [slideIdx]);
+    setShowPhotoActions(false);
+    if (scrollRef.current) {
+      scrollRef.current.scrollTop = 0;
+    }
+  }, [slideIdx, open]);
 
   const handleBlacklistHeroPhoto = async (mmsi: number, e: React.MouseEvent) => {
     e.stopPropagation();
@@ -120,17 +136,18 @@ export const DailyReportModal: React.FC<DailyReportModalProps> = ({
       });
       const json = await res.json();
       if (!res.ok) {
-        toast.error(json.detail || "Failed to blacklist photo");
+        toast.error(json.detail || "Failed to find alternative photo");
         return;
       }
       const nextUrls: string[] = json.photo_urls || [];
       setCacheBusters((prev) => ({ ...prev, [mmsi]: Date.now() }));
+      setShowPhotoActions(false);
       if (nextUrls.length > 0) {
         setFailedHeroMmsis((prev) => ({ ...prev, [mmsi]: false }));
-        toast.success("Photo blacklisted. Loaded alternative photo.");
+        toast.success("Loaded alternative ship photo.");
       } else {
         setFailedHeroMmsis((prev) => ({ ...prev, [mmsi]: true }));
-        toast.info("Photo blacklisted. No alternative photo found.");
+        toast.info("No alternative photo found.");
       }
     } catch (err) {
       toast.error(String(err));
@@ -154,6 +171,7 @@ export const DailyReportModal: React.FC<DailyReportModalProps> = ({
       }
       const nextUrls: string[] = json.photo_urls || [];
       setCacheBusters((prev) => ({ ...prev, [mmsi]: Date.now() }));
+      setShowPhotoActions(false);
       if (nextUrls.length > 0) {
         setFailedHeroMmsis((prev) => ({ ...prev, [mmsi]: false }));
         toast.success("Found vessel photo!");
@@ -161,6 +179,71 @@ export const DailyReportModal: React.FC<DailyReportModalProps> = ({
         setFailedHeroMmsis((prev) => ({ ...prev, [mmsi]: true }));
         toast.info("No photo found for this vessel.");
       }
+    } catch (err) {
+      toast.error(String(err));
+    } finally {
+      setPhotoActionBusy(false);
+    }
+  };
+
+  const handleDeleteHeroPhotos = async (mmsi: number, e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (photoActionBusy) return;
+    setPhotoActionBusy(true);
+    try {
+      const res = await fetch(apiUrl(`/api/photos/${mmsi}`), {
+        method: "DELETE",
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        toast.error(json.detail || "Failed to delete vessel photos");
+        return;
+      }
+      setCacheBusters((prev) => ({ ...prev, [mmsi]: Date.now() }));
+      setFailedHeroMmsis((prev) => ({ ...prev, [mmsi]: true }));
+      setShowPhotoActions(false);
+      toast.success("Deleted ship photos and reverted to placeholder.");
+    } catch (err) {
+      toast.error(String(err));
+    } finally {
+      setPhotoActionBusy(false);
+    }
+  };
+
+  const handleUploadHeroTrigger = (mmsi: number, e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (photoActionBusy) return;
+    setUploadTargetMmsi(mmsi);
+    fileInputRef.current?.click();
+  };
+
+  const handleHeroFileSelected = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    const targetMmsi = uploadTargetMmsi ?? currentShip?.mmsi;
+    if (!file || !targetMmsi || photoActionBusy) return;
+
+    setPhotoActionBusy(true);
+    try {
+      const res = await fetch(apiUrl(`/api/photos/${targetMmsi}/upload`), {
+        method: "POST",
+        headers: {
+          "Content-Type": file.type || "application/octet-stream",
+          "X-Filename": encodeURIComponent(file.name),
+        },
+        body: file,
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        toast.error(json.detail || "Failed to upload ship photo");
+        return;
+      }
+      setCacheBusters((prev) => ({ ...prev, [targetMmsi]: Date.now() }));
+      setFailedHeroMmsis((prev) => ({ ...prev, [targetMmsi]: false }));
+      setShowPhotoActions(false);
+      toast.success("Uploaded replacement ship photo!");
     } catch (err) {
       toast.error(String(err));
     } finally {
@@ -206,6 +289,13 @@ export const DailyReportModal: React.FC<DailyReportModalProps> = ({
         hideClose
         className="max-w-md w-full p-0 overflow-hidden bg-card border-border text-card-foreground shadow-2xl rounded-2xl"
       >
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="image/jpeg,image/png,image/webp"
+          className="hidden"
+          onChange={handleHeroFileSelected}
+        />
         {/* Top Story Header & Instagram Progress Segments */}
         <div className="border-b border-border bg-card/95 p-3.5 pb-2.5 backdrop-blur-md">
           {/* Segmented Story Progress Bars */}
@@ -259,15 +349,58 @@ export const DailyReportModal: React.FC<DailyReportModalProps> = ({
 
         {/* Modal Body */}
         <div
+          ref={scrollRef}
           className="min-h-[440px] max-h-[75vh] overflow-y-auto"
           onTouchStart={(e) => {
-            if (e.touches.length === 1) setTouchStartX(e.touches[0].clientX);
+            if (e.touches.length !== 1) return;
+            touchState.current = {
+              startX: e.touches[0].clientX,
+              startY: e.touches[0].clientY,
+              startTime: Date.now(),
+              isScrolling: false,
+            };
+          }}
+          onTouchMove={(e) => {
+            if (!touchState.current || e.touches.length !== 1) return;
+            const diffX = e.touches[0].clientX - touchState.current.startX;
+            const diffY = e.touches[0].clientY - touchState.current.startY;
+
+            // If vertical movement leads horizontal movement, lock as a scroll
+            if (
+              !touchState.current.isScrolling &&
+              Math.abs(diffY) > 8 &&
+              Math.abs(diffY) > Math.abs(diffX)
+            ) {
+              touchState.current.isScrolling = true;
+            }
           }}
           onTouchEnd={(e) => {
-            if (touchStartX === null || !e.changedTouches.length) return;
-            const diffX = e.changedTouches[0].clientX - touchStartX;
-            setTouchStartX(null);
-            if (Math.abs(diffX) > 40) {
+            const state = touchState.current;
+            touchState.current = null;
+            if (!state || state.isScrolling || !e.changedTouches.length) return;
+
+            // If the user has scrolled down into the summary list, ignore swipe to prevent accidental page turn
+            if (
+              isSummarySlide &&
+              scrollRef.current &&
+              scrollRef.current.scrollTop > 10
+            ) {
+              return;
+            }
+
+            const diffX = e.changedTouches[0].clientX - state.startX;
+            const diffY = e.changedTouches[0].clientY - state.startY;
+            const duration = Date.now() - state.startTime;
+
+            // Strict requirements to avoid accidental swipes while scrolling:
+            // 1. Dominant horizontal movement (at least 2x the vertical drift)
+            // 2. Minimum travel distance (65px for ship slides, 85px on summary slide)
+            // 3. Quick, intentional swipe gesture (< 450ms)
+            const minDistance = isSummarySlide ? 85 : 65;
+            const isHorizontal = Math.abs(diffX) > Math.abs(diffY) * 2;
+            const isQuickSwipe = duration < 450;
+
+            if (Math.abs(diffX) > minDistance && isHorizontal && isQuickSwipe) {
               if (diffX < 0) nextSlide();
               else prevSlide();
             }
@@ -355,8 +488,9 @@ export const DailyReportModal: React.FC<DailyReportModalProps> = ({
                 {(!showFullRunningOrder ? allUnique : allTransits).map(
                   (item: DailyReportShip, idx: number) => {
                     const inStory = Boolean(item.in_story);
-                    const photoUrl =
-                      item.photo_urls?.[0] || apiUrl(`/api/photos/${item.mmsi}/1`);
+                    const photoUrl = resolvePhotoUrl(
+                      item.photo_urls?.[0] || `/api/photos/${item.mmsi}/1`
+                    );
                     const passCount = item.transit_count_today || 1;
                     const timeStr = formatShortTime(
                       item.first_start_time || item.start_time
@@ -469,7 +603,7 @@ export const DailyReportModal: React.FC<DailyReportModalProps> = ({
                   <>
                     <img
                       src={
-                        apiUrl(`/api/photos/${currentShip.mmsi}/1`) +
+                        resolvePhotoUrl(`/api/photos/${currentShip.mmsi}/1`) +
                         (cacheBusters[currentShip.mmsi]
                           ? `?t=${cacheBusters[currentShip.mmsi]}`
                           : "")
@@ -484,21 +618,72 @@ export const DailyReportModal: React.FC<DailyReportModalProps> = ({
                       }}
                     />
 
-                    {/* Thumbs Down Overlay Button */}
-                    <button
-                      type="button"
-                      onClick={(e) => handleBlacklistHeroPhoto(currentShip.mmsi, e)}
-                      disabled={photoActionBusy}
-                      title="Flag wrong or non-ship photo & try another"
-                      aria-label="Flag wrong or non-ship photo"
-                      className="absolute bottom-3 right-3 z-10 flex h-8 w-8 items-center justify-center rounded-full border border-border/80 bg-background/85 text-muted-foreground shadow-md backdrop-blur-md transition-all hover:scale-105 hover:bg-destructive hover:text-destructive-foreground hover:border-destructive focus:outline-none disabled:opacity-50"
-                    >
-                      {photoActionBusy ? (
-                        <RefreshCw className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <ThumbsDown className="h-3.5 w-3.5" />
-                      )}
-                    </button>
+                    {/* Thumbs Down Overlay / 3-Icon Action Menu (Refresh, Upload, Bin) */}
+                    {!showPhotoActions ? (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setShowPhotoActions(true);
+                        }}
+                        disabled={photoActionBusy}
+                        title="Photo options (replace, upload, or delete)"
+                        aria-label="Photo options"
+                        className="absolute bottom-3 right-3 z-10 flex h-8 w-8 items-center justify-center rounded-full border border-border/80 bg-background/85 text-muted-foreground shadow-md backdrop-blur-md transition-all hover:scale-105 hover:bg-accent hover:text-foreground focus:outline-none disabled:opacity-50"
+                      >
+                        {photoActionBusy ? (
+                          <RefreshCw className="h-3.5 w-3.5 animate-spin text-sky-400" />
+                        ) : (
+                          <ThumbsDown className="h-3.5 w-3.5" />
+                        )}
+                      </button>
+                    ) : (
+                      <div
+                        onClick={(e) => e.stopPropagation()}
+                        className="absolute bottom-3 right-3 z-10 flex items-center gap-1 rounded-full border border-border/80 bg-background/90 p-1 shadow-lg backdrop-blur-md animate-in fade-in zoom-in-95 duration-150"
+                      >
+                        <button
+                          type="button"
+                          onClick={(e) =>
+                            handleBlacklistHeroPhoto(currentShip.mmsi, e)
+                          }
+                          disabled={photoActionBusy}
+                          title="Search for another photo automatically"
+                          aria-label="Search for another photo automatically"
+                          className="flex h-7 w-7 items-center justify-center rounded-full text-muted-foreground transition-all hover:scale-105 hover:bg-accent hover:text-sky-400 focus:outline-none disabled:opacity-50"
+                        >
+                          <RefreshCw
+                            className={`h-3.5 w-3.5 ${
+                              photoActionBusy ? "animate-spin text-sky-400" : ""
+                            }`}
+                          />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) =>
+                            handleUploadHeroTrigger(currentShip.mmsi, e)
+                          }
+                          disabled={photoActionBusy}
+                          title="Upload a photo of this ship"
+                          aria-label="Upload a photo of this ship"
+                          className="flex h-7 w-7 items-center justify-center rounded-full text-muted-foreground transition-all hover:scale-105 hover:bg-accent hover:text-emerald-400 focus:outline-none disabled:opacity-50"
+                        >
+                          <Upload className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) =>
+                            handleDeleteHeroPhotos(currentShip.mmsi, e)
+                          }
+                          disabled={photoActionBusy}
+                          title="Delete all photos & revert to placeholder"
+                          aria-label="Delete all photos & revert to placeholder"
+                          className="flex h-7 w-7 items-center justify-center rounded-full text-muted-foreground transition-all hover:scale-105 hover:bg-destructive hover:text-destructive-foreground focus:outline-none disabled:opacity-50"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    )}
                   </>
                 ) : (
                   <div className="relative flex h-44 sm:h-52 w-full flex-col items-center justify-center gap-2 bg-gradient-to-br from-sky-500/10 via-muted to-emerald-500/10 text-muted-foreground">
@@ -507,38 +692,48 @@ export const DailyReportModal: React.FC<DailyReportModalProps> = ({
                       MMSI {currentShip.mmsi} • Telemetry View
                     </span>
 
-                    {/* Refresh Overlay Button */}
-                    <button
-                      type="button"
-                      onClick={(e) => handleRefreshHeroPhoto(currentShip.mmsi, e)}
-                      disabled={photoActionBusy}
-                      title="Retry photo search"
-                      aria-label="Retry photo search"
-                      className="absolute bottom-3 right-3 z-10 flex h-8 w-8 items-center justify-center rounded-full border border-border/80 bg-background/85 text-muted-foreground shadow-md backdrop-blur-md transition-all hover:scale-105 hover:bg-accent hover:text-foreground focus:outline-none disabled:opacity-50"
-                    >
-                      <RefreshCw
-                        className={`h-3.5 w-3.5 ${
-                          photoActionBusy ? "animate-spin text-sky-400" : ""
-                        }`}
-                      />
-                    </button>
+                    {/* Placeholder Overlay Actions: Upload & Refresh */}
+                    <div className="absolute bottom-3 right-3 z-10 flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={(e) =>
+                          handleUploadHeroTrigger(currentShip.mmsi, e)
+                        }
+                        disabled={photoActionBusy}
+                        title="Upload a photo of this ship"
+                        aria-label="Upload a photo of this ship"
+                        className="flex h-8 w-8 items-center justify-center rounded-full border border-border/80 bg-background/85 text-muted-foreground shadow-md backdrop-blur-md transition-all hover:scale-105 hover:bg-accent hover:text-emerald-400 focus:outline-none disabled:opacity-50"
+                      >
+                        <Upload className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) =>
+                          handleRefreshHeroPhoto(currentShip.mmsi, e)
+                        }
+                        disabled={photoActionBusy}
+                        title="Retry photo search"
+                        aria-label="Retry photo search"
+                        className="flex h-8 w-8 items-center justify-center rounded-full border border-border/80 bg-background/85 text-muted-foreground shadow-md backdrop-blur-md transition-all hover:scale-105 hover:bg-accent hover:text-foreground focus:outline-none disabled:opacity-50"
+                      >
+                        <RefreshCw
+                          className={`h-3.5 w-3.5 ${
+                            photoActionBusy ? "animate-spin text-sky-400" : ""
+                          }`}
+                        />
+                      </button>
+                    </div>
                   </div>
                 )}
 
                 <div className="absolute left-3 top-3 flex items-center gap-1.5">
-                  {currentShip.is_live ? (
-                    <Badge variant="live" className="shadow-lg backdrop-blur-md font-mono text-xs">
-                      ● LIVE • {formatClockUtc(currentShip.start_time)}
-                    </Badge>
-                  ) : (
+                  {currentShip.is_live && (
                     <Badge
                       variant="secondary"
-                      className="shadow-lg backdrop-blur-md font-mono text-xs bg-card/90 border-border text-foreground"
+                      className="shadow-md font-mono text-xs bg-card/95 border border-border/80 text-foreground"
                     >
-                      Passed {formatClockUtc(currentShip.start_time)}
-                      {formatRelativeTime(currentShip.start_time)
-                        ? ` (${formatRelativeTime(currentShip.start_time)})`
-                        : ""}
+                      <span className="h-2 w-2 rounded-full bg-emerald-500 inline-block mr-1 shrink-0" />
+                      LIVE • {formatClockUtc(currentShip.start_time)}
                     </Badge>
                   )}
                 </div>
@@ -549,12 +744,12 @@ export const DailyReportModal: React.FC<DailyReportModalProps> = ({
                 <div className="flex items-start justify-between gap-2">
                   <div>
                     <h3 className="text-xl font-bold tracking-tight text-foreground">
-                      {currentShip.vessel_name}
+                      {formatVesselName(currentShip.vessel_name)}
                     </h3>
                     <p className="font-mono text-xs text-muted-foreground mt-0.5">
-                      MMSI {currentShip.mmsi}
+                      MMSI {String(currentShip.mmsi).trim()}
                       {currentShip.imo_number
-                        ? ` • IMO ${currentShip.imo_number}`
+                        ? ` • IMO ${String(currentShip.imo_number).trim()}`
                         : ""}
                     </p>
                   </div>

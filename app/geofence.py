@@ -92,8 +92,35 @@ class Geofence:
         clearly_outside = dist_km > (self.radius_km * self.hysteresis)
         return inside, clearly_outside, dist_km
 
+    def get_bbox(self) -> list[float]:
+        """Return [lat_min, lon_min, lat_max, lon_max] for the active geofence."""
+        if (
+            self.mode == "BBOX"
+            and self.lat_min is not None
+            and self.lat_max is not None
+            and self.lon_min is not None
+            and self.lon_max is not None
+        ):
+            return [
+                round(self.lat_min, 5),
+                round(self.lon_min, 5),
+                round(self.lat_max, 5),
+                round(self.lon_max, 5),
+            ]
+        effective_r_km = max(1.0, self.radius_km)
+        d_lat = effective_r_km / 111.32
+        cos_lat = max(0.1, math.cos(math.radians(self.home_lat)))
+        d_lon = effective_r_km / (111.32 * cos_lat)
+        return [
+            round(self.home_lat - d_lat, 5),
+            round(self.home_lon - d_lon, 5),
+            round(self.home_lat + d_lat, 5),
+            round(self.home_lon + d_lon, 5),
+        ]
+
     def describe(self) -> dict[str, Any]:
         """Return a structured summary of the geofence configuration."""
+        bbox = self.get_bbox()
         if self.mode == "BBOX":
             return {
                 "mode": "BBOX",
@@ -104,6 +131,7 @@ class Geofence:
                 "lat_max": self.lat_max,
                 "lon_min": self.lon_min,
                 "lon_max": self.lon_max,
+                "bbox": bbox,
             }
         if self.mode == "NONE":
             return {
@@ -111,6 +139,8 @@ class Geofence:
                 "label": "Unfiltered (All Local Antenna Hits)",
                 "home_lat": round(self.home_lat, 5),
                 "home_lon": round(self.home_lon, 5),
+                "radius_km": self.radius_km,
+                "bbox": bbox,
             }
         return {
             "mode": "RADIUS",
@@ -118,6 +148,7 @@ class Geofence:
             "home_lat": round(self.home_lat, 5),
             "home_lon": round(self.home_lon, 5),
             "radius_km": self.radius_km,
+            "bbox": bbox,
         }
 
     def sample_point(self, inside: bool = True) -> tuple[float, float]:

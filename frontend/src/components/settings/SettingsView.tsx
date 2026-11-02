@@ -21,7 +21,11 @@ import {
   Database,
   HardDrive,
   Clock,
+  ScrollText,
+  Waves,
+  Zap,
 } from "lucide-react";
+import { ReleaseNotesDialog } from "./ReleaseNotesDialog";
 import {
   Select,
   SelectContent,
@@ -53,7 +57,7 @@ import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import type { SettingsResponse } from "@/types/shipsy";
+import type { SettingsResponse, TideStationCandidate } from "@/types/shipsy";
 
 interface SettingsViewProps {
   settingsData: SettingsResponse | null;
@@ -88,9 +92,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [dailyShipCount, setDailyShipCount] = useState(5);
   const [dailyLargestPool, setDailyLargestPool] = useState(7);
 
+  // Tide Configuration State
+  const [tidesEnabled, setTidesEnabled] = useState(true);
+  const [tideProvider, setTideProvider] = useState("AUTO");
+  const [tideStationId, setTideStationId] = useState("");
+  const [tideStationName, setTideStationName] = useState("");
+  const [tideTimeOffsetMin, setTideTimeOffsetMin] = useState(0);
+  const [tideDatum, setTideDatum] = useState("CHART_DATUM");
+  const [tideUnit, setTideUnit] = useState("METRES");
+  const [ukhoApiKey, setUkhoApiKey] = useState("");
+  const [worldtidesApiKey, setWorldtidesApiKey] = useState("");
+
+  const [stationCandidates, setStationCandidates] = useState<TideStationCandidate[]>([]);
+  const [loadingStations, setLoadingStations] = useState(false);
+  const [autoCalculatingOffset, setAutoCalculatingOffset] = useState(false);
+
   const [saving, setSaving] = useState(false);
   const [actionBusy, setActionBusy] = useState(false);
   const [restarting, setRestarting] = useState(false);
+  const [releaseNotesOpen, setReleaseNotesOpen] = useState(false);
 
   // Sync state with incoming server configuration
   useEffect(() => {
@@ -118,11 +138,73 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     if (cfg.timezone || ui.timezone)
       setTimezone(cfg.timezone || (ui.timezone as string) || "Europe/London");
 
+    if (cfg.tides_enabled !== undefined) setTidesEnabled(cfg.tides_enabled);
+    if (cfg.tide_provider) setTideProvider(cfg.tide_provider);
+    if (cfg.tide_station_id !== undefined) setTideStationId(cfg.tide_station_id || "");
+    if (cfg.tide_station_name !== undefined) setTideStationName(cfg.tide_station_name || "");
+    if (cfg.tide_time_offset_min !== undefined) setTideTimeOffsetMin(cfg.tide_time_offset_min);
+    if (cfg.tide_datum) setTideDatum(cfg.tide_datum);
+    if (cfg.tide_unit) setTideUnit(cfg.tide_unit);
+    if (cfg.ukho_api_key !== undefined) setUkhoApiKey(cfg.ukho_api_key || "");
+    if (cfg.worldtides_api_key !== undefined) setWorldtidesApiKey(cfg.worldtides_api_key || "");
+
     if (ui.daily_report_ship_count !== undefined)
       setDailyShipCount(ui.daily_report_ship_count);
     if (ui.daily_report_largest_pool !== undefined)
       setDailyLargestPool(ui.daily_report_largest_pool);
   }, [settingsData]);
+
+  // Dynamically load candidate tide stations near the current coordinate center
+  useEffect(() => {
+    let active = true;
+    const fetchStations = async () => {
+      setLoadingStations(true);
+      try {
+        const lat = parseFloat(homeLat) || 51.05;
+        const lon = parseFloat(homeLon) || 1.5;
+        const res = await fetch(
+          apiUrl(`/api/tides/stations?lat=${lat}&lon=${lon}&provider=${tideProvider}`)
+        );
+        if (res.ok) {
+          const data = await res.json();
+          if (active && Array.isArray(data.stations)) {
+            setStationCandidates(data.stations);
+          }
+        }
+      } catch {
+        // gracefully ignore network errors
+      } finally {
+        if (active) setLoadingStations(false);
+      }
+    };
+
+    fetchStations();
+    return () => {
+      active = false;
+    };
+  }, [homeLat, homeLon, tideProvider]);
+
+  // Auto-calculate tidal time offset handler
+  const handleAutoCalculateOffset = async () => {
+    setAutoCalculatingOffset(true);
+    try {
+      const lat = parseFloat(homeLat) || 51.05;
+      const lon = parseFloat(homeLon) || 1.5;
+      const stParam = tideStationId ? `&station_id=${encodeURIComponent(tideStationId)}` : "";
+      const res = await fetch(apiUrl(`/api/tides/auto-offset?lat=${lat}&lon=${lon}${stParam}`));
+      if (!res.ok) {
+        toast.error("Could not calculate automatic offset");
+        return;
+      }
+      const data = await res.json();
+      setTideTimeOffsetMin(data.offset_min);
+      toast.info(data.explanation || `Tide offset set to ${data.offset_min} min`);
+    } catch (err) {
+      toast.error(String(err));
+    } finally {
+      setAutoCalculatingOffset(false);
+    }
+  };
 
   // Save Settings handler
   const handleSaveSettings = async () => {
@@ -142,6 +224,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         timezone: timezone,
         daily_report_ship_count: dailyShipCount,
         daily_report_largest_pool: dailyLargestPool,
+        tides_enabled: tidesEnabled,
+        tide_provider: tideProvider,
+        tide_station_id: tideStationId.trim() || null,
+        tide_station_name: tideStationName.trim() || null,
+        tide_time_offset_min: tideTimeOffsetMin,
+        tide_datum: tideDatum,
+        tide_unit: tideUnit,
+        ukho_api_key: ukhoApiKey.trim() || null,
+        worldtides_api_key: worldtidesApiKey.trim() || null,
       };
 
       if (geofenceMode === "BBOX") {
@@ -212,15 +303,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
   };
 
-  // Purge photos
-  const handlePurgePhotos = async () => {
+  // Delete all custom uploaded photos
+  const handleDeleteCustomPhotos = async () => {
     setActionBusy(true);
     try {
-      const res = await fetch(apiUrl("/api/photos/purge"), { method: "POST" });
+      const res = await fetch(apiUrl("/api/photos/custom"), { method: "DELETE" });
       const data = await res.json();
-      if (!res.ok) toast.error(data.detail || "Purge failed");
+      if (!res.ok) toast.error(data.detail || "Failed to delete custom photos");
       else {
-        toast.success(data.message || "Photo library purged");
+        toast.success(data.message || "Custom ship photos deleted");
         onRefresh();
       }
     } catch (err) {
@@ -290,6 +381,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const photoStats = settingsData?.photo_library;
   const dbStats = settingsData?.database;
   const enableDebug = Boolean(settingsData?.config?.enable_debug);
+  const nearestPrimary = stationCandidates.find((s) => s.is_primary !== false) || stationCandidates[0];
 
   return (
     <div className="mx-auto max-w-4xl space-y-6 pb-12">
@@ -586,9 +678,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <span>Filters &amp; Watchlist</span>
                   </div>
                 </div>
-                <Badge variant="outline" className="font-mono text-[11px] shrink-0 hidden sm:inline-flex">
-                  {includeClassB ? "Class B Included" : "Class A Only"}
-                </Badge>
               </div>
             </AccordionTrigger>
             <AccordionContent className="space-y-4 px-3 sm:px-6 pt-2 pb-6 border-t border-border/40 bg-background/30">
@@ -642,6 +731,254 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   Comma-separated MMSI identifiers. Excludes recording and logging transits for any listed vessels.
                 </p>
               </div>
+            </AccordionContent>
+          </AccordionItem>
+
+          {/* ================================================================
+              SECTION: TIDES & WATER LEVEL
+              ================================================================ */}
+          <AccordionItem value="tides">
+            <AccordionTrigger>
+              <div className="flex items-center justify-between gap-3">
+                <div className="space-y-0.5 text-left">
+                  <div className="flex items-center gap-2 text-sm sm:text-base font-semibold text-foreground">
+                    <Waves className="h-4 w-4 text-sky-400 shrink-0" />
+                    <span>Tides &amp; Water Level</span>
+                  </div>
+                </div>
+              </div>
+            </AccordionTrigger>
+            <AccordionContent className="space-y-4 px-3 sm:px-6 pt-2 pb-6 border-t border-border/40 bg-background/30">
+              {/* Toggle Row */}
+              <div className="flex items-center justify-between gap-4 p-4 rounded-lg border border-border/70 bg-card">
+                <div className="space-y-0.5">
+                  <Label htmlFor="tides-enabled" className="text-sm font-medium text-foreground cursor-pointer">
+                    Enable Tide Tracking
+                  </Label>
+                  <p className="text-xs text-muted-foreground">
+                    Show live water level curve and High/Low tide times on the dashboard
+                  </p>
+                </div>
+                <Switch
+                  id="tides-enabled"
+                  checked={tidesEnabled}
+                  onCheckedChange={setTidesEnabled}
+                />
+              </div>
+
+              {tidesEnabled && (
+                <>
+                  {/* Provider Selector */}
+                  <div className="space-y-2 p-4 rounded-lg border border-border/70 bg-card">
+                    <Label htmlFor="tide-provider" className="text-sm font-medium text-foreground">
+                      Tidal Data Provider
+                    </Label>
+                    <Select value={tideProvider} onValueChange={setTideProvider}>
+                      <SelectTrigger id="tide-provider" className="w-full">
+                        <SelectValue placeholder="Select tidal data provider" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="AUTO">Auto-Detect Nearest (Recommended)</SelectItem>
+                        <SelectItem value="UKHO">UK Hydrographic Office (Admiralty EasyTide - UK)</SelectItem>
+                        <SelectItem value="NOAA">NOAA CO-OPS (United States)</SelectItem>
+                        <SelectItem value="OPEN_METEO">Open-Meteo Marine (Global Fallback)</SelectItem>
+                        <SelectItem value="WORLDTIDES">WorldTides API (Requires User Key)</SelectItem>
+                      </SelectContent>
+                    </Select>
+                    <p className="text-[11px] text-muted-foreground">
+                      Auto selects the nearest official hydrographic authority (UKHO for UK/Europe waters, NOAA for US coasts, or Open-Meteo globally).
+                    </p>
+                  </div>
+
+                  {/* Station Override */}
+                  <div className="space-y-3 p-4 rounded-lg border border-border/70 bg-card">
+                    <div className="flex items-center justify-between gap-2">
+                      <Label htmlFor="tide-station" className="text-sm font-medium text-foreground">
+                        Reference Port / Station
+                      </Label>
+                      {tideStationId && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => {
+                            setTideStationId("");
+                            setTideStationName("");
+                          }}
+                          className="h-6 text-[11px] px-2 text-muted-foreground hover:text-sky-400"
+                        >
+                          <RotateCcw className="h-3 w-3 mr-1" />
+                          Reset to Auto-Nearest
+                        </Button>
+                      )}
+                    </div>
+
+                    <Select
+                      value={tideStationId ? tideStationId : "auto"}
+                      onValueChange={(val) => {
+                        if (val === "auto") {
+                          setTideStationId("");
+                          setTideStationName("");
+                        } else {
+                          setTideStationId(val);
+                          const matched = stationCandidates.find((s) => s.id === val);
+                          if (matched) {
+                            setTideStationName(matched.name);
+                          }
+                        }
+                      }}
+                    >
+                      <SelectTrigger id="tide-station" className="w-full">
+                        <SelectValue placeholder={loadingStations ? "Loading stations..." : "Select reference station"} />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="auto">
+                          📍 Auto-Detect Nearest Primary Port ({nearestPrimary ? (nearestPrimary.raw_name || nearestPrimary.name) : "Standard Port"})
+                        </SelectItem>
+                        {stationCandidates.map((st) => (
+                          <SelectItem key={`${st.provider}-${st.id}`} value={st.id}>
+                            {st.name} ({st.distance_km} km) · {st.provider}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    <p className="text-[11px] text-muted-foreground">
+                      Probes nearby candidate ports. Secondary drying ports lacking low-water data are automatically bypassed in favor of deep-water standard ports.
+                    </p>
+                  </div>
+
+                  {/* Datum & Units in a 2-column grid */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    {/* Vertical Datum */}
+                    <div className="space-y-2 p-4 rounded-lg border border-border/70 bg-card">
+                      <Label htmlFor="tide-datum" className="text-sm font-medium text-foreground">
+                        Vertical Datum
+                      </Label>
+                      <Select value={tideDatum} onValueChange={setTideDatum}>
+                        <SelectTrigger id="tide-datum" className="w-full">
+                          <SelectValue placeholder="Select datum" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="CHART_DATUM">Chart Datum / LAT (UK / Europe)</SelectItem>
+                          <SelectItem value="MLLW">Mean Lower Low Water / MLLW (US)</SelectItem>
+                          <SelectItem value="MSL">Mean Sea Level / MSL (Global Zero)</SelectItem>
+                        </SelectContent>
+                      </Select>
+                      <p className="text-[11px] text-muted-foreground">
+                        Chart Datum corresponds to Lowest Astronomical Tide (LAT) used on UK Admiralty charts.
+                      </p>
+                    </div>
+
+                    {/* Height Units */}
+                    <div className="space-y-2 p-4 rounded-lg border border-border/70 bg-card">
+                      <Label htmlFor="tide-unit" className="text-sm font-medium text-foreground">
+                        Height Units
+                      </Label>
+                      <Select value={tideUnit} onValueChange={setTideUnit}>
+                        <SelectTrigger id="tide-unit" className="w-full">
+                          <SelectValue placeholder="Select units" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="METRES">Metres (m)</SelectItem>
+                          <SelectItem value="FEET">Feet (ft)</SelectItem>
+                        </SelectContent>
+                      </Select>
+                      <p className="text-[11px] text-muted-foreground">
+                        Display tidal curve heights and High/Low levels in metric metres or imperial feet.
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Time Offset Slider */}
+                  <div className="space-y-3 p-4 rounded-lg border border-border/70 bg-card">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <div className="space-y-0.5">
+                        <Label className="text-sm font-medium text-foreground">
+                          Local Time Offset
+                        </Label>
+                        <p className="text-xs text-muted-foreground">
+                          Apply a lead/lag shift for upstream rivers or private moorings relative to the reference station
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2 self-start sm:self-auto">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={handleAutoCalculateOffset}
+                          disabled={autoCalculatingOffset}
+                          className="h-7 text-xs px-2.5 text-sky-500 border-sky-500/30 hover:bg-sky-500/10 hover:text-sky-400"
+                          title="Automatically calculate tidal lead/lag between your home coordinates and the reference port"
+                        >
+                          {autoCalculatingOffset ? (
+                            <RefreshCw className="h-3.5 w-3.5 mr-1.5 animate-spin" />
+                          ) : (
+                            <Zap className="h-3.5 w-3.5 mr-1.5 text-amber-500 fill-amber-500" />
+                          )}
+                          Auto-Calculate
+                        </Button>
+                        <Badge variant="secondary" className="font-mono text-xs">
+                          {tideTimeOffsetMin === 0
+                            ? "0 min (Exact Station Time)"
+                            : tideTimeOffsetMin > 0
+                              ? `+${tideTimeOffsetMin} min (Lags Port)`
+                              : `${tideTimeOffsetMin} min (Leads Port)`}
+                        </Badge>
+                      </div>
+                    </div>
+                    <Slider
+                      value={[tideTimeOffsetMin]}
+                      min={-120}
+                      max={120}
+                      step={5}
+                      onValueChange={([val]) => setTideTimeOffsetMin(val)}
+                      className="py-2"
+                    />
+                    <div className="flex justify-between text-[10px] text-muted-foreground font-mono">
+                      <span>-120 min</span>
+                      <span>0 min</span>
+                      <span>+120 min</span>
+                    </div>
+                  </div>
+
+                  {/* Optional API Keys */}
+                  <div className="space-y-3 p-4 rounded-lg border border-border/70 bg-card">
+                    <Label className="text-sm font-medium text-foreground">
+                      Developer API Keys (Optional)
+                    </Label>
+                    <p className="text-xs text-muted-foreground">
+                      Shipsy works 100% free out of the box with zero API keys. Provide keys only if you have custom enterprise subscriptions.
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                      <div className="space-y-1">
+                        <Label htmlFor="ukho-key" className="text-xs text-muted-foreground">
+                          UKHO Admiralty API Key
+                        </Label>
+                        <Input
+                          id="ukho-key"
+                          type="password"
+                          value={ukhoApiKey}
+                          onChange={(e) => setUkhoApiKey(e.target.value)}
+                          placeholder="Optional UKHO subscription key"
+                          className="font-mono text-xs"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <Label htmlFor="worldtides-key" className="text-xs text-muted-foreground">
+                          WorldTides API Key
+                        </Label>
+                        <Input
+                          id="worldtides-key"
+                          type="password"
+                          value={worldtidesApiKey}
+                          onChange={(e) => setWorldtidesApiKey(e.target.value)}
+                          placeholder="Optional WorldTides key"
+                          className="font-mono text-xs"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                </>
+              )}
             </AccordionContent>
           </AccordionItem>
 
@@ -713,12 +1050,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <span>Simulator</span>
                   </div>
                 </div>
-                <Badge
-                  variant={enableDebug ? "cyan" : "outline"}
-                  className="font-mono text-[11px] shrink-0"
-                >
-                  {enableDebug ? "ENABLED" : "DISABLED"}
-                </Badge>
               </div>
             </AccordionTrigger>
             <AccordionContent className="space-y-5 px-3 sm:px-6 pt-2 pb-6 border-t border-border/40 bg-background/30">
@@ -826,25 +1157,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     </div>
                   </div>
 
-                  {/* Simulator & Photo Tools */}
-                  <div className="space-y-2 border-t border-border/60 pt-4">
-                    <span className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">
-                      Data &amp; Imagery Tools
-                    </span>
-                    <div className="flex flex-wrap items-center gap-2.5">
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        disabled={actionBusy}
-                        onClick={handleBackfillPhotos}
-                        className="gap-1.5 text-xs h-9"
-                      >
-                        <RefreshCw className={`h-3.5 w-3.5 text-emerald-400 ${actionBusy ? "animate-spin" : ""}`} />
-                        <span>Backfill Photos</span>
-                      </Button>
-                    </div>
-                  </div>
-
                   <div className="border-t border-border/60 pt-4">
                     <AlertDialog>
                       <AlertDialogTrigger asChild>
@@ -897,23 +1209,31 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <span>System</span>
                   </div>
                 </div>
-                <Badge variant="outline" className="font-mono text-[11px] shrink-0">
-                  {timezone === "Europe/London" ? "London (GMT)" : timezone.split("/").pop()} • Shipsy v{settingsData?.system?.version || "1.0.5"}
-                </Badge>
               </div>
             </AccordionTrigger>
             <AccordionContent className="space-y-5 px-3 sm:px-6 pt-2 pb-6 border-t border-border/40 bg-background/30">
               {/* System Diagnostics & Database Metrics Grid */}
               <div className="space-y-2">
-                <div className="flex items-center gap-1.5 text-xs font-semibold text-muted-foreground uppercase tracking-wider">
-                  <Database className="h-3.5 w-3.5 text-sky-400" />
-                  <span>Runtime &amp; Database Diagnostics</span>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-muted-foreground uppercase tracking-wider">
+                    <Database className="h-3.5 w-3.5 text-sky-400" />
+                    <span>Runtime &amp; Database Diagnostics</span>
+                  </div>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setReleaseNotesOpen(true)}
+                    className="gap-1.5 text-xs h-7 px-2.5 font-normal hover:border-sky-500/50 hover:text-sky-400 transition-colors"
+                  >
+                    <ScrollText className="h-3.5 w-3.5 text-sky-400" />
+                    <span>Release Notes</span>
+                  </Button>
                 </div>
                 <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 rounded-lg border border-border/70 bg-card p-4 font-mono text-xs">
                   <div>
                     <div className="text-[10px] uppercase text-muted-foreground">Version</div>
                     <div className="text-sm sm:text-base font-bold text-foreground mt-0.5">
-                      v{settingsData?.system?.version || "1.0.5"}
+                      v{settingsData?.system?.version || "1.0.6"}
                     </div>
                   </div>
                   <div>
@@ -950,7 +1270,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     {photoStats?.total_images || 0} images stored
                   </span>
                 </div>
-                <div className="grid grid-cols-2 gap-3 sm:grid-cols-5 rounded-lg border border-border/70 bg-card p-4 font-mono text-xs">
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6 rounded-lg border border-border/70 bg-card p-4 font-mono text-xs min-w-0 max-w-full overflow-hidden">
                   <div>
                     <div className="text-[10px] uppercase text-muted-foreground">Cached Images</div>
                     <div className="text-sm sm:text-base font-bold text-foreground mt-0.5">
@@ -961,6 +1281,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <div className="text-[10px] uppercase text-muted-foreground">Unique Vessels</div>
                     <div className="text-sm sm:text-base font-bold text-sky-400 mt-0.5">
                       {photoStats?.vessels_with_photos || 0}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] uppercase text-muted-foreground">Custom Uploads</div>
+                    <div className="text-sm sm:text-base font-bold text-purple-400 mt-0.5">
+                      {photoStats?.custom_photos_count || 0}
                     </div>
                   </div>
                   <div>
@@ -975,29 +1301,82 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       {photoStats?.total_size_human || "0 B"}
                     </div>
                   </div>
-                  <div className="col-span-2 sm:col-span-1">
+                  <div className="col-span-2 sm:col-span-1 lg:col-span-1 min-w-0">
                     <div className="text-[10px] uppercase text-muted-foreground">Directory</div>
                     <div className="truncate text-xs text-muted-foreground mt-1" title={photoStats?.photos_dir}>
                       {photoStats?.photos_dir || "/data/photos"}
                     </div>
                   </div>
                 </div>
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/60 bg-card/60 px-3.5 py-2.5">
+
+                {/* Photo Library Management Actions */}
+                <div className="rounded-lg border border-border/60 bg-card/60 p-3.5 space-y-3">
                   <div className="text-xs text-muted-foreground">
-                    Blacklisted ship photos are excluded when searching for replacement images. Clear the blacklist if a photo was flagged in error.
+                    Manage vessel imagery: backfill missing ship photos, reset blacklisted images, or delete all custom uploads.
                   </div>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    disabled={actionBusy || (photoStats?.blacklisted_count || 0) === 0}
-                    onClick={handleClearPhotoBlacklist}
-                    className="gap-1.5 text-xs h-8 shrink-0"
-                  >
-                    <RotateCcw className="h-3.5 w-3.5 text-amber-400" />
-                    <span>
-                      Clear Blacklist ({photoStats?.blacklisted_count || 0})
-                    </span>
-                  </Button>
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={actionBusy}
+                      onClick={handleBackfillPhotos}
+                      className="gap-1.5 text-xs h-8"
+                    >
+                      <RefreshCw className={`h-3.5 w-3.5 text-emerald-400 ${actionBusy ? "animate-spin" : ""}`} />
+                      <span>Backfill Photos</span>
+                    </Button>
+
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={actionBusy || (photoStats?.blacklisted_count || 0) === 0}
+                      onClick={handleClearPhotoBlacklist}
+                      className="gap-1.5 text-xs h-8 shrink-0"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5 text-amber-400" />
+                      <span>
+                        Clear Blacklist ({photoStats?.blacklisted_count || 0})
+                      </span>
+                    </Button>
+
+                    <AlertDialog>
+                      <AlertDialogTrigger asChild>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled={actionBusy || (photoStats?.custom_photos_count || 0) === 0}
+                          className="gap-1.5 text-xs h-8 text-rose-400 hover:text-rose-300"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          <span>
+                            Delete Custom Photos ({photoStats?.custom_photos_count || 0})
+                          </span>
+                        </Button>
+                      </AlertDialogTrigger>
+                      <AlertDialogContent>
+                        <AlertDialogHeader>
+                          <AlertDialogTitle className="flex items-center gap-2 text-rose-400">
+                            <AlertTriangle className="h-5 w-5" />
+                            Delete All Custom Uploaded Photos?
+                          </AlertDialogTitle>
+                          <AlertDialogDescription>
+                            This will permanently delete all {photoStats?.custom_photos_count || 0} user-uploaded
+                            photo(s) and revert those vessels to their standard photo or placeholder.
+                            This cannot be undone.
+                          </AlertDialogDescription>
+                        </AlertDialogHeader>
+                        <AlertDialogFooter>
+                          <AlertDialogCancel>Cancel</AlertDialogCancel>
+                          <AlertDialogAction
+                            onClick={handleDeleteCustomPhotos}
+                            className="bg-destructive hover:bg-destructive/90"
+                          >
+                            Yes, Delete Custom Photos
+                          </AlertDialogAction>
+                        </AlertDialogFooter>
+                      </AlertDialogContent>
+                    </AlertDialog>
+                  </div>
                 </div>
               </div>
 
@@ -1050,41 +1429,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
               {/* Actions & Process Control */}
               <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border/60 pt-4">
-                <AlertDialog>
-                  <AlertDialogTrigger asChild>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      disabled={actionBusy || (photoStats?.total_images || 0) === 0}
-                      className="gap-1.5 text-xs h-9 text-rose-400 hover:text-rose-300"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                      <span>Purge Photo Library</span>
-                    </Button>
-                  </AlertDialogTrigger>
-                  <AlertDialogContent>
-                    <AlertDialogHeader>
-                      <AlertDialogTitle className="flex items-center gap-2 text-rose-400">
-                        <AlertTriangle className="h-5 w-5" />
-                        Purge All Cached Photos?
-                      </AlertDialogTitle>
-                      <AlertDialogDescription>
-                        This will permanently delete all {photoStats?.total_images || 0} cached vessel images
-                        from disk ({photoStats?.total_size_human}). Images will be automatically re-fetched
-                        or generated as new vessels appear.
-                      </AlertDialogDescription>
-                    </AlertDialogHeader>
-                    <AlertDialogFooter>
-                      <AlertDialogCancel>Cancel</AlertDialogCancel>
-                      <AlertDialogAction
-                        onClick={handlePurgePhotos}
-                        className="bg-destructive hover:bg-destructive/90"
-                      >
-                        Yes, Purge Photos
-                      </AlertDialogAction>
-                    </AlertDialogFooter>
-                  </AlertDialogContent>
-                </AlertDialog>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setReleaseNotesOpen(true)}
+                    className="gap-1.5 text-xs h-9 hover:border-sky-500/50 hover:text-sky-400 transition-colors"
+                  >
+                    <ScrollText className="h-3.5 w-3.5 text-sky-400" />
+                    <span>Release Notes</span>
+                  </Button>
+                </div>
 
                 <AlertDialog>
                   <AlertDialogTrigger asChild>
@@ -1142,6 +1497,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <span>{saving ? "Saving..." : "Save Settings"}</span>
         </Button>
       </div>
+      {/* Release Notes Modal */}
+      <ReleaseNotesDialog
+        open={releaseNotesOpen}
+        onOpenChange={setReleaseNotesOpen}
+        currentVersion={settingsData?.system?.version || "1.0.6"}
+      />
     </div>
   );
 };

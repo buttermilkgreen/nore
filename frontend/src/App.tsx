@@ -1,22 +1,25 @@
-import React, { useState, useEffect } from "react";
-import { Toaster } from "sonner";
+import React, { useState, useEffect, useCallback, useRef } from "react";
+import { Toaster, toast } from "sonner";
 import { Header } from "@/components/layout/Header";
 import { MetricsGrid } from "@/components/dashboard/MetricsGrid";
 import { LiveVesselsPanel } from "@/components/dashboard/LiveVesselsPanel";
 import { LeaderboardsGrid } from "@/components/dashboard/LeaderboardsGrid";
 import { RecentTransitsPanel } from "@/components/dashboard/RecentTransitsPanel";
+import { VesselInspectorDialog } from "@/components/dashboard/VesselInspectorDialog";
 import { DailyReportModal } from "@/components/wrapped/DailyReportModal";
 import { SettingsView } from "@/components/settings/SettingsView";
 import { useDashboardData } from "@/hooks/use-dashboard-data";
 import { useTheme } from "@/hooks/use-theme";
 import { setActiveTimezone } from "@/lib/formatters";
-import { getBasePath } from "@/lib/api";
+import { getBasePath, apiUrl, resolvePhotoUrl } from "@/lib/api";
+import type { LiveVessel } from "@/types/shipsy";
 
 export function App() {
   const { theme, toggleTheme } = useTheme();
   const {
     live,
     counts,
+    tides,
     leaderboards,
     recentTransits,
     settingsData,
@@ -37,6 +40,179 @@ export function App() {
   });
 
   const [dailyReportOpen, setDailyReportOpen] = useState(false);
+  const [inspectedVessel, setInspectedVessel] = useState<LiveVessel | null>(null);
+  const suppressHashChangeRef = useRef(false);
+
+  const clearHash = useCallback(() => {
+    if (typeof window !== "undefined" && window.location.hash) {
+      suppressHashChangeRef.current = true;
+      const cleanUrl = window.location.pathname + window.location.search;
+      window.history.replaceState(null, "", cleanUrl);
+      setTimeout(() => {
+        suppressHashChangeRef.current = false;
+      }, 50);
+    }
+  }, []);
+
+  const setHash = useCallback((newHash: string) => {
+    if (typeof window === "undefined") return;
+    const cleanHash = newHash.startsWith("#") ? newHash : `#${newHash}`;
+    if (window.location.hash !== cleanHash) {
+      suppressHashChangeRef.current = true;
+      const targetUrl = window.location.pathname + window.location.search + cleanHash;
+      window.history.replaceState(null, "", targetUrl);
+      setTimeout(() => {
+        suppressHashChangeRef.current = false;
+      }, 50);
+    }
+  }, []);
+
+  const handleOpenVessel = useCallback(
+    (vessel: LiveVessel) => {
+      setInspectedVessel(vessel);
+      setHash(String(vessel.mmsi));
+    },
+    [setHash]
+  );
+
+  const handleCloseVessel = useCallback(() => {
+    setInspectedVessel(null);
+    clearHash();
+  }, [clearHash]);
+
+  const handleOpenDailyReport = useCallback(() => {
+    setDailyReportOpen(true);
+    setHash("story");
+  }, [setHash]);
+
+  const handleCloseDailyReport = useCallback(() => {
+    setDailyReportOpen(false);
+    clearHash();
+  }, [clearHash]);
+
+  // Deep-link URL hash parser
+  const processUrlHash = useCallback(
+    async (hashString: string) => {
+      const raw = hashString.replace(/^#+/, "").trim();
+      if (!raw) {
+        return;
+      }
+
+      // Check for story / daily report hashes
+      const lower = raw.toLowerCase();
+      if (lower === "story" || lower === "daily" || lower === "wrapped") {
+        setInspectedVessel(null);
+        setDailyReportOpen(true);
+        return;
+      }
+
+      // Extract possible MMSI from aliases like #235055512, #ship/235055512, #mmsi/235055512
+      const mmsiMatch = raw.match(/^(?:ship\/|mmsi\/)?([0-9a-zA-Z_-]+)$/);
+      const candidateStr = mmsiMatch ? mmsiMatch[1] : raw;
+
+      // Validate numeric MMSI
+      if (!/^\d{7,9}$/.test(candidateStr)) {
+        toast.error("Invalid MMSI", {
+          description: `"${candidateStr}" is not a valid MMSI number.`,
+        });
+        clearHash();
+        return;
+      }
+
+      const mmsi = parseInt(candidateStr, 10);
+
+      // 1. Try finding in live vessels
+      const liveMatch = (live?.vessels || []).find((v) => v.mmsi === mmsi);
+      if (liveMatch) {
+        setDailyReportOpen(false);
+        setInspectedVessel({ ...liveMatch, is_live: true });
+        return;
+      }
+
+      // 2. Try finding in recent transits
+      const recentMatch = (recentTransits?.transits || []).find((t) => t.mmsi === mmsi);
+      if (recentMatch) {
+        setDailyReportOpen(false);
+        setInspectedVessel({
+          mmsi: recentMatch.mmsi,
+          vessel_name: recentMatch.vessel_name,
+          vessel_type: recentMatch.vessel_type,
+          vessel_class: recentMatch.vessel_class || "Class A",
+          latitude: 0,
+          longitude: 0,
+          sog: recentMatch.max_sog_knots,
+          cog: null,
+          heading: null,
+          nav_status_string: recentMatch.was_moored ? "Moored during transit" : "Under way",
+          icon: "mdi:ferry",
+          first_seen: recentMatch.start_time,
+          last_seen: recentMatch.end_time,
+          spotted_time: recentMatch.end_time,
+          duration_seconds: recentMatch.duration_seconds,
+          idle_seconds: 0,
+          max_sog_knots: recentMatch.max_sog_knots || 0,
+          min_distance_km: recentMatch.min_distance_km || 0,
+          current_distance_km: recentMatch.min_distance_km || 0,
+          was_moored: Boolean(recentMatch.was_moored),
+          moored_seconds: recentMatch.moored_duration_seconds,
+          ping_count: 1,
+          destination: recentMatch.destination,
+          imo_number: recentMatch.imo_number,
+          ship_length: recentMatch.ship_length,
+          is_live: Boolean(recentMatch.is_live),
+          photo_urls:
+            recentMatch.photo_urls && recentMatch.photo_urls.length > 0
+              ? recentMatch.photo_urls.map(resolvePhotoUrl)
+              : [resolvePhotoUrl(`/api/photos/${recentMatch.mmsi}/1`)],
+        });
+        return;
+      }
+
+      // 3. Fallback: Fetch from backend /api/vessels/{mmsi}
+      try {
+        const res = await fetch(apiUrl(`/api/vessels/${mmsi}`));
+        if (res.status === 404) {
+          toast.error("Vessel Not Found", {
+            description: `No records found for MMSI ${mmsi}.`,
+          });
+          clearHash();
+          return;
+        }
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}`);
+        }
+        const vesselData = (await res.json()) as LiveVessel;
+        setDailyReportOpen(false);
+        setInspectedVessel(vesselData);
+      } catch (err) {
+        toast.error("Vessel Not Found", {
+          description: `Unable to retrieve vessel with MMSI ${mmsi}.`,
+        });
+        clearHash();
+      }
+    },
+    [live, recentTransits, clearHash]
+  );
+
+  // Handle URL hash changes
+  useEffect(() => {
+    const handleHash = () => {
+      if (suppressHashChangeRef.current) return;
+      if (window.location.hash) {
+        processUrlHash(window.location.hash);
+      } else {
+        setInspectedVessel(null);
+        setDailyReportOpen(false);
+      }
+    };
+
+    window.addEventListener("hashchange", handleHash);
+    // Initial evaluation once live or recent data starts populating or directly from URL
+    if (window.location.hash) {
+      processUrlHash(window.location.hash);
+    }
+    return () => window.removeEventListener("hashchange", handleHash);
+  }, [processUrlHash]);
 
   const handleNavigate = (view: "dashboard" | "settings") => {
     setActiveView(view);
@@ -89,19 +265,19 @@ export function App() {
         theme={theme}
         onToggleTheme={toggleTheme}
         onNavigate={handleNavigate}
-        onOpenDailyReport={() => setDailyReportOpen(true)}
+        onOpenDailyReport={handleOpenDailyReport}
       />
 
       <main className="mx-auto max-w-[1400px] w-full min-w-0 max-w-full space-y-6 px-3 pt-4 sm:px-6 sm:pt-6">
         {activeView === "dashboard" ? (
           <>
-            <LiveVesselsPanel live={live} />
+            <LiveVesselsPanel live={live} onSelectVessel={handleOpenVessel} />
 
-            <MetricsGrid counts={counts} />
+            <MetricsGrid counts={counts} tides={tides} />
 
-            <LeaderboardsGrid leaderboards={leaderboards} />
+            <LeaderboardsGrid leaderboards={leaderboards} onSelectVessel={handleOpenVessel} />
 
-            <RecentTransitsPanel recentTransits={recentTransits} />
+            <RecentTransitsPanel recentTransits={recentTransits} onSelectVessel={handleOpenVessel} />
           </>
         ) : (
           <SettingsView
@@ -115,9 +291,19 @@ export function App() {
         )}
       </main>
 
+      <VesselInspectorDialog
+        vessel={inspectedVessel}
+        open={Boolean(inspectedVessel)}
+        onOpenChange={(open) => {
+          if (!open) handleCloseVessel();
+        }}
+      />
+
       <DailyReportModal
         open={dailyReportOpen}
-        onOpenChange={setDailyReportOpen}
+        onOpenChange={(open) => {
+          if (!open) handleCloseDailyReport();
+        }}
       />
     </div>
   );

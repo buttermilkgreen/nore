@@ -16,8 +16,6 @@ data/
 *.db
 *.db-shm
 *.db-wal
-ARCHITECTURE.md
-AGENTS.md
 
 
 # Local HA reference folder (optional: remove this line if you want reference/ in the repo)
