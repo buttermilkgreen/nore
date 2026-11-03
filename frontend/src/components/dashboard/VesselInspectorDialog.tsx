@@ -242,7 +242,7 @@ export const VesselInspectorDialog: React.FC<VesselInspectorDialogProps> = ({
           onChange={handleFileSelected}
         />
         {/* Top Photo Banner (Displays full photo uncropped with vibrant ambient blurred backdrop) */}
-        <div className="relative w-full bg-muted/80 border-b border-border overflow-hidden flex items-center justify-center min-h-[170px] p-2.5 sm:p-3">
+        <div className="relative w-full bg-muted/80 border-b border-border overflow-hidden flex items-center justify-center">
           {hasValidPhoto ? (
             <>
               {/* Ambient Blurred Background for Pillarboxes/Letterboxes */}
@@ -261,7 +261,7 @@ export const VesselInspectorDialog: React.FC<VesselInspectorDialogProps> = ({
               <img
                 src={photoUrls[activePhotoIdx] || photoUrls[0]}
                 alt={vessel.vessel_name}
-                className="relative z-[1] max-w-full h-auto max-h-[26dvh] sm:max-h-[340px] object-contain block mx-auto rounded-lg shadow-xl ring-1 ring-black/10 dark:ring-white/15"
+                className="relative z-[1] w-full h-auto max-h-[34dvh] sm:max-h-[380px] object-contain block mx-auto drop-shadow-md"
                 onError={() =>
                   setFailedPhotos((prev) => ({
                     ...prev,

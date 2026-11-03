@@ -12,8 +12,9 @@ Whenever you finish implementing or modifying a feature:
 
 ### Release & Changelog Compilation Rule
 When preparing a version release and updating `CHANGELOG.md`:
-- **Synthesize & Bullet**: Collate and condense points from `.changes/` into clean, distinct bullet points (1 sentence each, target 15–25 words). Use bullet lists (`- `) rather than semicolon-joined paragraphs for maximum readability.
-- **Category Grouping**: Group feature points into 3–5 logical thematic headings (e.g., `### Live Map & Dashboard`, `### Tides & Water Levels`, `### Settings & Configuration`, `### Home Assistant & Ingress`).
+- **Synthesize & Condense**: Collate and condense points from `.changes/` into clean, distinct bullet points (1 sentence each, target 15–25 words).
+- **Proportional Granularity**: Match the bullet count to the scale of the change. A minor tweak or single visual adjustment must collapse into exactly 1 high-level bullet describing the end outcome—never enumerate technical sub-aspects (e.g., insets, container heights, side pillars) as separate bullets.
+- **Category Grouping**: Group feature points into logical thematic headings (e.g., `### Live Map & Dashboard`, `### Tides & Water Levels`, `### Vessel Photos`, `### Settings & Configuration`).
 - **Dedicated Fixes Heading**: Always isolate bug fixes, styling corrections, or broken behaviors under their own dedicated `### Fixes` heading at the bottom of the release.
 - **Strict Brevity & Style**:
   - Start directly with an active verb (*Added*, *Fixed*, *Updated*, *Streamlined*, *Removed*).

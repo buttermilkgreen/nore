@@ -808,7 +808,7 @@ export const DailyReportModal: React.FC<DailyReportModalProps> = ({
             /* ============================================================== */
             <div className="flex flex-col">
               {/* Ship Hero Photo (Displays full photo uncropped with vibrant ambient blurred backdrop) */}
-              <div className="relative w-full bg-muted/80 overflow-hidden border-b border-border flex items-center justify-center min-h-[170px] p-2.5 sm:p-3">
+              <div className="relative w-full bg-muted/80 overflow-hidden border-b border-border flex items-center justify-center">
                 {!failedHeroMmsis[currentShip.mmsi] ? (
                   <>
                     {/* Ambient Blurred Background for Pillarboxes/Letterboxes */}
@@ -837,7 +837,7 @@ export const DailyReportModal: React.FC<DailyReportModalProps> = ({
                           : "")
                       }
                       alt={currentShip.vessel_name}
-                      className="relative z-[1] max-w-full h-auto max-h-[26dvh] sm:max-h-[340px] object-contain block mx-auto rounded-lg shadow-xl ring-1 ring-black/10 dark:ring-white/15"
+                      className="relative z-[1] w-full h-auto max-h-[34dvh] sm:max-h-[380px] object-contain block mx-auto drop-shadow-md"
                       onError={() => {
                         setFailedHeroMmsis((prev) => ({
                           ...prev,

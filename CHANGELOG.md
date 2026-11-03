@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.0.91] - 2026-11-03
+
+### Vessel Photos
+- Updated how vessel photos are displayed so they appear larger without truncation.
+
+### Fixes
+- Made Home Assistant Ingress more reliable
+
 ## [1.0.9] - 2026-11-03
 
 ### 24-Hour Stories & Awards
