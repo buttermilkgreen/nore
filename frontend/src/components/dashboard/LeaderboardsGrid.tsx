@@ -347,13 +347,12 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
                   <TableHead className="w-8 sm:w-9 px-1.5 sm:px-2 text-center">#</TableHead>
                   <TableHead className="px-2 sm:px-2.5">Vessel</TableHead>
                   <TableHead className="px-2 sm:px-2.5 text-right">Moored</TableHead>
-                  <TableHead className="px-2 sm:px-2.5 text-right hidden sm:table-cell">Duration</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {moored.length === 0 ? (
                   <TableRow>
-                    <TableCell colSpan={4} className="py-6 text-center text-xs text-muted-foreground">
+                    <TableCell colSpan={3} className="py-6 text-center text-xs text-muted-foreground">
                       No moored vessels recorded yet.
                     </TableCell>
                   </TableRow>
@@ -380,22 +379,18 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
                       }
                     >
                       <TableCell className="py-2 sm:py-2.5 px-1.5 sm:px-2 text-center">{getRankBadge(i)}</TableCell>
-                      <TableCell className="py-2 sm:py-2.5 px-2 sm:px-2.5 min-w-0 max-w-[130px] sm:max-w-[160px] overflow-hidden">
+                      <TableCell className="py-2 sm:py-2.5 px-2 sm:px-2.5 min-w-0 max-w-[160px] sm:max-w-[200px] overflow-hidden">
                         <div className="font-medium text-foreground text-xs leading-snug truncate">
                           {formatVesselName(r.vessel_name)}
                         </div>
-                        <div className="font-mono text-[10px] text-muted-foreground whitespace-nowrap">
-                          MMSI {String(r.mmsi).trim()}
+                        <div className="flex items-center gap-1 font-mono text-[10px] text-muted-foreground whitespace-nowrap min-w-0">
+                          <span className="shrink-0">MMSI {String(r.mmsi).trim()}</span>
+                          <span className="shrink-0">•</span>
+                          <span className="truncate">{formatVesselType(r.vessel_type)}</span>
                         </div>
                       </TableCell>
                       <TableCell className="py-2 sm:py-2.5 px-2 sm:px-2.5 text-right font-mono text-xs font-semibold text-emerald-400 whitespace-nowrap">
                         <div>{formatDuration(r.moored_duration_seconds)}</div>
-                        <div className="font-normal text-[10px] text-muted-foreground sm:hidden">
-                          tot {formatDuration(r.duration_seconds)}
-                        </div>
-                      </TableCell>
-                      <TableCell className="py-2 sm:py-2.5 px-2 sm:px-2.5 text-right font-mono text-xs text-muted-foreground hidden sm:table-cell whitespace-nowrap">
-                        {formatDuration(r.duration_seconds)}
                       </TableCell>
                     </TableRow>
                   ))

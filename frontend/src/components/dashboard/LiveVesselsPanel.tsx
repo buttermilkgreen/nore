@@ -18,7 +18,12 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { VesselInspectorDialog } from "@/components/dashboard/VesselInspectorDialog";
 import { LiveVesselsMap } from "@/components/dashboard/LiveVesselsMap";
-import { formatDuration, formatVesselName, formatVesselType } from "@/lib/formatters";
+import {
+  formatDuration,
+  formatNavStatus,
+  formatVesselName,
+  formatVesselType,
+} from "@/lib/formatters";
 import { apiUrl, resolvePhotoUrl } from "@/lib/api";
 import type { LiveSnapshot, LiveVessel } from "@/types/shipsy";
 
@@ -281,12 +286,18 @@ export const LiveVesselsPanel: React.FC<LiveVesselsPanelProps> = ({
 
                         <TableCell className="whitespace-nowrap overflow-hidden">
                           {isMoored ? (
-                            <Badge variant="moored">
+                            <Badge
+                              variant="moored"
+                              title={`Moored: ${formatDuration(v.moored_seconds)}`}
+                            >
                               ⚓ Moored ({formatDuration(v.moored_seconds)})
                             </Badge>
                           ) : (
-                            <Badge variant="live">
-                              ● {v.nav_status_string || "Under way"}
+                            <Badge
+                              variant="live"
+                              title={v.nav_status_string || "Under way"}
+                            >
+                              ● {formatNavStatus(v.nav_status_string)}
                             </Badge>
                           )}
                         </TableCell>

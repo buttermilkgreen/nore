@@ -289,6 +289,13 @@ export interface RecentTransitsResponse {
   transits: CompletedTransit[];
 }
 
+export interface ShipAward {
+  id: string;
+  emoji: string;
+  label: string;
+  detail?: string;
+}
+
 export interface DailyReportShip {
   mmsi: number;
   vessel_name: string;
@@ -311,6 +318,7 @@ export interface DailyReportShip {
   in_story?: boolean;
   story_slide_idx?: number | null;
   photo_urls?: string[];
+  awards?: ShipAward[];
 }
 
 export interface DailyReportResponse {
@@ -319,6 +327,7 @@ export interface DailyReportResponse {
   is_rolling_24h: boolean;
   ship_count_setting: number;
   largest_pool_setting: number;
+  awards_enabled?: boolean;
   total_unique_vessels_day: number;
   total_transits_day: number;
   ships: DailyReportShip[];
@@ -355,6 +364,7 @@ export interface SettingsResponse {
   ui_settings: {
     daily_report_ship_count: number;
     daily_report_largest_pool: number;
+    daily_report_awards_enabled?: boolean;
     [key: string]: unknown;
   };
   has_custom_overrides?: boolean;

@@ -232,7 +232,7 @@ Shipsy is engineered to run seamlessly as a standalone container, behind reverse
       - `SettingsView`: Geofence coordinate editor, ingestion mode selectors, threshold sliders, and telemetry simulator.
       - `ReleaseNotesDialog`: Modal changelog viewer fetching release history from `/api/changelog`.
     - `src/components/wrapped/`:
-      - `DailyReportModal`: 24-Hour Maritime Story modal with highlight cards, category breakdowns, and jump-to-vessel navigation.
+      - `DailyReportModal`: 24-Hour Maritime Story modal with vessel highlight cards, nationality flag pills, award badges (all-time records, sighting count milestones, new flags), canvas confetti bursts, category breakdowns, jump-to-card navigation, and layered vessel inspection overlays for non-story ships.
     - `src/components/layout/`:
       - `Header`: Responsive application header with status popovers, live story indicator ring, theme switcher, and navigation tabs.
   - **Theming & Color System**: Supports persistent Light and Dark themes via `useTheme` and HSL CSS variables in `index.css`. UI components use semantic Tailwind tokens (`bg-card`, `text-foreground`, `border-border`) ensuring consistent contrast across modes without hardcoded colors.

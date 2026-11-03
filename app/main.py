@@ -701,6 +701,10 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
             ui_updates["daily_report_largest_pool"] = max(
                 1, min(50, int(payload["daily_report_largest_pool"]))
             )
+        if "daily_report_awards_enabled" in payload:
+            ui_updates["daily_report_awards_enabled"] = bool(
+                payload["daily_report_awards_enabled"]
+            )
         if ui_updates:
             await database.update_ui_settings(ui_updates)
 
@@ -1082,6 +1086,18 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
                     sog = round(random.uniform(28.0, 41.5), 1)
                     shiptype = 40
                     name = f"HSC {name}"
+                elif preset == "award":
+                    # Generate an award-winning vessel:
+                    # Rare/new flag (e.g. 503 = Australia, 316 = Canada, 518 = Cook Islands, 375 = Saint Vincent),
+                    # massive length, and high speed guaranteed to break records
+                    rare_mid_prefixes = [503, 316, 518, 375, 412, 538]
+                    chosen_mid = random.choice(rare_mid_prefixes)
+                    mmsi = int(f"{chosen_mid}{random.randint(100000, 999999)}")
+                    sog = round(random.uniform(34.0, 44.0), 1)
+                    length = random.randint(395, 415)
+                    name = f"GLOBAL TITAN {random.randint(1, 99)}"
+                    imo = str(random.randint(9800000, 9999999))
+                    shiptype = 70
 
                 course_deg = round(random.uniform(0.0, 359.0), 1)
                 packet = {

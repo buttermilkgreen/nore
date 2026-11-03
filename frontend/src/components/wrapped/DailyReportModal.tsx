@@ -14,6 +14,7 @@ import {
   RefreshCw,
   Upload,
   Trash2,
+  Trophy,
 } from "lucide-react";
 import {
   Dialog,
@@ -31,8 +32,91 @@ import {
   formatRelativeTime,
   formatVesselName,
   formatVesselType,
+  getFlagForMmsi,
 } from "@/lib/formatters";
-import type { DailyReportResponse, DailyReportShip } from "@/types/shipsy";
+import { VesselInspectorDialog } from "@/components/dashboard/VesselInspectorDialog";
+import type { DailyReportResponse, DailyReportShip, LiveVessel } from "@/types/shipsy";
+
+// Lightweight canvas-based celebratory confetti burst
+const StoryConfetti: React.FC<{ triggerKey: string | number }> = ({ triggerKey }) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+
+    let animId: number;
+    const dpr = window.devicePixelRatio || 1;
+    const width = canvas.parentElement?.clientWidth || 400;
+    const height = canvas.parentElement?.clientHeight || 450;
+    canvas.width = width * dpr;
+    canvas.height = height * dpr;
+    ctx.scale(dpr, dpr);
+
+    const colors = ["#f59e0b", "#eab308", "#38bdf8", "#10b981", "#ec4899", "#8b5cf6", "#f97316"];
+    const particles = Array.from({ length: 65 }, () => {
+      const angle = Math.random() * Math.PI * 2;
+      const speed = Math.random() * 7 + 3;
+      return {
+        x: width / 2 + (Math.random() - 0.5) * 60,
+        y: height * 0.45 + (Math.random() - 0.5) * 40,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed - 3.5,
+        color: colors[Math.floor(Math.random() * colors.length)],
+        size: Math.random() * 6 + 3,
+        rotation: Math.random() * 360,
+        rotSpeed: (Math.random() - 0.5) * 12,
+        opacity: 1,
+        life: 0,
+        maxLife: Math.random() * 45 + 55,
+      };
+    });
+
+    const render = () => {
+      ctx.clearRect(0, 0, width, height);
+      let alive = 0;
+
+      for (const p of particles) {
+        p.life += 1;
+        if (p.life >= p.maxLife) continue;
+        alive++;
+
+        p.x += p.vx;
+        p.y += p.vy;
+        p.vy += 0.22; // gravity
+        p.vx *= 0.98; // air drag
+        p.rotation += p.rotSpeed;
+        p.opacity = Math.max(0, 1 - p.life / p.maxLife);
+
+        ctx.save();
+        ctx.translate(p.x, p.y);
+        ctx.rotate((p.rotation * Math.PI) / 180);
+        ctx.fillStyle = p.color;
+        ctx.globalAlpha = p.opacity;
+        ctx.fillRect(-p.size / 2, -p.size / 2, p.size, p.size * 0.65);
+        ctx.restore();
+      }
+
+      if (alive > 0) {
+        animId = requestAnimationFrame(render);
+      }
+    };
+
+    animId = requestAnimationFrame(render);
+    return () => {
+      cancelAnimationFrame(animId);
+    };
+  }, [triggerKey]);
+
+  return (
+    <canvas
+      ref={canvasRef}
+      className="pointer-events-none absolute inset-0 z-30 h-full w-full"
+    />
+  );
+};
 
 interface DailyReportModalProps {
   open: boolean;
@@ -55,6 +139,45 @@ export const DailyReportModal: React.FC<DailyReportModalProps> = ({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const [showFullRunningOrder, setShowFullRunningOrder] = useState(false);
+  const [inspectedVessel, setInspectedVessel] = useState<LiveVessel | null>(null);
+
+  const handleInspectShip = useCallback((item: DailyReportShip) => {
+    const photoUrls =
+      item.photo_urls && item.photo_urls.length > 0
+        ? item.photo_urls.map(resolvePhotoUrl)
+        : [resolvePhotoUrl(`/api/photos/${item.mmsi}/1`)];
+
+    setInspectedVessel({
+      mmsi: item.mmsi,
+      vessel_name: item.vessel_name,
+      vessel_type: item.vessel_type,
+      vessel_class: item.vessel_class || "Class A",
+      latitude: 0,
+      longitude: 0,
+      sog: item.max_sog_knots ?? null,
+      cog: null,
+      heading: null,
+      nav_status_string: item.was_moored ? "Moored during transit" : "Under way",
+      icon: "mdi:ferry",
+      first_seen: item.first_start_time || item.start_time,
+      last_seen: item.end_time || item.start_time,
+      spotted_time: item.end_time || item.start_time,
+      duration_seconds: item.duration_seconds || 0,
+      idle_seconds: 0,
+      max_sog_knots: item.max_sog_knots || 0,
+      min_distance_km: item.min_distance_km || 0,
+      current_distance_km: item.min_distance_km || 0,
+      was_moored: Boolean(item.was_moored),
+      moored_seconds: item.moored_duration_seconds || 0,
+      ping_count: item.transit_count_today || 1,
+      destination: item.destination || null,
+      call_sign: item.call_sign || null,
+      imo_number: item.imo_number || null,
+      ship_length: item.ship_length ?? null,
+      is_live: Boolean(item.is_live),
+      photo_urls: photoUrls,
+    });
+  }, []);
   const touchState = useRef<{
     startX: number;
     startY: number;
@@ -108,6 +231,8 @@ export const DailyReportModal: React.FC<DailyReportModalProps> = ({
     if (open) {
       setShowFullRunningOrder(false);
       fetchReport();
+    } else {
+      setInspectedVessel(null);
     }
   }, [open, fetchReport]);
 
@@ -117,6 +242,7 @@ export const DailyReportModal: React.FC<DailyReportModalProps> = ({
   const isSummarySlide = ships.length > 0 && slideIdx === ships.length;
   const currentShip: DailyReportShip | undefined =
     slideIdx < ships.length ? ships[slideIdx] : undefined;
+  const flagInfo = currentShip ? getFlagForMmsi(currentShip.mmsi) : null;
 
   useEffect(() => {
     setPhotoActionBusy(false);
@@ -267,13 +393,14 @@ export const DailyReportModal: React.FC<DailyReportModalProps> = ({
   useEffect(() => {
     if (!open) return;
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (inspectedVessel) return;
       if (e.key === "ArrowRight") nextSlide();
       else if (e.key === "ArrowLeft") prevSlide();
       else if (e.key === "Escape") onOpenChange(false);
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [open, nextSlide, prevSlide, onOpenChange]);
+  }, [open, inspectedVessel, nextSlide, prevSlide, onOpenChange]);
 
   const summary = data?.summary;
   const allUnique: DailyReportShip[] =
@@ -282,9 +409,20 @@ export const DailyReportModal: React.FC<DailyReportModalProps> = ({
     data?.all_transits || summary?.all_transits || [];
   const largest = summary?.largest_ship;
   const fastest = summary?.fastest_ship;
+  const largestShipItem = largest
+    ? allUnique.find((s) => s.mmsi === largest.mmsi) ||
+      allTransits.find((s) => s.mmsi === largest.mmsi) ||
+      null
+    : null;
+  const fastestShipItem = fastest
+    ? allUnique.find((s) => s.mmsi === fastest.mmsi) ||
+      allTransits.find((s) => s.mmsi === fastest.mmsi) ||
+      null
+    : null;
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <>
+      <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         hideClose
         className="max-w-md w-full p-0 overflow-hidden bg-card border-border text-card-foreground shadow-2xl rounded-2xl"
@@ -422,9 +560,37 @@ export const DailyReportModal: React.FC<DailyReportModalProps> = ({
             <div className="p-4 space-y-3">
               {/* Largest & Fastest Highlight Stat Boxes */}
               <div className="grid grid-cols-2 gap-2.5">
-                <div className="rounded-xl border border-border bg-muted/40 p-3 flex flex-col justify-between">
-                  <div className="text-[10px] font-bold uppercase tracking-wide text-muted-foreground flex items-center gap-1">
-                    <span>🐋</span> LARGEST VESSEL
+                <div
+                  onClick={() => {
+                    if (
+                      largestShipItem?.in_story &&
+                      largestShipItem.story_slide_idx !== null &&
+                      largestShipItem.story_slide_idx !== undefined
+                    ) {
+                      setSlideIdx(largestShipItem.story_slide_idx);
+                    } else if (largestShipItem) {
+                      handleInspectShip(largestShipItem);
+                    }
+                  }}
+                  className={`rounded-xl border border-border bg-muted/40 p-3 flex flex-col justify-between transition-all ${
+                    largestShipItem
+                      ? "cursor-pointer hover:border-emerald-500/50 hover:bg-muted/70 hover:shadow-xs"
+                      : ""
+                  }`}
+                >
+                  <div className="text-[10px] font-bold uppercase tracking-wide text-muted-foreground flex items-center justify-between">
+                    <span className="flex items-center gap-1">
+                      <span>🐋</span> LARGEST VESSEL
+                    </span>
+                    {largestShipItem && (
+                      <span className="text-[9px] font-mono text-emerald-600 dark:text-emerald-400">
+                        {largestShipItem.in_story &&
+                        largestShipItem.story_slide_idx !== null &&
+                        largestShipItem.story_slide_idx !== undefined
+                          ? `Card #${largestShipItem.story_slide_idx + 1} →`
+                          : "Details →"}
+                      </span>
+                    )}
                   </div>
                   <div
                     className="mt-1 text-xs font-semibold text-foreground truncate"
@@ -437,9 +603,37 @@ export const DailyReportModal: React.FC<DailyReportModalProps> = ({
                   </div>
                 </div>
 
-                <div className="rounded-xl border border-border bg-muted/40 p-3 flex flex-col justify-between">
-                  <div className="text-[10px] font-bold uppercase tracking-wide text-muted-foreground flex items-center gap-1">
-                    <span>🚀</span> FASTEST VESSEL
+                <div
+                  onClick={() => {
+                    if (
+                      fastestShipItem?.in_story &&
+                      fastestShipItem.story_slide_idx !== null &&
+                      fastestShipItem.story_slide_idx !== undefined
+                    ) {
+                      setSlideIdx(fastestShipItem.story_slide_idx);
+                    } else if (fastestShipItem) {
+                      handleInspectShip(fastestShipItem);
+                    }
+                  }}
+                  className={`rounded-xl border border-border bg-muted/40 p-3 flex flex-col justify-between transition-all ${
+                    fastestShipItem
+                      ? "cursor-pointer hover:border-sky-500/50 hover:bg-muted/70 hover:shadow-xs"
+                      : ""
+                  }`}
+                >
+                  <div className="text-[10px] font-bold uppercase tracking-wide text-muted-foreground flex items-center justify-between">
+                    <span className="flex items-center gap-1">
+                      <span>🚀</span> FASTEST VESSEL
+                    </span>
+                    {fastestShipItem && (
+                      <span className="text-[9px] font-mono text-sky-600 dark:text-sky-400">
+                        {fastestShipItem.in_story &&
+                        fastestShipItem.story_slide_idx !== null &&
+                        fastestShipItem.story_slide_idx !== undefined
+                          ? `Card #${fastestShipItem.story_slide_idx + 1} →`
+                          : "Details →"}
+                      </span>
+                    )}
                   </div>
                   <div
                     className="mt-1 text-xs font-semibold text-foreground truncate"
@@ -506,12 +700,14 @@ export const DailyReportModal: React.FC<DailyReportModalProps> = ({
                             item.story_slide_idx !== undefined
                           ) {
                             setSlideIdx(item.story_slide_idx);
+                          } else {
+                            handleInspectShip(item);
                           }
                         }}
-                        className={`flex items-center gap-2.5 rounded-xl border p-2 transition-all ${
+                        className={`flex items-center gap-2.5 rounded-xl border p-2 transition-all cursor-pointer ${
                           inStory
-                            ? "border-sky-500/40 bg-sky-500/10 hover:border-sky-500 hover:shadow-sm cursor-pointer"
-                            : "border-border/80 bg-muted/30 hover:bg-muted/50"
+                            ? "border-sky-500/40 bg-sky-500/10 hover:border-sky-500 hover:shadow-sm"
+                            : "border-border/80 bg-muted/30 hover:border-border hover:bg-muted/60 hover:shadow-sm"
                         }`}
                       >
                         {/* Rank Badge */}
@@ -542,6 +738,16 @@ export const DailyReportModal: React.FC<DailyReportModalProps> = ({
                                 ⭐ IN STORY
                               </span>
                             )}
+                            {item.awards && item.awards.map((aw) => (
+                              <span
+                                key={aw.id}
+                                className="rounded-full border border-amber-500/50 bg-amber-500/20 px-1.5 py-0.2 font-mono text-[9px] font-bold text-amber-700 dark:text-amber-300 flex items-center gap-1 shadow-xs"
+                                title={aw.detail || aw.label}
+                              >
+                                <span>{aw.emoji}</span>
+                                <span>{aw.label}</span>
+                              </span>
+                            ))}
                             {!showFullRunningOrder && passCount > 1 && (
                               <span className="rounded-full border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.2 font-mono text-[9px] font-bold text-amber-600 dark:text-amber-400">
                                 Passed {passCount}×
@@ -575,14 +781,18 @@ export const DailyReportModal: React.FC<DailyReportModalProps> = ({
                           </div>
                         </div>
 
-                        {/* Right: SOG & Jump to Card Link */}
+                        {/* Right: SOG & Jump to Card / Details Link */}
                         <div className="flex flex-col items-end shrink-0 pl-1">
                           <span className="font-mono text-xs font-bold text-sky-600 dark:text-sky-400">
                             {Number(item.max_sog_knots || 0).toFixed(1)} kn
                           </span>
-                          {inStory && (
+                          {inStory ? (
                             <span className="text-[10px] font-semibold text-sky-600 dark:text-sky-400 hover:underline">
                               Card #{(item.story_slide_idx ?? 0) + 1} →
+                            </span>
+                          ) : (
+                            <span className="text-[10px] font-semibold text-muted-foreground hover:text-sky-600 dark:hover:text-sky-400 hover:underline">
+                              Details →
                             </span>
                           )}
                         </div>
@@ -597,10 +807,28 @@ export const DailyReportModal: React.FC<DailyReportModalProps> = ({
             /* SINGLE FEATURED SHIP SLIDE                                     */
             /* ============================================================== */
             <div className="flex flex-col">
-              {/* Ship Hero Photo (Adapts naturally to image aspect ratio without truncating width or showing black bars) */}
-              <div className="relative w-full bg-muted overflow-hidden border-b border-border flex items-center justify-center">
+              {/* Ship Hero Photo (Displays full photo uncropped with vibrant ambient blurred backdrop) */}
+              <div className="relative w-full bg-muted/80 overflow-hidden border-b border-border flex items-center justify-center min-h-[170px] p-2.5 sm:p-3">
                 {!failedHeroMmsis[currentShip.mmsi] ? (
                   <>
+                    {/* Ambient Blurred Background for Pillarboxes/Letterboxes */}
+                    <div
+                      className="absolute inset-0 overflow-hidden pointer-events-none select-none"
+                      aria-hidden="true"
+                    >
+                      <img
+                        src={
+                          resolvePhotoUrl(`/api/photos/${currentShip.mmsi}/1`) +
+                          (cacheBusters[currentShip.mmsi]
+                            ? `?t=${cacheBusters[currentShip.mmsi]}`
+                            : "")
+                        }
+                        alt=""
+                        className="w-full h-full object-cover scale-125 blur-xl opacity-85 dark:opacity-75 saturate-200 contrast-105 transform-gpu"
+                      />
+                      <div className="absolute inset-0 bg-black/10 dark:bg-black/35 backdrop-blur-xs" />
+                    </div>
+
                     <img
                       src={
                         resolvePhotoUrl(`/api/photos/${currentShip.mmsi}/1`) +
@@ -609,7 +837,7 @@ export const DailyReportModal: React.FC<DailyReportModalProps> = ({
                           : "")
                       }
                       alt={currentShip.vessel_name}
-                      className="w-full h-auto max-h-[48vh] sm:max-h-[360px] object-cover block"
+                      className="relative z-[1] max-w-full h-auto max-h-[26dvh] sm:max-h-[340px] object-contain block mx-auto rounded-lg shadow-xl ring-1 ring-black/10 dark:ring-white/15"
                       onError={() => {
                         setFailedHeroMmsis((prev) => ({
                           ...prev,
@@ -726,13 +954,65 @@ export const DailyReportModal: React.FC<DailyReportModalProps> = ({
                   </div>
                 )}
 
-                <div className="absolute left-3 top-3 flex items-center gap-1.5">
+                {/* Bottom-left Over-Photo Award Pill(s) */}
+                {currentShip.awards && currentShip.awards.length > 0 && (
+                  <div className="absolute bottom-3 left-3 z-10 flex flex-wrap items-center gap-1.5 max-w-[calc(100%-120px)] pointer-events-none">
+                    {currentShip.awards.map((aw) => (
+                      <div
+                        key={aw.id}
+                        className="pointer-events-auto flex items-center gap-1.5 rounded-full border border-amber-400/90 bg-amber-500/95 px-2.5 py-1 text-xs font-bold text-slate-950 shadow-lg backdrop-blur-md transition-transform hover:scale-105 animate-in zoom-in-95 fade-in duration-200"
+                        title={aw.detail || aw.label}
+                      >
+                        <span className="text-sm leading-none drop-shadow-xs">{aw.emoji}</span>
+                        <span className="font-sans tracking-tight uppercase text-[10px] sm:text-xs">
+                          {aw.label}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {/* Confetti Burst when an award-winning card is viewed */}
+                {currentShip.awards && currentShip.awards.length > 0 && (
+                  <StoryConfetti triggerKey={`${currentShip.mmsi}-${slideIdx}`} />
+                )}
+
+                <div className="absolute left-3 top-3 z-10 flex flex-wrap items-center gap-1.5 max-w-[calc(100%-24px)] pointer-events-none">
+                  {flagInfo && flagInfo.country !== "Unknown" && (
+                    <Badge
+                      variant="secondary"
+                      className="shadow-md text-xs bg-background/90 backdrop-blur-md border border-border/80 text-foreground font-medium px-2.5 py-1 flex items-center gap-1.5 pointer-events-auto"
+                      title={`Flag state: ${flagInfo.country}`}
+                    >
+                      {flagInfo.iso ? (
+                        <img
+                          src={`https://flagcdn.com/w40/${flagInfo.iso.toLowerCase()}.png`}
+                          srcSet={`https://flagcdn.com/w80/${flagInfo.iso.toLowerCase()}.png 2x`}
+                          alt={flagInfo.country}
+                          className="h-3.5 w-auto rounded-[2px] object-contain shadow-xs border border-black/10 dark:border-white/15 shrink-0"
+                          onError={(e) => {
+                            e.currentTarget.style.display = "none";
+                            const fallback = e.currentTarget.nextElementSibling as HTMLElement;
+                            if (fallback) fallback.style.display = "inline";
+                          }}
+                        />
+                      ) : null}
+                      <span
+                        className={`${flagInfo.iso ? "hidden" : "inline"} text-sm leading-none shrink-0`}
+                      >
+                        {flagInfo.flag}
+                      </span>
+                      <span className="truncate max-w-[150px] font-semibold text-foreground">
+                        {flagInfo.country}
+                      </span>
+                    </Badge>
+                  )}
                   {currentShip.is_live && (
                     <Badge
                       variant="secondary"
-                      className="shadow-md font-mono text-xs bg-card/95 border border-border/80 text-foreground"
+                      className="shadow-md font-mono text-xs bg-background/90 backdrop-blur-md border border-border/80 text-foreground pointer-events-auto"
                     >
-                      <span className="h-2 w-2 rounded-full bg-emerald-500 inline-block mr-1 shrink-0" />
+                      <span className="h-2 w-2 rounded-full bg-emerald-500 inline-block mr-1 shrink-0 animate-pulse" />
                       LIVE • {formatClockUtc(currentShip.start_time)}
                     </Badge>
                   )}
@@ -884,5 +1164,16 @@ export const DailyReportModal: React.FC<DailyReportModalProps> = ({
         )}
       </DialogContent>
     </Dialog>
+
+      <VesselInspectorDialog
+        vessel={inspectedVessel}
+        open={Boolean(inspectedVessel)}
+        onOpenChange={(isOpen) => {
+          if (!isOpen) setInspectedVessel(null);
+        }}
+        className="z-[60]"
+        overlayClassName="z-[60]"
+      />
+    </>
   );
 };

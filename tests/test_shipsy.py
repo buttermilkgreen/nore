@@ -2445,6 +2445,150 @@ class TestShipsyCore(unittest.IsolatedAsyncioTestCase):
             finally:
                 await db.close()
 
+    async def test_daily_report_awards_and_promotion(self) -> None:
+        """Verify Daily Report awards calculation (records, milestones, new flag) and story promotion."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_file = Path(tmpdir) / "awards_test.db"
+            db = Database(str(db_file))
+            await db.connect()
+            try:
+                # 1. Establish prior history before the report window (before 2026-10-18)
+                # Historical records: max_len = 250m, max_speed = 22.0 kn, min_cpa = 1.5 km
+                # MMSI 235111222 (UK) has 9 prior transits.
+                for i in range(9):
+                    await db.insert_transit({
+                        "mmsi": 235111222,
+                        "vessel_name": "LOYAL LOCAL",
+                        "vessel_type": "Tug",
+                        "ship_length": 32,
+                        "max_sog_knots": 10.0,
+                        "min_distance_km": 2.0,
+                        "start_time": f"2026-10-10T{i:02d}:00:00Z",
+                        "end_time": f"2026-10-10T{i:02d}:30:00Z",
+                        "duration_seconds": 1800,
+                    })
+
+                # Another historical baseline transit
+                await db.insert_transit({
+                    "mmsi": 235000001,
+                    "vessel_name": "HISTORIC BULKER",
+                    "vessel_type": "Cargo Ship",
+                    "ship_length": 250,
+                    "max_sog_knots": 22.0,
+                    "min_distance_km": 1.5,
+                    "start_time": "2026-10-15T12:00:00Z",
+                    "end_time": "2026-10-15T13:00:00Z",
+                    "duration_seconds": 3600,
+                })
+
+                # 2. Window transits on 2026-10-18:
+                # Vessel A: 235111222 (Tug, 32m) reaches 10th transit milestone! (Small boat, normally excluded)
+                await db.insert_transit({
+                    "mmsi": 235111222,
+                    "vessel_name": "LOYAL LOCAL",
+                    "vessel_type": "Tug",
+                    "ship_length": 32,
+                    "max_sog_knots": 9.0,
+                    "min_distance_km": 2.5,
+                    "start_time": "2026-10-18T08:00:00Z",
+                    "end_time": "2026-10-18T08:30:00Z",
+                    "duration_seconds": 1800,
+                })
+
+                # Vessel B: 503000001 (Australia, rare flag), 40m, speed 38.0 kn (breaks speed record 38 > 22)
+                await db.insert_transit({
+                    "mmsi": 503000001,
+                    "vessel_name": "AUSSIE ROCKET",
+                    "vessel_type": "High-Speed Craft",
+                    "ship_length": 40,
+                    "max_sog_knots": 38.0,
+                    "min_distance_km": 1.8,
+                    "start_time": "2026-10-18T10:00:00Z",
+                    "end_time": "2026-10-18T10:30:00Z",
+                    "duration_seconds": 1800,
+                })
+
+                # Vessel C: 235999999 (UK), 380m (breaks length record 380 > 250)
+                await db.insert_transit({
+                    "mmsi": 235999999,
+                    "vessel_name": "COLOSSUS",
+                    "vessel_type": "Cargo Ship",
+                    "ship_length": 380,
+                    "max_sog_knots": 15.0,
+                    "min_distance_km": 2.2,
+                    "start_time": "2026-10-18T12:00:00Z",
+                    "end_time": "2026-10-18T12:30:00Z",
+                    "duration_seconds": 1800,
+                })
+
+                # Vessel D: 235888888 (UK), 280m, CPA 0.4 km (breaks CPA record 0.4 < 1.5)
+                await db.insert_transit({
+                    "mmsi": 235888888,
+                    "vessel_name": "CLOSE VOYAGER",
+                    "vessel_type": "Tanker",
+                    "ship_length": 280,
+                    "max_sog_knots": 12.0,
+                    "min_distance_km": 0.4,
+                    "start_time": "2026-10-18T14:00:00Z",
+                    "end_time": "2026-10-18T14:30:00Z",
+                    "duration_seconds": 1800,
+                })
+
+                # Vessel E: 235777777 (UK), 260m, regular ship without awards
+                await db.insert_transit({
+                    "mmsi": 235777777,
+                    "vessel_name": "REGULAR SHIP",
+                    "vessel_type": "Cargo Ship",
+                    "ship_length": 260,
+                    "max_sog_knots": 14.0,
+                    "min_distance_km": 3.0,
+                    "start_time": "2026-10-18T16:00:00Z",
+                    "end_time": "2026-10-18T16:30:00Z",
+                    "duration_seconds": 1800,
+                })
+
+                # 3. Request daily report with ship_count=5
+                report = await db.get_daily_report(ship_count=5, target_date="2026-10-18")
+                self.assertTrue(report.get("awards_enabled"))
+
+                # Check that award winners exist
+                ships = report["ships"]
+                ship_map = {s["mmsi"]: s for s in ships}
+
+                # Loyal Local (32m) was promoted into the story because of its 10th time milestone award
+                self.assertIn(235111222, ship_map)
+                loyal_awards = ship_map[235111222].get("awards", [])
+                self.assertTrue(any(a["id"] == "milestone_seen" and "10th" in a["label"] for a in loyal_awards))
+
+                # Aussie Rocket won new flag and speed record
+                self.assertIn(503000001, ship_map)
+                aussie_awards = ship_map[503000001].get("awards", [])
+                self.assertTrue(any(a["id"] == "new_flag" for a in aussie_awards))
+                self.assertTrue(any(a["id"] == "fastest_record" for a in aussie_awards))
+
+                # Colossus won largest record
+                self.assertIn(235999999, ship_map)
+                colossus_awards = ship_map[235999999].get("awards", [])
+                self.assertTrue(any(a["id"] == "largest_record" for a in colossus_awards))
+
+                # Close Voyager won closest record
+                self.assertIn(235888888, ship_map)
+                close_awards = ship_map[235888888].get("awards", [])
+                self.assertTrue(any(a["id"] == "closest_record" for a in close_awards))
+
+                # 4. Test disabling awards: awards should be empty and small boat should NOT be promoted if ship_count=3
+                report_disabled = await db.get_daily_report(
+                    ship_count=3, target_date="2026-10-18", awards_enabled=False
+                )
+                self.assertFalse(report_disabled.get("awards_enabled"))
+                # Only 3 longest ships chosen (380m, 280m, 260m)
+                disabled_mmsis = [s["mmsi"] for s in report_disabled["ships"]]
+                self.assertEqual(disabled_mmsis, [235999999, 235888888, 235777777])
+                for s in report_disabled["ships"]:
+                    self.assertEqual(s.get("awards"), [])
+            finally:
+                await db.close()
+
 
 if __name__ == "__main__":
     unittest.main()

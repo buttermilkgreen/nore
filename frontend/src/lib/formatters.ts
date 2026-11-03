@@ -38,6 +38,35 @@ export function formatVesselName(name?: string | null): string {
   return s || "Unknown Vessel";
 }
 
+export function formatNavStatus(status?: string | null): string {
+  if (!status) return "Under way";
+  const s = String(status).trim();
+  const lower = s.toLowerCase();
+
+  if (lower === "under way using engine" || lower === "under way by engine") {
+    return "Under way";
+  }
+  if (lower === "under way sailing") {
+    return "Sailing";
+  }
+  if (lower === "engaged in fishing") {
+    return "Fishing";
+  }
+  if (
+    lower.startsWith("restricted manoeuvr") ||
+    lower.startsWith("restricted maneuver")
+  ) {
+    return "Restricted";
+  }
+  if (lower.startsWith("constrained by")) {
+    return "Constrained";
+  }
+  if (lower === "not defined") {
+    return "Under way";
+  }
+  return s;
+}
+
 let activeTimezone = "Europe/London";
 
 export function setActiveTimezone(tz?: string | null): void {

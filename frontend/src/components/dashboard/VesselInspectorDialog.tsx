@@ -18,10 +18,8 @@ import {
   DialogHeader,
   DialogTitle,
   DialogDescription,
-  DialogFooter,
 } from "@/components/ui/dialog";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
 import {
   formatDuration,
   formatShortTime,
@@ -30,18 +28,23 @@ import {
   getFlagForMmsi,
 } from "@/lib/formatters";
 import { apiUrl, resolvePhotoUrl } from "@/lib/api";
+import { cn } from "@/lib/utils";
 import type { LiveVessel } from "@/types/shipsy";
 
 interface VesselInspectorDialogProps {
   vessel: LiveVessel | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  className?: string;
+  overlayClassName?: string;
 }
 
 export const VesselInspectorDialog: React.FC<VesselInspectorDialogProps> = ({
   vessel,
   open,
   onOpenChange,
+  className,
+  overlayClassName,
 }) => {
   const [activePhotoIdx, setActivePhotoIdx] = useState(0);
   const [failedPhotos, setFailedPhotos] = useState<Record<number, boolean>>({});
@@ -224,7 +227,13 @@ export const VesselInspectorDialog: React.FC<VesselInspectorDialogProps> = ({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-xl p-0 overflow-hidden max-h-[92vh] flex flex-col">
+      <DialogContent
+        className={cn(
+          "max-w-xl p-0 overflow-hidden max-h-[90dvh] sm:max-h-[88dvh] flex flex-col",
+          className
+        )}
+        overlayClassName={overlayClassName}
+      >
         <input
           ref={fileInputRef}
           type="file"
@@ -232,14 +241,27 @@ export const VesselInspectorDialog: React.FC<VesselInspectorDialogProps> = ({
           className="hidden"
           onChange={handleFileSelected}
         />
-        {/* Top Photo Banner (Adapts naturally to image aspect ratio without truncating width or showing black bars) */}
-        <div className="relative w-full bg-muted border-b border-border overflow-hidden flex items-center justify-center">
+        {/* Top Photo Banner (Displays full photo uncropped with vibrant ambient blurred backdrop) */}
+        <div className="relative w-full bg-muted/80 border-b border-border overflow-hidden flex items-center justify-center min-h-[170px] p-2.5 sm:p-3">
           {hasValidPhoto ? (
             <>
+              {/* Ambient Blurred Background for Pillarboxes/Letterboxes */}
+              <div
+                className="absolute inset-0 overflow-hidden pointer-events-none select-none"
+                aria-hidden="true"
+              >
+                <img
+                  src={photoUrls[activePhotoIdx] || photoUrls[0]}
+                  alt=""
+                  className="w-full h-full object-cover scale-125 blur-xl opacity-85 dark:opacity-75 saturate-200 contrast-105 transform-gpu"
+                />
+                <div className="absolute inset-0 bg-black/10 dark:bg-black/35 backdrop-blur-xs" />
+              </div>
+
               <img
                 src={photoUrls[activePhotoIdx] || photoUrls[0]}
                 alt={vessel.vessel_name}
-                className="w-full h-auto max-h-[52vh] sm:max-h-[400px] object-cover block"
+                className="relative z-[1] max-w-full h-auto max-h-[26dvh] sm:max-h-[340px] object-contain block mx-auto rounded-lg shadow-xl ring-1 ring-black/10 dark:ring-white/15"
                 onError={() =>
                   setFailedPhotos((prev) => ({
                     ...prev,
@@ -328,7 +350,7 @@ export const VesselInspectorDialog: React.FC<VesselInspectorDialogProps> = ({
               )}
             </>
           ) : (
-            <div className="relative flex h-48 sm:h-56 w-full flex-col items-center justify-center gap-2 bg-gradient-to-br from-sky-500/10 via-muted to-emerald-500/10 text-muted-foreground">
+            <div className="relative flex h-36 sm:h-52 w-full flex-col items-center justify-center gap-2 bg-gradient-to-br from-sky-500/10 via-muted to-emerald-500/10 text-muted-foreground">
               <Ship className="h-10 w-10 text-sky-400/50" />
               <span className="text-xs font-mono">
                 MMSI {vessel.mmsi} • Telemetry View
@@ -365,14 +387,14 @@ export const VesselInspectorDialog: React.FC<VesselInspectorDialogProps> = ({
           )}
         </div>
 
-        <div className="p-6 pt-4 space-y-4 overflow-y-auto flex-1 text-left">
+        <div className="p-4 sm:p-6 pt-3 sm:pt-4 space-y-3 sm:space-y-4 overflow-y-auto flex-1 text-left min-h-0">
           <DialogHeader className="text-left">
             <div className="flex items-start justify-between gap-2 text-left">
               <div className="text-left min-w-0">
-                <DialogTitle className="text-xl font-bold tracking-tight text-left">
+                <DialogTitle className="text-lg sm:text-xl font-bold tracking-tight text-left">
                   {formatVesselName(vessel.vessel_name)}
                 </DialogTitle>
-                <DialogDescription className="font-mono text-xs mt-1 text-left">
+                <DialogDescription className="font-mono text-xs mt-0.5 sm:mt-1 text-left">
                   MMSI {String(vessel.mmsi).trim()}
                   {vessel.imo_number ? ` • IMO ${String(vessel.imo_number).trim()}` : ""}
                   {vessel.call_sign ? ` • Callsign ${String(vessel.call_sign).trim()}` : ""}
@@ -385,13 +407,13 @@ export const VesselInspectorDialog: React.FC<VesselInspectorDialogProps> = ({
           </DialogHeader>
 
           {/* 4-Cell Primary Telemetry Grid */}
-          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-            <div className="rounded-lg border border-border bg-background/60 p-3">
+          <div className="grid grid-cols-2 gap-2 sm:gap-2.5 sm:grid-cols-4">
+            <div className="rounded-lg border border-border bg-background/60 p-2.5 sm:p-3">
               <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
                 <Navigation className="h-3 w-3 text-sky-400" />
                 Speed (SOG)
               </div>
-              <div className="mt-1 font-mono text-base font-bold text-foreground">
+              <div className="mt-0.5 sm:mt-1 font-mono text-sm sm:text-base font-bold text-foreground">
                 {vessel.sog !== null ? `${vessel.sog.toFixed(1)} kn` : "—"}
               </div>
               <div className="font-mono text-[10px] text-muted-foreground">
@@ -399,25 +421,25 @@ export const VesselInspectorDialog: React.FC<VesselInspectorDialogProps> = ({
               </div>
             </div>
 
-            <div className="rounded-lg border border-border bg-background/60 p-3">
+            <div className="rounded-lg border border-border bg-background/60 p-2.5 sm:p-3">
               <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
                 <MapPin className="h-3 w-3 text-emerald-400" />
                 Distance
               </div>
-              <div className="mt-1 font-mono text-base font-bold text-foreground">
+              <div className="mt-0.5 sm:mt-1 font-mono text-sm sm:text-base font-bold text-foreground">
                 {vessel.current_distance_km.toFixed(2)} km
               </div>
               <div className="font-mono text-[10px] text-muted-foreground">
-                Min Distance {vessel.min_distance_km.toFixed(2)} km
+                Min {vessel.min_distance_km.toFixed(2)} km
               </div>
             </div>
 
-            <div className="rounded-lg border border-border bg-background/60 p-3">
+            <div className="rounded-lg border border-border bg-background/60 p-2.5 sm:p-3">
               <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
                 <Ruler className="h-3 w-3 text-purple-400" />
                 Dimensions
               </div>
-              <div className="mt-1 font-mono text-base font-bold text-foreground">
+              <div className="mt-0.5 sm:mt-1 font-mono text-sm sm:text-base font-bold text-foreground">
                 {vessel.ship_length ? `${vessel.ship_length} m` : "—"}
               </div>
               <div className="font-mono text-[10px] text-muted-foreground">
@@ -425,12 +447,12 @@ export const VesselInspectorDialog: React.FC<VesselInspectorDialogProps> = ({
               </div>
             </div>
 
-            <div className="rounded-lg border border-border bg-background/60 p-3">
+            <div className="rounded-lg border border-border bg-background/60 p-2.5 sm:p-3">
               <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
                 <Clock className="h-3 w-3 text-amber-400" />
                 Zone Time
               </div>
-              <div className="mt-1 font-mono text-base font-bold text-foreground">
+              <div className="mt-0.5 sm:mt-1 font-mono text-sm sm:text-base font-bold text-foreground">
                 {formatDuration(vessel.duration_seconds)}
               </div>
               <div className="font-mono text-[10px] text-muted-foreground">
@@ -440,7 +462,7 @@ export const VesselInspectorDialog: React.FC<VesselInspectorDialogProps> = ({
           </div>
 
           {/* Secondary Metadata Row */}
-          <div className="grid grid-cols-2 gap-3 rounded-lg border border-border/60 bg-muted/20 p-3 text-xs font-mono">
+          <div className="grid grid-cols-2 gap-2 sm:gap-3 rounded-lg border border-border/60 bg-muted/20 p-2.5 sm:p-3 text-xs font-mono">
             <div>
               <span className="text-muted-foreground">Destination: </span>
               <span className="font-semibold text-foreground">
@@ -468,12 +490,6 @@ export const VesselInspectorDialog: React.FC<VesselInspectorDialogProps> = ({
               </span>
             </div>
           </div>
-
-          <DialogFooter>
-            <Button variant="outline" onClick={() => onOpenChange(false)}>
-              Close
-            </Button>
-          </DialogFooter>
         </div>
       </DialogContent>
     </Dialog>

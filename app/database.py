@@ -1210,6 +1210,7 @@ class Database:
         defaults: dict[str, Any] = {
             "daily_report_ship_count": 5,
             "daily_report_largest_pool": 7,
+            "daily_report_awards_enabled": True,
         }
         cur = await self.conn.execute("SELECT key, value FROM app_settings;")
         rows = await cur.fetchall()
@@ -1221,6 +1222,9 @@ class Database:
                     defaults[k] = max(1, min(50, int(v)))
                 except (ValueError, TypeError):
                     pass
+            elif k == "daily_report_awards_enabled":
+                s = str(v).strip().lower()
+                defaults[k] = s in ("1", "true", "yes", "on")
             else:
                 defaults[k] = v
         return defaults
@@ -1232,6 +1236,8 @@ class Database:
                 continue
             if k in ("daily_report_ship_count", "daily_report_largest_pool"):
                 val_str = str(max(1, min(50, int(v))))
+            elif k == "daily_report_awards_enabled":
+                val_str = "true" if bool(v) else "false"
             else:
                 val_str = str(v)
             await self.conn.execute(
@@ -1286,21 +1292,22 @@ class Database:
         largest_pool: int | None = None,
         target_date: str | None = None,
         now: datetime | None = None,
+        awards_enabled: bool | None = None,
     ) -> dict[str, Any]:
         """Build the Daily Ship Report ('Wrapped' style) covering the last 24 hours (or a specific date).
 
         Selection algorithm:
         1. Collect all vessel transits from the last 24 hours (or `target_date` YYYY-MM-DD),
-           merging any currently active vessels in the zone. If target_date is omitted and
-           the last 24h has 0 vessels, automatically fall back to the most recent period with
-           recorded transits so the report is always testable/seedable.
+           merging any currently active vessels in the zone.
         2. Deduplicate by MMSI (preserving earliest start_time, max ship_length,
            max speed, closest CPA, total transit count/duration, and marking is_live).
-        3. Filter to the `largest_pool` (default 7) largest vessels by `ship_length`
-           (with max speed as tiebreaker).
-        4. Select up to `ship_count` (default 5) vessels from that pool.
-        5. Order the selected vessels chronologically by `start_time ASC`
-           (earliest ship first).
+        3. If awards_enabled is True, compute records & milestones:
+           - All-time largest, fastest, closest ever seen.
+           - Sighting count milestones (10th, 25th, 50th, 100th, 250th, 500th, 1000th).
+           - First time country flag seen.
+           Vessels winning any award are promoted into the story card selection.
+        4. Select remaining slots from the `largest_pool` (default 7) largest vessels by `ship_length`.
+        5. Order the selected vessels chronologically by `start_time ASC`.
         """
         ui_cfg = await self.get_ui_settings()
         effective_count = (
@@ -1313,6 +1320,11 @@ class Database:
             if largest_pool is not None
             else max(effective_count, int(ui_cfg.get("daily_report_largest_pool", 7)))
         )
+        effective_awards_enabled = (
+            bool(awards_enabled)
+            if awards_enabled is not None
+            else bool(ui_cfg.get("daily_report_awards_enabled", True))
+        )
 
         now_utc = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
         is_rolling_24h = target_date is None
@@ -1320,6 +1332,7 @@ class Database:
         if target_date:
             requested_date = target_date
             day_prefix = f"{requested_date}T"
+            window_start_iso = f"{day_prefix}00:00:00Z"
             cur = await self.conn.execute(
                 """
                 SELECT
@@ -1337,6 +1350,7 @@ class Database:
             period_label = requested_date
         else:
             cutoff_24h = (now_utc - timedelta(hours=24)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            window_start_iso = cutoff_24h
             requested_date = "Last 24 Hours"
             period_label = "Last 24 Hours"
             cur = await self.conn.execute(
@@ -1478,19 +1492,200 @@ class Database:
 
         all_unique = list(by_mmsi.values())
 
-        # Step 1: Take the `effective_pool` (default 7) largest vessels by ship_length DESC, max_sog_knots DESC
+        # Step 1: Detect All-Time Records, Sighting Milestones, and First Flags
+        all_time_max_length = 0
+        all_time_max_speed = 0.0
+        all_time_min_cpa = None
+        prior_countries: set[str] = set()
+        prior_mmsi_counts: dict[int, int] = {}
+
+        if effective_awards_enabled:
+            # Query prior transits (before this report window) to establish historical benchmarks
+            prior_benchmark_cur = await self.conn.execute(
+                """
+                SELECT
+                    MAX(ship_length) AS max_len,
+                    MAX(max_sog_knots) AS max_speed,
+                    MIN(CASE WHEN min_distance_km IS NOT NULL AND min_distance_km > 0 THEN min_distance_km END) AS min_cpa
+                FROM transits
+                WHERE start_time < ? AND end_time < ?
+                """,
+                (window_start_iso, window_start_iso),
+            )
+            bm_row = await prior_benchmark_cur.fetchone()
+            if bm_row:
+                all_time_max_length = int(bm_row["max_len"] or 0)
+                all_time_max_speed = float(bm_row["max_speed"] or 0.0)
+                all_time_min_cpa = (
+                    float(bm_row["min_cpa"]) if bm_row["min_cpa"] is not None else None
+                )
+
+            # Query prior MMSIs and countries recorded before this window
+            prior_mmsi_cur = await self.conn.execute(
+                """
+                SELECT mmsi, COUNT(*) AS cnt
+                FROM transits
+                WHERE start_time < ? AND end_time < ?
+                GROUP BY mmsi
+                """,
+                (window_start_iso, window_start_iso),
+            )
+            for r in await prior_mmsi_cur.fetchall():
+                m_int = int(r["mmsi"])
+                cnt_int = int(r["cnt"] or 0)
+                prior_mmsi_counts[m_int] = cnt_int
+                flag = get_flag_for_mmsi(m_int)
+                c_name = flag.get("country")
+                if c_name and c_name != "Unknown":
+                    prior_countries.add(c_name)
+
+            # Check if there is any transit history prior to this window.
+            # "First time flag" and record awards are only evaluated if past baseline history exists.
+            has_prior_history = (
+                all_time_max_length > 0
+                or all_time_max_speed > 0
+                or all_time_min_cpa is not None
+                or len(prior_countries) > 0
+            )
+
+        # Find the single best winners across the current window for record breaking
+        window_longest_ship = (
+            max(all_unique, key=lambda x: int(x.get("ship_length") or 0))
+            if all_unique
+            else None
+        )
+        window_fastest_ship = (
+            max(all_unique, key=lambda x: float(x.get("max_sog_knots") or 0.0))
+            if all_unique
+            else None
+        )
+        valid_cpas = [x for x in all_unique if x.get("min_distance_km") is not None and float(x["min_distance_km"]) > 0]
+        window_closest_ship = (
+            min(valid_cpas, key=lambda x: float(x["min_distance_km"]))
+            if valid_cpas
+            else None
+        )
+
+        seen_countries_in_window: set[str] = set()
+        award_winning_mmsis: set[int] = set()
+        sighting_milestones = (1000, 500, 250, 100, 50, 25, 10)
+
+        # Attribute awards to each unique vessel
+        for ship in all_unique:
+            awards: list[dict[str, str]] = []
+            mmsi = int(ship["mmsi"])
+
+            if effective_awards_enabled and has_prior_history:
+                # 1. Largest Ever
+                curr_len = int(ship.get("ship_length") or 0)
+                if (
+                    curr_len > 0
+                    and window_longest_ship
+                    and mmsi == int(window_longest_ship["mmsi"])
+                    and curr_len > all_time_max_length
+                ):
+                    awards.append({
+                        "id": "largest_record",
+                        "emoji": "🐋",
+                        "label": "Largest Ever",
+                        "detail": f"New all-time record: {curr_len}m",
+                    })
+
+                # 2. Fastest Ever
+                curr_sog = float(ship.get("max_sog_knots") or 0.0)
+                if (
+                    curr_sog > 0.0
+                    and window_fastest_ship
+                    and mmsi == int(window_fastest_ship["mmsi"])
+                    and curr_sog > all_time_max_speed
+                ):
+                    awards.append({
+                        "id": "fastest_record",
+                        "emoji": "🚀",
+                        "label": "Fastest Ever",
+                        "detail": f"New all-time speed record: {curr_sog:.1f} kn",
+                    })
+
+                # 3. Closest Ever
+                curr_cpa = float(ship["min_distance_km"]) if ship.get("min_distance_km") is not None else None
+                if (
+                    curr_cpa is not None
+                    and curr_cpa > 0.0
+                    and window_closest_ship
+                    and mmsi == int(window_closest_ship["mmsi"])
+                    and (all_time_min_cpa is None or curr_cpa < all_time_min_cpa)
+                ):
+                    awards.append({
+                        "id": "closest_record",
+                        "emoji": "🎯",
+                        "label": "Closest Ever",
+                        "detail": f"New closest approach record: {curr_cpa:.2f} km",
+                    })
+
+                # 4. Sighting Count Milestone (10th, 25th, 50th, 100th, etc.)
+                p_cnt = prior_mmsi_counts.get(mmsi, 0)
+                w_cnt = int(ship.get("transit_count_today") or 1)
+                tot_cnt = p_cnt + w_cnt
+                for ms in sighting_milestones:
+                    if p_cnt < ms <= tot_cnt:
+                        suffix = "th"
+                        if ms % 10 == 1 and ms % 100 != 11:
+                            suffix = "st"
+                        elif ms % 10 == 2 and ms % 100 != 12:
+                            suffix = "nd"
+                        elif ms % 10 == 3 and ms % 100 != 13:
+                            suffix = "rd"
+                        awards.append({
+                            "id": "milestone_seen",
+                            "emoji": "🏅",
+                            "label": f"{ms}{suffix} Time Seen",
+                            "detail": f"Passed for the {ms}{suffix} time",
+                        })
+                        break
+
+                # 5. First Time Flag Seen
+                flag_data = get_flag_for_mmsi(mmsi)
+                country_name = flag_data.get("country")
+                if (
+                    country_name
+                    and country_name != "Unknown"
+                    and country_name not in prior_countries
+                    and country_name not in seen_countries_in_window
+                ):
+                    seen_countries_in_window.add(country_name)
+                    flag_emoji = flag_data.get("flag") or "🏴"
+                    awards.append({
+                        "id": "new_flag",
+                        "emoji": flag_emoji,
+                        "label": f"First {country_name} Flag",
+                        "detail": f"First vessel seen flying the flag of {country_name}",
+                    })
+
+            ship["awards"] = awards
+            if awards:
+                award_winning_mmsis.add(mmsi)
+
+        # Step 2: Story Selection
+        # If awards are enabled, vessels that won an award get guaranteed promotion into story cards!
+        promoted_vessels = [v for v in all_unique if int(v["mmsi"]) in award_winning_mmsis]
+        promoted_mmsis = {int(v["mmsi"]) for v in promoted_vessels}
+
+        # Candidate pool for remaining slots: largest ships by length DESC, speed DESC
+        remaining_candidates = [
+            v for v in all_unique if int(v["mmsi"]) not in promoted_mmsis
+        ]
         sorted_by_size = sorted(
-            all_unique,
+            remaining_candidates,
             key=lambda x: (
                 int(x.get("ship_length") or 0),
                 float(x.get("max_sog_knots") or 0.0),
             ),
             reverse=True,
         )
-        largest_pool_vessels = sorted_by_size[:effective_pool]
 
-        # Step 2: Take the top `effective_count` (default 5) from the largest pool
-        selected_vessels = largest_pool_vessels[:effective_count]
+        needed_slots = max(0, effective_count - len(promoted_vessels))
+        selected_from_pool = sorted_by_size[:needed_slots]
+        selected_vessels = promoted_vessels + selected_from_pool
 
         # Step 3: Sort the selected vessels in chronological order (earliest start_time first)
         chronological_ships = sorted(
@@ -1511,6 +1706,7 @@ class Database:
             v_copy = dict(v)
             v_copy["in_story"] = is_in_story
             v_copy["story_slide_idx"] = story_mmsi_to_idx.get(mmsi)
+            v_copy["awards"] = v.get("awards", [])
             all_unique_ships.append(v_copy)
 
         all_unique_ships.sort(
@@ -1526,6 +1722,7 @@ class Database:
             if name in (None, "", "Unknown", "Unknown Ship Name"):
                 name = "Unknown Vessel"
             vtype = t.get("vessel_type") or "Unknown"
+            v_awards = by_mmsi.get(mmsi, {}).get("awards", [])
             t_entry = {
                 "id": t.get("id"),
                 "mmsi": mmsi,
@@ -1545,6 +1742,7 @@ class Database:
                 "is_live": bool(t.get("is_live")),
                 "in_story": is_in_story,
                 "story_slide_idx": story_mmsi_to_idx.get(mmsi),
+                "awards": v_awards,
             }
             all_transits.append(t_entry)
 
@@ -1577,6 +1775,7 @@ class Database:
             "is_rolling_24h": is_rolling_24h,
             "ship_count_setting": effective_count,
             "largest_pool_setting": effective_pool,
+            "awards_enabled": effective_awards_enabled,
             "total_unique_vessels_day": len(all_unique),
             "total_transits_day": len(rows),
             "ships": chronological_ships,

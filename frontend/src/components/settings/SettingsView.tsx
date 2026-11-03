@@ -103,6 +103,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [timezone, setTimezone] = useState("Europe/London");
   const [dailyShipCount, setDailyShipCount] = useState(5);
   const [dailyLargestPool, setDailyLargestPool] = useState(7);
+  const [dailyAwardsEnabled, setDailyAwardsEnabled] = useState(true);
 
   // Tide Configuration State
   const [tidesEnabled, setTidesEnabled] = useState(true);
@@ -169,6 +170,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setDailyShipCount(ui.daily_report_ship_count);
     if (ui.daily_report_largest_pool !== undefined)
       setDailyLargestPool(ui.daily_report_largest_pool);
+    if (ui.daily_report_awards_enabled !== undefined)
+      setDailyAwardsEnabled(Boolean(ui.daily_report_awards_enabled));
   }, [settingsData]);
 
   // Dynamically load candidate tide stations near the current coordinate center
@@ -312,6 +315,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         timezone: timezone,
         daily_report_ship_count: dailyShipCount,
         daily_report_largest_pool: dailyLargestPool,
+        daily_report_awards_enabled: dailyAwardsEnabled,
         tides_enabled: tidesEnabled,
         tide_provider: tideProvider,
         tide_station_id: tideStationId.trim() || null,
@@ -1259,6 +1263,23 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
             </AccordionTrigger>
             <AccordionContent className="space-y-4 px-3 sm:px-6 pt-2 pb-6 border-t border-border/40 bg-background/30">
+              {/* Story Awards Toggle Row */}
+              <div className="flex items-center justify-between gap-4 p-4 rounded-lg border border-border/70 bg-card">
+                <div className="space-y-0.5">
+                  <Label htmlFor="awards-toggle" className="text-sm font-medium text-foreground cursor-pointer">
+                    Story Card Awards &amp; Records
+                  </Label>
+                  <p className="text-xs text-muted-foreground">
+                    Award record-breaking boats (largest, fastest, closest, 10th time seen, new country flag) with celebratory badges, confetti, and story cards
+                  </p>
+                </div>
+                <Switch
+                  id="awards-toggle"
+                  checked={dailyAwardsEnabled}
+                  onCheckedChange={setDailyAwardsEnabled}
+                />
+              </div>
+
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <div className="space-y-2 p-4 rounded-lg border border-border/70 bg-card">
                   <Label htmlFor="ship-count" className="text-sm font-medium text-foreground">
@@ -1331,7 +1352,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <span className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">
                       Vessel Spawners (Inside Geofence)
                     </span>
-                    <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                    <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-5">
                       <Button
                         variant="cyan"
                         size="sm"
@@ -1341,6 +1362,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       >
                         <PlusCircle className="h-3.5 w-3.5" />
                         <span>Spawn Random Ship</span>
+                      </Button>
+
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={actionBusy}
+                        onClick={() => runDebugAction("spawn", { preset: "award", count: 1 })}
+                        className="gap-1.5 text-xs h-9 text-amber-500 border-amber-500/30 hover:bg-amber-500/10 hover:text-amber-400"
+                        title="Spawn a record-breaking vessel with a rare flag guaranteed to win Story Card Awards"
+                      >
+                        <span>🏆 Award Winner</span>
                       </Button>
 
                       <Button
@@ -1491,7 +1523,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <div className="text-[10px] uppercase text-muted-foreground">Version</div>
                     <div className="flex items-center gap-1.5 mt-0.5">
                       <span className="text-sm sm:text-base font-bold text-foreground">
-                        v{settingsData?.system?.version || "1.0.8"}
+                        v{settingsData?.system?.version || "1.0.9"}
                       </span>
                       <button
                         type="button"
@@ -1782,7 +1814,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       <ReleaseNotesDialog
         open={releaseNotesOpen}
         onOpenChange={setReleaseNotesOpen}
-        currentVersion={settingsData?.system?.version || "1.0.8"}
+        currentVersion={settingsData?.system?.version || "1.0.9"}
       />
     </div>
   );

@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState, useCallback, useMemo } from "react";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
+import { toast } from "sonner";
 import {
   Map as MapIcon,
   ChevronUp,
@@ -10,6 +11,8 @@ import {
   Eye,
   EyeOff,
   Home,
+  Lock,
+  Unlock,
 } from "lucide-react";
 import {
   Card,
@@ -210,6 +213,68 @@ export const LiveVesselsMap: React.FC<LiveVesselsMapProps> = ({
     });
   };
 
+  // Locked default view (center lat/lon + zoom level stored in localStorage)
+  interface LockedView {
+    lat: number;
+    lon: number;
+    zoom: number;
+  }
+
+  const [lockedView, setLockedView] = useState<LockedView | null>(() => {
+    try {
+      const val = localStorage.getItem("shipsy_locked_view");
+      if (val) {
+        const parsed = JSON.parse(val);
+        if (
+          typeof parsed.lat === "number" &&
+          typeof parsed.lon === "number" &&
+          typeof parsed.zoom === "number"
+        ) {
+          return parsed;
+        }
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  });
+
+  const handleToggleLockView = () => {
+    const map = mapInstanceRef.current;
+    if (!map) return;
+
+    if (lockedView !== null) {
+      // Unlock default view
+      setLockedView(null);
+      try {
+        localStorage.removeItem("shipsy_locked_view");
+      } catch {
+        // ignore
+      }
+      toast.info("Map view unlocked", {
+        description: "Map will now adaptively frame active ships.",
+      });
+    } else {
+      // Lock current center coordinate and zoom level
+      const center = map.getCenter();
+      const currentZoom = map.getZoom();
+      const view: LockedView = {
+        lat: Number(center.lat.toFixed(5)),
+        lon: Number(center.lng.toFixed(5)),
+        zoom: currentZoom,
+      };
+      setLockedView(view);
+      try {
+        localStorage.setItem("shipsy_locked_view", JSON.stringify(view));
+      } catch {
+        // ignore
+      }
+      toast.success("Map view locked", {
+        description: `Current position and zoom level (${currentZoom}) locked as default.`,
+      });
+    }
+  };
+
   const [isDark, setIsDark] = useState<boolean>(() =>
     typeof document !== "undefined"
       ? document.documentElement.classList.contains("dark")
@@ -233,6 +298,7 @@ export const LiveVesselsMap: React.FC<LiveVesselsMapProps> = ({
   );
   const bboxKey = `${bbox[0].toFixed(4)},${bbox[1].toFixed(4)},${bbox[2].toFixed(4)},${bbox[3].toFixed(4)}`;
 
+  // Fit full geofenced bounding box (called by the "Fit Box" button)
   const fitMapToBoundingBox = useCallback(() => {
     const map = mapInstanceRef.current;
     if (!map) return;
@@ -258,6 +324,68 @@ export const LiveVesselsMap: React.FC<LiveVesselsMapProps> = ({
     });
     map.fitBounds(bounds, { padding: [18, 18], maxZoom: 17 });
   }, [bbox, vessels, geofence]);
+
+  // Frame active ships or restore saved locked view
+  const fitMapToActiveShips = useCallback(() => {
+    const map = mapInstanceRef.current;
+    if (!map) return;
+    map.invalidateSize();
+
+    // If view is locked (custom center & zoom), stay anchored to that view
+    if (lockedView !== null) {
+      map.setView([lockedView.lat, lockedView.lon], lockedView.zoom, { animate: false });
+      return;
+    }
+
+    const validVessels = vessels.filter(
+      (v) => typeof v.latitude === "number" && typeof v.longitude === "number"
+    );
+
+    if (validVessels.length === 0) {
+      fitMapToBoundingBox();
+      return;
+    }
+
+    if (validVessels.length === 1) {
+      const v = validVessels[0];
+      // Include the single ship's wake points so its movement trail is nicely framed
+      const shipBounds = L.latLngBounds([[v.latitude, v.longitude], [v.latitude, v.longitude]]);
+      if (Array.isArray(v.track)) {
+        v.track.forEach((pt) => shipBounds.extend(pt));
+      }
+      map.fitBounds(shipBounds, { padding: [35, 35], maxZoom: 16 });
+      const currentZoom = map.getZoom();
+      // Ensure tighter zoom centered directly on the vessel (+1 notch)
+      const targetZoom = Math.min(17, currentZoom + 1);
+      map.setView([v.latitude, v.longitude], targetZoom, { animate: false });
+      return;
+    }
+
+    // Multiple ships: calculate bounds across all active ships + wake trails
+    const shipBounds = L.latLngBounds(
+      [validVessels[0].latitude, validVessels[0].longitude],
+      [validVessels[0].latitude, validVessels[0].longitude]
+    );
+
+    let sumLat = 0;
+    let sumLon = 0;
+    validVessels.forEach((v) => {
+      shipBounds.extend([v.latitude, v.longitude]);
+      sumLat += v.latitude;
+      sumLon += v.longitude;
+      if (Array.isArray(v.track)) {
+        v.track.forEach((pt) => shipBounds.extend(pt));
+      }
+    });
+
+    map.fitBounds(shipBounds, { padding: [30, 30], maxZoom: 16 });
+    const currentZoom = map.getZoom();
+    const centerLat = sumLat / validVessels.length;
+    const centerLon = sumLon / validVessels.length;
+    // Boost by +1 zoom notch while keeping the cluster central
+    const targetZoom = Math.min(17, currentZoom + 1);
+    map.setView([centerLat, centerLon], targetZoom, { animate: false });
+  }, [vessels, fitMapToBoundingBox, lockedView]);
 
   // Initialize or tear down Leaflet map when minimized state changes
   useEffect(() => {
@@ -296,25 +424,14 @@ export const LiveVesselsMap: React.FC<LiveVesselsMapProps> = ({
     mapInstanceRef.current = map;
     overlayLayerGroupRef.current = overlayGroup;
 
-    // Fit initial bounding box
-    const bounds = L.latLngBounds([bbox[0], bbox[1]], [bbox[2], bbox[3]]);
-    if (
-      geofence &&
-      typeof geofence.home_lat === "number" &&
-      typeof geofence.home_lon === "number"
-    ) {
-      bounds.extend([geofence.home_lat, geofence.home_lon]);
-    }
-    vessels.forEach((v) => {
-      bounds.extend([v.latitude, v.longitude]);
-    });
-    map.fitBounds(bounds, { padding: [18, 18], maxZoom: 17 });
+    // Initial default framing: close-up ship-centric zoom
+    fitMapToActiveShips();
     prevBboxKeyRef.current = bboxKey;
 
     // Re-validate size and re-fit after grid layout settles
     const resizeTimer = window.setTimeout(() => {
       map.invalidateSize();
-      map.fitBounds(bounds, { padding: [18, 18], maxZoom: 17 });
+      fitMapToActiveShips();
     }, 150);
 
     // Keep map canvas in sync whenever the companion table stretches or shrinks the card
@@ -585,6 +702,28 @@ export const LiveVesselsMap: React.FC<LiveVesselsMapProps> = ({
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-7 w-7 p-0"
+              onClick={handleToggleLockView}
+              title={
+                lockedView !== null
+                  ? `View locked at zoom ${lockedView.zoom} (click to unlock)`
+                  : "Lock current view and zoom as default"
+              }
+              aria-label={
+                lockedView !== null
+                  ? `View locked at zoom ${lockedView.zoom}`
+                  : "Lock current view and zoom as default"
+              }
+            >
+              {lockedView !== null ? (
+                <Lock className="h-3.5 w-3.5" />
+              ) : (
+                <Unlock className="h-3.5 w-3.5" />
+              )}
+            </Button>
             <Button
               variant={showBoundingBox ? "outline" : "ghost"}
               size="sm"
