@@ -30,6 +30,8 @@ import {
   Loader2,
   X,
   Navigation,
+  GitMerge,
+  CheckCircle2,
 } from "lucide-react";
 import { ReleaseNotesDialog } from "./ReleaseNotesDialog";
 import {
@@ -125,6 +127,26 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [actionBusy, setActionBusy] = useState(false);
   const [restarting, setRestarting] = useState(false);
   const [releaseNotesOpen, setReleaseNotesOpen] = useState(false);
+
+  // Transit Deduplication & Culling State
+  const [cullScanning, setCullScanning] = useState(false);
+  const [cullExecuting, setCullExecuting] = useState(false);
+  const [cullResult, setCullResult] = useState<{
+    duplicates_found: number;
+    merged_transits: number;
+    total_records_before: number;
+    total_records_after: number;
+    details: Array<{
+      mmsi: number;
+      vessel_name: string;
+      kept_id: number;
+      culled_id: number;
+      gap_seconds: number;
+      original_starts: string[];
+      merged_duration_seconds: number;
+    }>;
+    dry_run: boolean;
+  } | null>(null);
 
   // Sync state with incoming server configuration
   useEffect(() => {
@@ -435,6 +457,52 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       toast.error(String(err));
     } finally {
       setActionBusy(false);
+    }
+  };
+
+  // Transit Deduplication & Culling Handlers
+  const handleScanDuplicates = async () => {
+    setCullScanning(true);
+    try {
+      const res = await fetch(apiUrl("/api/transits/deduplicate/preview"));
+      const data = await res.json();
+      if (!res.ok) {
+        toast.error(data.detail || "Failed to scan for duplicate transits");
+      } else {
+        setCullResult(data);
+        if (data.duplicates_found === 0) {
+          toast.success("Database is clean: 0 split duplicates detected.");
+        } else {
+          toast.info(`Found ${data.duplicates_found} duplicate transit(s) ready to cull.`);
+        }
+      }
+    } catch (err) {
+      toast.error(String(err));
+    } finally {
+      setCullScanning(false);
+    }
+  };
+
+  const handleExecuteCull = async () => {
+    setCullExecuting(true);
+    try {
+      const res = await fetch(apiUrl("/api/transits/deduplicate"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ max_gap_minutes: 15 }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        toast.error(data.detail || "Failed to cull duplicate transits");
+      } else {
+        toast.success(`Successfully culled ${data.merged_transits} duplicate transit(s)!`);
+        setCullResult(null);
+        onRefresh();
+      }
+    } catch (err) {
+      toast.error(String(err));
+    } finally {
+      setCullExecuting(false);
     }
   };
 
@@ -1523,7 +1591,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <div className="text-[10px] uppercase text-muted-foreground">Version</div>
                     <div className="flex items-center gap-1.5 mt-0.5">
                       <span className="text-sm sm:text-base font-bold text-foreground">
-                        v{settingsData?.system?.version || "1.0.91"}
+                        v{settingsData?.system?.version || "1.0.92"}
                       </span>
                       <button
                         type="button"
@@ -1665,6 +1733,117 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         </AlertDialogFooter>
                       </AlertDialogContent>
                     </AlertDialog>
+                  </div>
+                </div>
+              </div>
+
+              {/* Transit Deduplication & Data Integrity */}
+              <div className="space-y-3 border-t border-border/60 pt-4">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-muted-foreground uppercase tracking-wider">
+                    <GitMerge className="h-3.5 w-3.5 text-amber-400" />
+                    <span>Transit Data Integrity &amp; Deduplication</span>
+                  </div>
+                  {cullResult && cullResult.duplicates_found > 0 && (
+                    <Badge variant="outline" className="text-amber-400 border-amber-400/40 text-[10px] font-mono">
+                      {cullResult.duplicates_found} split transit(s) detected
+                    </Badge>
+                  )}
+                  {cullResult && cullResult.duplicates_found === 0 && (
+                    <Badge variant="outline" className="text-emerald-400 border-emerald-400/40 text-[10px] font-mono">
+                      Database Clean
+                    </Badge>
+                  )}
+                </div>
+
+                <div className="rounded-lg border border-border/70 bg-card p-4 space-y-3 font-mono text-xs">
+                  <div className="font-sans text-xs text-muted-foreground leading-relaxed">
+                    Scan and heal split transits caused by past manual restarts, power interruptions, or temporary AIS signal loss. Merges fragmented records into continuous voyages and safely removes duplicates.
+                  </div>
+
+                  {cullResult && cullResult.duplicates_found > 0 && (
+                    <div className="rounded-md border border-amber-500/30 bg-amber-500/10 p-3 space-y-2">
+                      <div className="flex items-center justify-between text-xs font-medium text-amber-300">
+                        <span className="flex items-center gap-1.5 font-sans">
+                          <AlertTriangle className="h-4 w-4 text-amber-400 shrink-0" />
+                          <span>Detected {cullResult.duplicates_found} split duplicate(s)</span>
+                        </span>
+                        <span className="font-mono text-[11px] text-amber-200">
+                          {cullResult.total_records_before} → {cullResult.total_records_after} records
+                        </span>
+                      </div>
+                      <div className="max-h-40 overflow-y-auto space-y-1.5 pt-1">
+                        {cullResult.details.map((d, i) => (
+                          <div key={i} className="flex items-center justify-between text-[11px] font-mono bg-background/50 rounded px-2 py-1 text-muted-foreground">
+                            <span className="font-medium text-foreground truncate max-w-[180px] sm:max-w-xs">{d.vessel_name} (MMSI: {d.mmsi})</span>
+                            <span className="text-amber-400/90 shrink-0">Gap: {d.gap_seconds}s • Merged: {Math.round(d.merged_duration_seconds / 60)}m</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {cullResult && cullResult.duplicates_found === 0 && (
+                    <div className="flex items-center gap-2 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-300 font-sans">
+                      <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
+                      <span>Database is completely clean. No split or duplicate transits were detected.</span>
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center gap-2.5 font-sans">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={cullScanning || cullExecuting}
+                      onClick={handleScanDuplicates}
+                      className="gap-1.5 text-xs h-8 shrink-0"
+                    >
+                      <Search className={`h-3.5 w-3.5 text-sky-400 ${cullScanning ? "animate-spin" : ""}`} />
+                      <span>{cullScanning ? "Scanning Database..." : "Scan for Duplicates"}</span>
+                    </Button>
+
+                    {cullResult && cullResult.duplicates_found > 0 && (
+                      <AlertDialog>
+                        <AlertDialogTrigger asChild>
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            disabled={cullExecuting}
+                            className="gap-1.5 text-xs h-8 text-amber-400 hover:text-amber-300 border-amber-500/40 hover:bg-amber-500/10"
+                          >
+                            <GitMerge className="h-3.5 w-3.5" />
+                            <span>
+                              {cullExecuting ? "Culling..." : `Cull & Merge (${cullResult.duplicates_found})`}
+                            </span>
+                          </Button>
+                        </AlertDialogTrigger>
+                        <AlertDialogContent>
+                          <AlertDialogHeader>
+                            <AlertDialogTitle className="flex items-center gap-2 text-amber-400">
+                              <GitMerge className="h-5 w-5" />
+                              Cull &amp; Merge {cullResult.duplicates_found} Duplicate Transit(s)?
+                            </AlertDialogTitle>
+                            <AlertDialogDescription className="space-y-2">
+                              <p>
+                                This will merge {cullResult.duplicates_found} split transit pair(s) into single continuous voyages, preserving all max speeds, closest approach distances, and photo attachments.
+                              </p>
+                              <p className="font-mono text-xs text-foreground bg-muted/40 p-2 rounded">
+                                Total database transits will adjust from {cullResult.total_records_before} to {cullResult.total_records_after}.
+                              </p>
+                            </AlertDialogDescription>
+                          </AlertDialogHeader>
+                          <AlertDialogFooter>
+                            <AlertDialogCancel>Cancel</AlertDialogCancel>
+                            <AlertDialogAction
+                              onClick={handleExecuteCull}
+                              className="bg-amber-600 hover:bg-amber-500 text-white"
+                            >
+                              Yes, Cull &amp; Merge
+                            </AlertDialogAction>
+                          </AlertDialogFooter>
+                        </AlertDialogContent>
+                      </AlertDialog>
+                    )}
                   </div>
                 </div>
               </div>
@@ -1814,7 +1993,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       <ReleaseNotesDialog
         open={releaseNotesOpen}
         onOpenChange={setReleaseNotesOpen}
-        currentVersion={settingsData?.system?.version || "1.0.91"}
+        currentVersion={settingsData?.system?.version || "1.0.92"}
       />
     </div>
   );

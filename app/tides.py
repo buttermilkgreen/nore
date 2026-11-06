@@ -1131,7 +1131,7 @@ class TideManager:
             curve.append(
                 {
                     "timestamp": dt_loc.isoformat(),
-                    "time": dt_loc.strftime("%H:%M"),
+                    "time": f"{dt_loc.hour:02d}:{dt_loc.minute:02d}",
                     "height": _to_unit(h_val),
                     "height_m": round(h_val, 2),
                     "norm": round(norm, 4),
@@ -1150,13 +1150,12 @@ class TideManager:
         prev_idx = max(0, now_idx - 1)
         state = "rising" if curve[next_idx]["height_m"] >= curve[prev_idx]["height_m"] else "falling"
 
-        # Determine Low and High tide times:
+        # Determine strictly upcoming Low and High tide times (never in the past):
         upcoming_low = None
         upcoming_high = None
-        cutoff_utc = now_utc - timedelta(minutes=15)
 
         for ev in sorted(events, key=lambda e: e["dt_utc"]):
-            if ev["dt_utc"] >= cutoff_utc:
+            if ev["dt_utc"] >= now_utc:
                 if ev["type"] == "L" and upcoming_low is None:
                     upcoming_low = ev
                 elif ev["type"] == "H" and upcoming_high is None:
@@ -1173,17 +1172,21 @@ class TideManager:
         all_lows = [e for e in events if e["type"] == "L"]
         all_highs = [e for e in events if e["type"] == "H"]
 
-        final_low = upcoming_low or today_low or (all_lows[0] if all_lows else None)
-        final_high = upcoming_high or today_high or (all_highs[0] if all_highs else None)
+        final_low = upcoming_low or (all_lows[-1] if all_lows else None)
+        final_high = upcoming_high or (all_highs[-1] if all_highs else None)
 
         def _fmt_ev(ev: dict[str, Any] | None) -> dict[str, Any] | None:
             if not ev:
                 return None
             dt_loc = ev["dt_utc"].astimezone(tz)
+            # Ensure 24-hour HH:MM format with 00 for midnight
+            time_str = f"{dt_loc.hour:02d}:{dt_loc.minute:02d}"
+            is_tomorrow = dt_loc.date() > now_local.date()
             return {
                 "type": ev["type"],
-                "time": dt_loc.strftime("%H:%M"),
+                "time": time_str,
                 "timestamp": dt_loc.isoformat(),
+                "is_tomorrow": is_tomorrow,
                 "height": _to_unit(ev["height_m"]),
                 "height_m": round(ev["height_m"], 2),
             }
@@ -1219,7 +1222,7 @@ class TideManager:
             "current_norm": round(current_norm, 4),
             "state": state,
             "now_progress": round(now_progress, 4),
-            "now_time": now_local.strftime("%H:%M"),
+            "now_time": f"{now_local.hour:02d}:{now_local.minute:02d}",
             "min_height": _to_unit(min_h),
             "max_height": _to_unit(max_h),
             "min_height_m": round(min_h, 2),

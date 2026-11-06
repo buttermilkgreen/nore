@@ -61,8 +61,23 @@ export function formatNavStatus(status?: string | null): string {
   if (lower.startsWith("constrained by")) {
     return "Constrained";
   }
-  if (lower === "not defined") {
+  if (lower.includes("towing astern")) {
+    return "Towing astern";
+  }
+  if (lower.includes("pushing ahead") || lower.includes("towing alongside")) {
+    return "Pushing / Towing";
+  }
+  if (lower.startsWith("power-driven vessel")) {
+    return "Power-driven";
+  }
+  if (lower.includes("ais-sart")) {
+    return "AIS-SART";
+  }
+  if (lower === "not defined" || lower === "undefined") {
     return "Under way";
+  }
+  if (lower.includes("(regional use)")) {
+    return s.replace(/\s*\(regional use\)/gi, "").trim();
   }
   return s;
 }

@@ -13,6 +13,7 @@ import {
   Home,
   Lock,
   Unlock,
+  Radio,
 } from "lucide-react";
 import {
   Card,
@@ -206,6 +207,28 @@ export const LiveVesselsMap: React.FC<LiveVesselsMapProps> = ({
       const next = !prev;
       try {
         localStorage.setItem("shipsy_show_bbox", next ? "1" : "0");
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+
+  // Toggle for showing vessel path pings/waypoint dots (defaults to false)
+  const [showPings, setShowPings] = useState<boolean>(() => {
+    try {
+      const stored = localStorage.getItem("shipsy_show_pings");
+      return stored === "1";
+    } catch {
+      return false;
+    }
+  });
+
+  const handleTogglePings = () => {
+    setShowPings((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem("shipsy_show_pings", next ? "1" : "0");
       } catch {
         // ignore
       }
@@ -580,18 +603,20 @@ export const LiveVesselsMap: React.FC<LiveVesselsMapProps> = ({
         trailLine.on("click", () => onSelectVessel(vessel));
         trailLine.addTo(group);
 
-        // Draw small waypoint dots along historical positions
-        rawTrack.slice(0, -1).forEach((pt, idx) => {
-          L.circleMarker(pt, {
-            radius: idx === 0 ? 3.5 : 2.5,
-            color: trailColor,
-            fillColor: "#ffffff",
-            fillOpacity: 0.95,
-            weight: 1.5,
-          })
-            .on("click", () => onSelectVessel(vessel))
-            .addTo(group);
-        });
+        // Draw small waypoint dots along historical positions if enabled
+        if (showPings) {
+          rawTrack.slice(0, -1).forEach((pt, idx) => {
+            L.circleMarker(pt, {
+              radius: idx === 0 ? 3.5 : 2.5,
+              color: trailColor,
+              fillColor: "#ffffff",
+              fillOpacity: 0.95,
+              weight: 1.5,
+            })
+              .on("click", () => onSelectVessel(vessel))
+              .addTo(group);
+          });
+        }
       }
 
       // Draw short projected course vector ahead of moving ships (scaled to bbox size)
@@ -633,7 +658,7 @@ export const LiveVesselsMap: React.FC<LiveVesselsMapProps> = ({
       marker.on("click", () => onSelectVessel(vessel));
       marker.addTo(group);
     });
-  }, [vessels, bbox, geofence, isDark, minimized, onSelectVessel, showBoundingBox]);
+  }, [vessels, bbox, geofence, isDark, minimized, onSelectVessel, showBoundingBox, showPings]);
 
   // Minimised Accordion Strip View
   if (minimized) {
@@ -658,7 +683,7 @@ export const LiveVesselsMap: React.FC<LiveVesselsMapProps> = ({
               <MapIcon className="h-4 w-4" />
             </div>
             <span className="text-sm font-semibold text-foreground truncate">
-              Bounding Box Map
+              Map
             </span>
             <Badge variant="live" className="font-mono text-[11px] shrink-0">
               {vessels.length} {vessels.length === 1 ? "ship" : "ships"}
@@ -688,87 +713,89 @@ export const LiveVesselsMap: React.FC<LiveVesselsMapProps> = ({
   // Expanded Map Card View
   return (
     <Card
-      className={`w-full min-w-0 max-w-full overflow-hidden border-sky-500/35 flex flex-col ${
+      className={`w-full min-w-0 max-w-full overflow-hidden border-sky-500/35 flex flex-col relative ${
         minimized ? "" : "lg:h-full lg:max-h-[580px]"
       }`}
     >
-      <CardHeader className="border-b border-border/60 py-3 px-4 shrink-0">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="space-y-0.5 min-w-0">
-            <CardTitle className="flex items-center gap-2 text-base sm:text-lg">
-              <MapIcon className="h-4 w-4 text-sky-400 shrink-0" />
-              <span className="truncate">Bounding Box Map</span>
-            </CardTitle>
-          </div>
-
-          <div className="flex items-center gap-1.5 shrink-0">
-            <Button
-              variant="outline"
-              size="sm"
-              className="h-7 w-7 p-0"
-              onClick={handleToggleLockView}
-              title={
-                lockedView !== null
-                  ? `View locked at zoom ${lockedView.zoom} (click to unlock)`
-                  : "Lock current view and zoom as default"
-              }
-              aria-label={
-                lockedView !== null
-                  ? `View locked at zoom ${lockedView.zoom}`
-                  : "Lock current view and zoom as default"
-              }
-            >
-              {lockedView !== null ? (
-                <Lock className="h-3.5 w-3.5" />
-              ) : (
-                <Unlock className="h-3.5 w-3.5" />
-              )}
-            </Button>
-            <Button
-              variant={showBoundingBox ? "outline" : "ghost"}
-              size="sm"
-              className={`h-7 w-7 p-0 ${
-                showBoundingBox ? "text-sky-400" : "text-muted-foreground"
-              }`}
-              onClick={handleToggleBbox}
-              title={showBoundingBox ? "Hide bounding box" : "Show bounding box"}
-              aria-label={showBoundingBox ? "Hide bounding box" : "Show bounding box"}
-            >
-              {showBoundingBox ? (
-                <Eye className="h-3.5 w-3.5" />
-              ) : (
-                <EyeOff className="h-3.5 w-3.5" />
-              )}
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              className="h-7 w-7 p-0"
-              onClick={fitMapToBoundingBox}
-              title="Re-center map on bounding box"
-              aria-label="Re-center map on bounding box"
-            >
-              <Maximize2 className="h-3.5 w-3.5 text-sky-400" />
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              className="h-7 w-7 p-0"
-              onClick={onToggleMinimize}
-              title="Minimise map to thin strip"
-              aria-label="Minimise map to thin strip"
-            >
-              <ChevronUp className="h-3.5 w-3.5" />
-            </Button>
-          </div>
-        </div>
-      </CardHeader>
-
       <CardContent className="p-0 relative z-0 isolate flex-1 flex flex-col min-h-0">
         <div
           ref={mapContainerRef}
           className="shipsy-leaflet-container w-full flex-1 min-h-[260px] sm:min-h-[300px] lg:min-h-[320px]"
         />
+
+        {/* Top-Right Floating Controls Overlay */}
+        <div className="absolute top-2.5 right-2.5 z-[400] flex items-center gap-1.5 rounded-lg border border-border/80 bg-card/90 p-1 shadow-md backdrop-blur-md">
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-7 w-7 p-0 bg-background/80 hover:bg-accent"
+            onClick={handleToggleLockView}
+            title={
+              lockedView !== null
+                ? `View locked at zoom ${lockedView.zoom} (click to unlock)`
+                : "Lock current view and zoom as default"
+            }
+            aria-label={
+              lockedView !== null
+                ? `View locked at zoom ${lockedView.zoom}`
+                : "Lock current view and zoom as default"
+            }
+          >
+            {lockedView !== null ? (
+              <Lock className="h-3.5 w-3.5" />
+            ) : (
+              <Unlock className="h-3.5 w-3.5" />
+            )}
+          </Button>
+
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-7 w-7 p-0 bg-background/80 hover:bg-accent"
+            onClick={handleTogglePings}
+            title={showPings ? "Hide ship pings (waypoint dots)" : "Show ship pings (waypoint dots)"}
+            aria-label={showPings ? "Hide ship pings" : "Show ship pings"}
+          >
+            <Radio className={`h-3.5 w-3.5 ${showPings ? "text-sky-400" : "text-muted-foreground"}`} />
+          </Button>
+
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-7 w-7 p-0 bg-background/80 hover:bg-accent"
+            onClick={handleToggleBbox}
+            title={showBoundingBox ? "Hide bounding box" : "Show bounding box"}
+            aria-label={showBoundingBox ? "Hide bounding box" : "Show bounding box"}
+          >
+            {showBoundingBox ? (
+              <Eye className="h-3.5 w-3.5 text-sky-400" />
+            ) : (
+              <EyeOff className="h-3.5 w-3.5 text-muted-foreground" />
+            )}
+          </Button>
+
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-7 w-7 p-0 bg-background/80 hover:bg-accent"
+            onClick={fitMapToBoundingBox}
+            title="Re-center map on bounding box"
+            aria-label="Re-center map on bounding box"
+          >
+            <Maximize2 className="h-3.5 w-3.5 text-sky-400" />
+          </Button>
+
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-7 w-7 p-0 bg-background/80 hover:bg-accent"
+            onClick={onToggleMinimize}
+            title="Minimise map to thin strip"
+            aria-label="Minimise map to thin strip"
+          >
+            <ChevronUp className="h-3.5 w-3.5" />
+          </Button>
+        </div>
 
         {/* Subtle Bottom-Left Legend Overlay */}
         <div className="pointer-events-none absolute bottom-2 left-2 z-[400] flex flex-wrap items-center gap-2 rounded-md border border-border/80 bg-card/85 px-2.5 py-1 text-[10px] font-mono text-muted-foreground backdrop-blur-md shadow-sm">

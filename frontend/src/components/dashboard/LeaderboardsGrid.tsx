@@ -11,6 +11,7 @@ import {
   Calendar,
   ChevronDown,
   ChevronUp,
+  Clock,
 } from "lucide-react";
 import {
   Card,
@@ -18,7 +19,7 @@ import {
   CardTitle,
   CardContent,
 } from "@/components/ui/card";
-import { apiUrl, resolvePhotoUrl } from "@/lib/api";
+import { resolvePhotoUrl } from "@/lib/api";
 import {
   Table,
   TableHeader,
@@ -136,22 +137,24 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
 
   const frequent = leaderboards?.most_frequent_vessels || [];
   const fastest = leaderboards?.fastest_transits || [];
-  const moored = leaderboards?.longest_moored_vessels || [];
-  const peaks = leaderboards?.peak_concurrency?.hourly_peaks || [];
   const longest = leaderboards?.longest_ships || [];
   const cpaList = leaderboards?.closest_cpa || leaderboards?.cpa_leaderboard || [];
+  const timeInZone = leaderboards?.time_in_zone || leaderboards?.time_in_zone_leaderboard || [];
+  const moored = leaderboards?.longest_moored_vessels || [];
   const flags = leaderboards?.top_flags || leaderboards?.flag_leaderboard || [];
   const categories = leaderboards?.top_categories || leaderboards?.category_leaderboard || [];
+  const peaks = leaderboards?.peak_concurrency?.hourly_peaks || [];
   const daysOfWeek = leaderboards?.busiest_days_of_week || leaderboards?.day_of_week_leaderboard || [];
 
   const displayedFrequent = expandedCards["frequent"] ? frequent.slice(0, 10) : frequent.slice(0, 3);
   const displayedFastest = expandedCards["fastest"] ? fastest.slice(0, 10) : fastest.slice(0, 3);
-  const displayedMoored = expandedCards["moored"] ? moored.slice(0, 10) : moored.slice(0, 3);
-  const displayedPeaks = expandedCards["peaks"] ? peaks.slice(0, 10) : peaks.slice(0, 3);
   const displayedLongest = expandedCards["longest"] ? longest.slice(0, 10) : longest.slice(0, 3);
   const displayedCpa = expandedCards["cpa"] ? cpaList.slice(0, 10) : cpaList.slice(0, 3);
+  const displayedTimeInZone = expandedCards["timeInZone"] ? timeInZone.slice(0, 10) : timeInZone.slice(0, 3);
+  const displayedMoored = expandedCards["moored"] ? moored.slice(0, 10) : moored.slice(0, 3);
   const displayedFlags = expandedCards["flags"] ? flags.slice(0, 10) : flags.slice(0, 3);
   const displayedCategories = expandedCards["categories"] ? categories.slice(0, 10) : categories.slice(0, 3);
+  const displayedPeaks = expandedCards["peaks"] ? peaks.slice(0, 10) : peaks.slice(0, 3);
   const displayedDays = expandedCards["days"] ? daysOfWeek.slice(0, 10) : daysOfWeek.slice(0, 3);
 
   const renderShowMoreButton = (id: string, totalCount: number) => {
@@ -332,126 +335,7 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
           {renderShowMoreButton("fastest", fastest.length)}
         </Card>
 
-        {/* 3. Longest Moored Vessels */}
-        <Card className="w-full min-w-0 max-w-full overflow-hidden">
-          <CardHeader className="border-b border-border/60 py-3 px-4">
-            <CardTitle className="flex items-center gap-2 text-sm font-semibold">
-              <Anchor className="h-4 w-4 text-emerald-400" />
-              Longest Moored
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="p-0">
-            <Table containerClassName="overflow-hidden">
-              <TableHeader>
-                <TableRow>
-                  <TableHead className="w-8 sm:w-9 px-1.5 sm:px-2 text-center">#</TableHead>
-                  <TableHead className="px-2 sm:px-2.5">Vessel</TableHead>
-                  <TableHead className="px-2 sm:px-2.5 text-right">Moored</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {moored.length === 0 ? (
-                  <TableRow>
-                    <TableCell colSpan={3} className="py-6 text-center text-xs text-muted-foreground">
-                      No moored vessels recorded yet.
-                    </TableCell>
-                  </TableRow>
-                ) : (
-                  displayedMoored.map((r, i) => (
-                    <TableRow
-                      key={r.id || `${r.mmsi}-${i}`}
-                      className="cursor-pointer hover:bg-muted/40"
-                      onClick={() =>
-                        openInspector(
-                          r.mmsi,
-                          r.vessel_name,
-                          r.vessel_type,
-                          r.ship_length,
-                          r.max_sog_knots,
-                          r.min_distance_km,
-                          r.start_time,
-                          r.end_time,
-                          r.duration_seconds,
-                          r.destination,
-                          true,
-                          r.moored_duration_seconds
-                        )
-                      }
-                    >
-                      <TableCell className="py-2 sm:py-2.5 px-1.5 sm:px-2 text-center">{getRankBadge(i)}</TableCell>
-                      <TableCell className="py-2 sm:py-2.5 px-2 sm:px-2.5 min-w-0 max-w-[160px] sm:max-w-[200px] overflow-hidden">
-                        <div className="font-medium text-foreground text-xs leading-snug truncate">
-                          {formatVesselName(r.vessel_name)}
-                        </div>
-                        <div className="flex items-center gap-1 font-mono text-[10px] text-muted-foreground whitespace-nowrap min-w-0">
-                          <span className="shrink-0">MMSI {String(r.mmsi).trim()}</span>
-                          <span className="shrink-0">•</span>
-                          <span className="truncate">{formatVesselType(r.vessel_type)}</span>
-                        </div>
-                      </TableCell>
-                      <TableCell className="py-2 sm:py-2.5 px-2 sm:px-2.5 text-right font-mono text-xs font-semibold text-emerald-400 whitespace-nowrap">
-                        <div>{formatDuration(r.moored_duration_seconds)}</div>
-                      </TableCell>
-                    </TableRow>
-                  ))
-                )}
-              </TableBody>
-            </Table>
-          </CardContent>
-          {renderShowMoreButton("moored", moored.length)}
-        </Card>
-
-        {/* 4. Peak Hourly Concurrency */}
-        <Card className="w-full min-w-0 max-w-full overflow-hidden">
-          <CardHeader className="border-b border-border/60 py-3 px-4">
-            <CardTitle className="flex items-center gap-2 text-sm font-semibold">
-              <TrendingUp className="h-4 w-4 text-indigo-400" />
-              Peak Ships
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="p-0">
-            <Table containerClassName="overflow-hidden">
-              <TableHeader>
-                <TableRow>
-                  <TableHead className="w-8 sm:w-9 px-1.5 sm:px-2 text-center">#</TableHead>
-                  <TableHead className="px-2 sm:px-2.5">Window</TableHead>
-                  <TableHead className="px-2 sm:px-2.5 text-right">Peak</TableHead>
-                  <TableHead className="px-2 sm:px-2.5 text-right hidden sm:table-cell">Time</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {peaks.length === 0 ? (
-                  <TableRow>
-                    <TableCell colSpan={4} className="py-6 text-center text-xs text-muted-foreground">
-                      No concurrency peaks recorded yet.
-                    </TableCell>
-                  </TableRow>
-                ) : (
-                  displayedPeaks.map((r, i) => (
-                    <TableRow key={r.hour_start || i}>
-                      <TableCell className="py-2 sm:py-2.5 px-1.5 sm:px-2 text-center">{getRankBadge(i)}</TableCell>
-                      <TableCell className="py-2 sm:py-2.5 px-2 sm:px-2.5 font-mono text-xs">
-                        {formatShortTime(r.hour_start)}
-                      </TableCell>
-                      <TableCell className="py-2 sm:py-2.5 px-2 sm:px-2.5 text-right font-mono text-xs font-bold text-indigo-400 whitespace-nowrap">
-                        <div>{r.max_concurrent} vessels</div>
-                        <div className="font-normal text-[10px] text-muted-foreground sm:hidden">
-                          at {formatShortTime(r.peak_timestamp)}
-                        </div>
-                      </TableCell>
-                      <TableCell className="py-2 sm:py-2.5 px-2 sm:px-2.5 text-right font-mono text-[10px] text-muted-foreground hidden sm:table-cell whitespace-nowrap">
-                        {formatShortTime(r.peak_timestamp)}
-                      </TableCell>
-                    </TableRow>
-                  ))
-                )}
-              </TableBody>
-            </Table>
-          </CardContent>
-          {renderShowMoreButton("peaks", peaks.length)}
-        </Card>
-
-        {/* 5. Longest Ships */}
+        {/* 3. Longest Ships */}
         <Card className="w-full min-w-0 max-w-full overflow-hidden">
           <CardHeader className="border-b border-border/60 py-3 px-4">
             <CardTitle className="flex items-center gap-2 text-sm font-semibold">
@@ -525,7 +409,7 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
           {renderShowMoreButton("longest", longest.length)}
         </Card>
 
-        {/* 6. Closest Distance */}
+        {/* 4. Closest Distance */}
         <Card className="w-full min-w-0 max-w-full overflow-hidden">
           <CardHeader className="border-b border-border/60 py-3 px-4">
             <CardTitle className="flex items-center gap-2 text-sm font-semibold">
@@ -599,6 +483,146 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
           {renderShowMoreButton("cpa", cpaList.length)}
         </Card>
 
+        {/* 5. Time in Zone */}
+        <Card className="w-full min-w-0 max-w-full overflow-hidden">
+          <CardHeader className="border-b border-border/60 py-3 px-4">
+            <CardTitle className="flex items-center gap-2 text-sm font-semibold">
+              <Clock className="h-4 w-4 text-teal-400" />
+              Time in Zone
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="p-0">
+            <Table containerClassName="overflow-hidden">
+              <TableHeader>
+                <TableRow>
+                  <TableHead className="w-8 sm:w-9 px-1.5 sm:px-2 text-center">#</TableHead>
+                  <TableHead className="px-2 sm:px-2.5">Vessel</TableHead>
+                  <TableHead className="px-2 sm:px-2.5 text-right">Time in Zone</TableHead>
+                  <TableHead className="px-2 sm:px-2.5 text-right hidden sm:table-cell">Transits</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {timeInZone.length === 0 ? (
+                  <TableRow>
+                    <TableCell colSpan={4} className="py-6 text-center text-xs text-muted-foreground">
+                      No zone duration records recorded yet.
+                    </TableCell>
+                  </TableRow>
+                ) : (
+                  displayedTimeInZone.map((r, i) => (
+                    <TableRow
+                      key={r.id || `${r.mmsi}-${i}`}
+                      className="cursor-pointer hover:bg-muted/40"
+                      onClick={() =>
+                        openInspector(
+                          r.mmsi,
+                          r.vessel_name,
+                          r.vessel_type,
+                          r.ship_length,
+                          r.top_speed_knots,
+                          r.closest_approach_km,
+                          r.start_time || r.last_seen,
+                          r.last_seen,
+                          r.duration_seconds,
+                          r.destination
+                        )
+                      }
+                    >
+                      <TableCell className="py-2 sm:py-2.5 px-1.5 sm:px-2 text-center">{getRankBadge(i)}</TableCell>
+                      <TableCell className="py-2 sm:py-2.5 px-2 sm:px-2.5 min-w-0 max-w-[130px] sm:max-w-[160px] overflow-hidden">
+                        <div className="font-medium text-foreground text-xs leading-snug truncate">
+                          {formatVesselName(r.vessel_name)}
+                        </div>
+                        <div className="flex items-center gap-1 font-mono text-[10px] text-muted-foreground whitespace-nowrap min-w-0">
+                          <span className="shrink-0">MMSI {String(r.mmsi).trim()}</span>
+                          <span className="shrink-0">•</span>
+                          <span className="truncate">{formatVesselType(r.vessel_type)}</span>
+                        </div>
+                      </TableCell>
+                      <TableCell className="py-2 sm:py-2.5 px-2 sm:px-2.5 text-right font-mono text-xs font-bold text-teal-400 whitespace-nowrap">
+                        <div>{formatDuration(r.duration_seconds)}</div>
+                      </TableCell>
+                      <TableCell className="py-2 sm:py-2.5 px-2 sm:px-2.5 text-right font-mono text-xs text-muted-foreground hidden sm:table-cell whitespace-nowrap">
+                        {r.transit_count}
+                      </TableCell>
+                    </TableRow>
+                  ))
+                )}
+              </TableBody>
+            </Table>
+          </CardContent>
+          {renderShowMoreButton("timeInZone", timeInZone.length)}
+        </Card>
+
+        {/* 6. Longest Moored */}
+        <Card className="w-full min-w-0 max-w-full overflow-hidden">
+          <CardHeader className="border-b border-border/60 py-3 px-4">
+            <CardTitle className="flex items-center gap-2 text-sm font-semibold">
+              <Anchor className="h-4 w-4 text-emerald-400" />
+              Longest Moored
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="p-0">
+            <Table containerClassName="overflow-hidden">
+              <TableHeader>
+                <TableRow>
+                  <TableHead className="w-8 sm:w-9 px-1.5 sm:px-2 text-center">#</TableHead>
+                  <TableHead className="px-2 sm:px-2.5">Vessel</TableHead>
+                  <TableHead className="px-2 sm:px-2.5 text-right">Moored</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {moored.length === 0 ? (
+                  <TableRow>
+                    <TableCell colSpan={3} className="py-6 text-center text-xs text-muted-foreground">
+                      No moored vessels recorded yet.
+                    </TableCell>
+                  </TableRow>
+                ) : (
+                  displayedMoored.map((r, i) => (
+                    <TableRow
+                      key={r.id || `${r.mmsi}-${i}`}
+                      className="cursor-pointer hover:bg-muted/40"
+                      onClick={() =>
+                        openInspector(
+                          r.mmsi,
+                          r.vessel_name,
+                          r.vessel_type,
+                          r.ship_length,
+                          r.max_sog_knots,
+                          r.min_distance_km,
+                          r.start_time,
+                          r.end_time,
+                          r.duration_seconds,
+                          r.destination,
+                          true,
+                          r.moored_duration_seconds
+                        )
+                      }
+                    >
+                      <TableCell className="py-2 sm:py-2.5 px-1.5 sm:px-2 text-center">{getRankBadge(i)}</TableCell>
+                      <TableCell className="py-2 sm:py-2.5 px-2 sm:px-2.5 min-w-0 max-w-[160px] sm:max-w-[200px] overflow-hidden">
+                        <div className="font-medium text-foreground text-xs leading-snug truncate">
+                          {formatVesselName(r.vessel_name)}
+                        </div>
+                        <div className="flex items-center gap-1 font-mono text-[10px] text-muted-foreground whitespace-nowrap min-w-0">
+                          <span className="shrink-0">MMSI {String(r.mmsi).trim()}</span>
+                          <span className="shrink-0">•</span>
+                          <span className="truncate">{formatVesselType(r.vessel_type)}</span>
+                        </div>
+                      </TableCell>
+                      <TableCell className="py-2 sm:py-2.5 px-2 sm:px-2.5 text-right font-mono text-xs font-semibold text-emerald-400 whitespace-nowrap">
+                        <div>{formatDuration(r.moored_duration_seconds)}</div>
+                      </TableCell>
+                    </TableRow>
+                  ))
+                )}
+              </TableBody>
+            </Table>
+          </CardContent>
+          {renderShowMoreButton("moored", moored.length)}
+        </Card>
+
         {/* 7. Flag */}
         <Card className="w-full min-w-0 max-w-full overflow-hidden">
           <CardHeader className="border-b border-border/60 py-3 px-4">
@@ -638,9 +662,6 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
                       </TableCell>
                       <TableCell className="py-2 sm:py-2.5 px-2 sm:px-2.5 text-right font-mono text-xs font-bold text-rose-400 whitespace-nowrap">
                         <div>{r.transit_count}</div>
-                        <div className="font-normal text-[10px] text-muted-foreground">
-                          transit{r.transit_count === 1 ? "" : "s"}
-                        </div>
                       </TableCell>
                     </TableRow>
                   ))
@@ -689,9 +710,6 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
                       </TableCell>
                       <TableCell className="py-2 sm:py-2.5 px-2 sm:px-2.5 text-right font-mono text-xs font-bold text-cyan-400 whitespace-nowrap">
                         <div>{r.transit_count}</div>
-                        <div className="font-normal text-[10px] text-muted-foreground">
-                          transit{r.transit_count === 1 ? "" : "s"}
-                        </div>
                       </TableCell>
                     </TableRow>
                   ))
@@ -702,7 +720,57 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
           {renderShowMoreButton("categories", categories.length)}
         </Card>
 
-        {/* 9. Day of the Week */}
+        {/* 9. Peak Ships */}
+        <Card className="w-full min-w-0 max-w-full overflow-hidden">
+          <CardHeader className="border-b border-border/60 py-3 px-4">
+            <CardTitle className="flex items-center gap-2 text-sm font-semibold">
+              <TrendingUp className="h-4 w-4 text-indigo-400" />
+              Peak Ships
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="p-0">
+            <Table containerClassName="overflow-hidden">
+              <TableHeader>
+                <TableRow>
+                  <TableHead className="w-8 sm:w-9 px-1.5 sm:px-2 text-center">#</TableHead>
+                  <TableHead className="px-2 sm:px-2.5">Window</TableHead>
+                  <TableHead className="px-2 sm:px-2.5 text-right">Peak</TableHead>
+                  <TableHead className="px-2 sm:px-2.5 text-right hidden sm:table-cell">Time</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {peaks.length === 0 ? (
+                  <TableRow>
+                    <TableCell colSpan={4} className="py-6 text-center text-xs text-muted-foreground">
+                      No concurrency peaks recorded yet.
+                    </TableCell>
+                  </TableRow>
+                ) : (
+                  displayedPeaks.map((r, i) => (
+                    <TableRow key={r.hour_start || i}>
+                      <TableCell className="py-2 sm:py-2.5 px-1.5 sm:px-2 text-center">{getRankBadge(i)}</TableCell>
+                      <TableCell className="py-2 sm:py-2.5 px-2 sm:px-2.5 font-mono text-xs">
+                        {formatShortTime(r.hour_start)}
+                      </TableCell>
+                      <TableCell className="py-2 sm:py-2.5 px-2 sm:px-2.5 text-right font-mono text-xs font-bold text-indigo-400 whitespace-nowrap">
+                        <div>{r.max_concurrent} vessels</div>
+                        <div className="font-normal text-[10px] text-muted-foreground sm:hidden">
+                          at {formatShortTime(r.peak_timestamp)}
+                        </div>
+                      </TableCell>
+                      <TableCell className="py-2 sm:py-2.5 px-2 sm:px-2.5 text-right font-mono text-[10px] text-muted-foreground hidden sm:table-cell whitespace-nowrap">
+                        {formatShortTime(r.peak_timestamp)}
+                      </TableCell>
+                    </TableRow>
+                  ))
+                )}
+              </TableBody>
+            </Table>
+          </CardContent>
+          {renderShowMoreButton("peaks", peaks.length)}
+        </Card>
+
+        {/* 10. Day of the Week */}
         <Card className="w-full min-w-0 max-w-full overflow-hidden">
           <CardHeader className="border-b border-border/60 py-3 px-4">
             <CardTitle className="flex items-center gap-2 text-sm font-semibold">
@@ -740,9 +808,6 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
                       </TableCell>
                       <TableCell className="py-2 sm:py-2.5 px-2 sm:px-2.5 text-right font-mono text-xs font-bold text-amber-400 whitespace-nowrap">
                         <div>{r.transit_count}</div>
-                        <div className="font-normal text-[10px] text-muted-foreground">
-                          transit{r.transit_count === 1 ? "" : "s"}
-                        </div>
                       </TableCell>
                     </TableRow>
                   ))

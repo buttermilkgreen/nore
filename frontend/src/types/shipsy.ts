@@ -29,6 +29,7 @@ export interface LiveVessel {
   photo_urls?: string[];
   track?: [number, number][];
   is_live?: boolean;
+  awards?: ShipAward[];
 }
 
 export interface LastPassingShip {
@@ -206,6 +207,23 @@ export interface ClosestCpaRow {
   end_time: string;
 }
 
+export interface TimeInZoneRow {
+  id?: number;
+  mmsi: number;
+  vessel_name: string;
+  vessel_type: string;
+  ship_length?: number | null;
+  destination?: string | null;
+  transit_count: number;
+  duration_seconds: number;
+  total_duration_seconds?: number;
+  max_duration_seconds?: number;
+  top_speed_knots?: number | null;
+  closest_approach_km?: number | null;
+  start_time?: string;
+  last_seen?: string;
+}
+
 export interface HourlyPeakRow {
   hour_start: string;
   max_concurrent: number;
@@ -251,6 +269,8 @@ export interface LeaderboardsData {
   longest_ships: LongestShipRow[];
   closest_cpa: ClosestCpaRow[];
   cpa_leaderboard?: ClosestCpaRow[];
+  time_in_zone?: TimeInZoneRow[];
+  time_in_zone_leaderboard?: TimeInZoneRow[];
   peak_concurrency: {
     all_time_peak: number;
     all_time_peak_timestamp: string | null;
@@ -310,6 +330,7 @@ export interface DailyReportShip {
   end_time: string;
   duration_seconds: number;
   max_sog_knots: number;
+  sog?: number | null;
   min_distance_km: number | null;
   was_moored: boolean;
   moored_duration_seconds: number;
@@ -471,6 +492,7 @@ export interface TideExtreme {
   type: "H" | "L";
   time: string;
   timestamp: string;
+  is_tomorrow?: boolean;
   height?: number;
   height_m: number;
 }

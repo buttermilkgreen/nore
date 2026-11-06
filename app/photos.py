@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import OrderedDict
 import hashlib
 import html
 import json
@@ -11,7 +12,7 @@ from pathlib import Path
 import re
 import shutil
 import ssl
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -21,6 +22,42 @@ from .database import Database
 _LOGGER = logging.getLogger("shipsy.photos")
 
 PHOTOS_PER_VESSEL = 1
+MAX_ATTEMPTED_MMSIS_CACHE = 5000
+
+
+class _BoundedIntSet:
+    """LRU-bounded integer set to prevent unbounded MMSI tracking in memory."""
+
+    def __init__(self, maxsize: int = MAX_ATTEMPTED_MMSIS_CACHE) -> None:
+        self._maxsize = max(1, int(maxsize))
+        self._data: OrderedDict[int, None] = OrderedDict()
+
+    def add(self, value: int) -> None:
+        val_int = int(value)
+        if val_int in self._data:
+            self._data.move_to_end(val_int)
+            return
+        self._data[val_int] = None
+        while len(self._data) > self._maxsize:
+            self._data.popitem(last=False)
+
+    def discard(self, value: int) -> None:
+        self._data.pop(int(value), None)
+
+    def clear(self) -> None:
+        self._data.clear()
+
+    def __contains__(self, value: object) -> bool:
+        try:
+            return int(value) in self._data  # type: ignore[arg-type]
+        except (ValueError, TypeError):
+            return False
+
+    def __len__(self) -> int:
+        return len(self._data)
+
+    def __iter__(self) -> Iterator[int]:
+        return iter(list(self._data.keys()))
 USER_AGENT = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
     "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
@@ -56,10 +93,10 @@ class PhotoManager:
         self.photos_dir = self._resolve_writable_dir(
             Path(chosen_dir) if chosen_dir else default_root
         )
-        self.debug_mmsis: set[int] = set()
+        self.debug_mmsis: _BoundedIntSet = _BoundedIntSet(MAX_ATTEMPTED_MMSIS_CACHE)
         self._in_flight: set[int] = set()
         self._in_flight_tasks: dict[int, asyncio.Task[list[str]]] = {}
-        self._attempted_mmsis: set[int] = set()
+        self._attempted_mmsis: _BoundedIntSet = _BoundedIntSet(MAX_ATTEMPTED_MMSIS_CACHE)
         self._tasks: set[asyncio.Task[Any]] = set()
         self._on_photos_resolved_callbacks: list[Callable[[int, list[str]], Any]] = []
         self._blacklisted_count_cache: int = 0
@@ -97,7 +134,9 @@ class PhotoManager:
             try:
                 res = cb(mmsi_int, urls)
                 if asyncio.iscoroutine(res):
-                    asyncio.create_task(res)
+                    cb_task = asyncio.create_task(res)
+                    self._tasks.add(cb_task)
+                    cb_task.add_done_callback(self._tasks.discard)
             except Exception as err:
                 _LOGGER.debug("Photo callback error for MMSI %s: %s", mmsi_int, err)
 

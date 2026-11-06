@@ -83,6 +83,23 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
             geofence.reload(settings)
             tracker.geofence = geofence
 
+        # Restore active transits from SQLite before starting AIS ingestor
+        restored = await tracker.restore_active_sessions()
+        if restored:
+            _LOGGER.info("Restored %d active transit session(s) from database.", restored)
+
+        # Self-heal any split duplicates from previous restarts
+        timeout_sec = max(60.0, float(settings.session_timeout_minutes) * 60.0)
+        auto_healed = await database.cull_and_merge_duplicates(
+            max_gap_seconds=timeout_sec,
+            dry_run=False,
+        )
+        if auto_healed.get("duplicates_found", 0) > 0:
+            _LOGGER.info(
+                "Auto-healed %d split transit duplicate(s) on startup.",
+                auto_healed["duplicates_found"],
+            )
+
         await ingestor.start()
 
         stop_sweeper = asyncio.Event()
@@ -114,6 +131,7 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
             sweeper_task.cancel()
             await asyncio.gather(sweeper_task, return_exceptions=True)
             await ingestor.stop()
+            await photo_manager.stop()
             flushed = await tracker.flush_all_active(reason="shutdown")
             if flushed:
                 _LOGGER.info("Flushed %d active transit session(s) on shutdown.", flushed)
@@ -206,7 +224,7 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
     @app.get("/api/live")
     async def get_live() -> dict[str, Any]:
         """Return vessels currently inside the geofence and live session metrics."""
-        snapshot = tracker.get_live_snapshot()
+        snapshot = await tracker.get_live_snapshot_async()
         for v in snapshot.get("vessels", []):
             v["photo_urls"] = photo_manager.get_photo_urls(int(v["mmsi"]))
         return snapshot
@@ -215,12 +233,13 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
     async def get_stats_counts() -> dict[str, Any]:
         """Return transit counts for today, rolling 7 days, this month, all time, and 24h story preview."""
         counts = await database.get_counts()
-        has_live = len(tracker.active_transits) > 0
-        counts["currently_in_view"] = len(tracker.active_transits)
+        active_sessions = list(tracker.active_transits.values())
+        has_live = len(active_sessions) > 0
+        counts["currently_in_view"] = len(active_sessions)
 
         preview_mmsi = None
         if has_live:
-            first_active = next(iter(tracker.active_transits.values()))
+            first_active = active_sessions[0]
             preview_mmsi = int(first_active.mmsi)
         elif counts.get("story_preview", {}).get("preview_mmsi"):
             preview_mmsi = counts["story_preview"]["preview_mmsi"]
@@ -241,7 +260,7 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
     async def get_stats_leaderboards(
         limit: int = Query(default=10, ge=1, le=50),
     ) -> dict[str, Any]:
-        """Return leaderboards for most frequent, fastest, longest moored, longest ships, closest distance, and peak concurrency."""
+        """Return leaderboards for most frequent, fastest, longest moored, longest ships, closest distance, time in zone, and peak concurrency."""
         return await database.get_leaderboards(
             limit=limit, current_live_count=len(tracker.active_transits)
         )
@@ -257,6 +276,32 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
             r["is_live"] = int(r["mmsi"]) in active_mmsis
             r["photo_urls"] = photo_manager.get_photo_urls(int(r["mmsi"]))
         return {"count": len(rows), "transits": rows}
+
+    @app.get("/api/transits/deduplicate/preview")
+    async def preview_duplicate_transits(
+        max_gap_minutes: float = Query(default=15.0, ge=1.0, le=120.0),
+    ) -> dict[str, Any]:
+        """Scan and preview split / duplicate transits in SQLite without modifying records."""
+        max_gap_seconds = max(60.0, max_gap_minutes * 60.0)
+        return await database.cull_and_merge_duplicates(
+            max_gap_seconds=max_gap_seconds, dry_run=True
+        )
+
+    @app.post("/api/transits/deduplicate")
+    async def cull_duplicate_transits(
+        request: Request,
+    ) -> dict[str, Any]:
+        """Cull and merge split / duplicate transits in SQLite."""
+        try:
+            payload = await request.json()
+        except Exception:
+            payload = {}
+        max_gap_minutes = float(payload.get("max_gap_minutes", 15.0))
+        max_gap_seconds = max(60.0, max_gap_minutes * 60.0)
+        result = await database.cull_and_merge_duplicates(
+            max_gap_seconds=max_gap_seconds, dry_run=False
+        )
+        return result
 
     @app.get("/api/tides")
     async def get_tides() -> dict[str, Any]:
@@ -322,7 +367,7 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
     ) -> dict[str, Any]:
         """Return the Daily Ship Report: top N ships from the 7 largest vessels of the day, ordered chronologically."""
         active_list = [
-            s.to_live_dict() for s in tracker.active_transits.values()
+            s.to_live_dict() for s in list(tracker.active_transits.values())
         ]
         report = await database.get_daily_report(
             active_sessions=active_list,
@@ -739,9 +784,10 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
         sys_updates = {k: payload[k] for k in sys_keys if k in payload}
         if sys_updates:
             await database.update_system_settings(sys_updates)
-            settings.apply_overrides(sys_updates)
-            geofence.reload(settings)
-            tracker.geofence = geofence
+            async with tracker._lock:
+                settings.apply_overrides(sys_updates)
+                geofence.reload(settings)
+                tracker.geofence = geofence
 
         ui_settings = await database.get_ui_settings()
         db_settings = await database.get_system_settings()
@@ -813,9 +859,10 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
     async def reset_settings_api() -> dict[str, Any]:
         """Reset system configuration to initial environment variable / .env defaults."""
         await database.reset_system_settings()
-        settings.reset_to_defaults(base_settings=base_settings)
-        geofence.reload(settings)
-        tracker.geofence = geofence
+        async with tracker._lock:
+            settings.reset_to_defaults(base_settings=base_settings)
+            geofence.reload(settings)
+            tracker.geofence = geofence
 
         ui_settings = await database.get_ui_settings()
         return {
@@ -888,16 +935,21 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
             await asyncio.sleep(1.0)  # Allow HTTP response to be transmitted first
             _LOGGER.info("🔄 Initiating Shipsy server restart requested from Web UI...")
             try:
+                await ingestor.stop()
+            except Exception:
+                pass
+
+            try:
+                await photo_manager.stop()
+            except Exception:
+                pass
+
+            try:
                 flushed = await tracker.flush_all_active(reason="restart")
                 if flushed:
                     _LOGGER.info("Flushed %d active vessel session(s) before restart.", flushed)
             except Exception as err:
                 _LOGGER.warning("Error during active vessel flush: %s", err)
-
-            try:
-                await ingestor.stop()
-            except Exception:
-                pass
 
             try:
                 await database.close()
@@ -970,7 +1022,7 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
     async def backfill_photos_api() -> dict[str, Any]:
         """Ensure photo is saved on disk for all active and recent vessels."""
         vessels_seen: dict[int, dict[str, Any]] = {}
-        for mmsi, s in tracker.active_transits.items():
+        for mmsi, s in list(tracker.active_transits.items()):
             vessels_seen[int(mmsi)] = {
                 "imo_number": s.imo_number,
                 "vessel_name": s.vessel_name,
@@ -1254,12 +1306,13 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
     async def get_home_assistant_state() -> dict[str, Any]:
         """Return consolidated state formatted for the Home Assistant ais_ship_tracker integration."""
         counts = await database.get_counts()
+        active_items = list(tracker.active_transits.items())
         leaderboards = await database.get_leaderboards(
-            limit=5, current_live_count=len(tracker.active_transits)
+            limit=5, current_live_count=len(active_items)
         )
         active_vessels = {
             str(mmsi): session.to_ha_vessel_dict()
-            for mmsi, session in tracker.active_transits.items()
+            for mmsi, session in active_items
         }
         return {
             "status": "Connected",
@@ -1312,17 +1365,60 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
         await ws.accept()
         q = tracker.subscribe_ws()
         try:
-            await ws.send_json(
-                {
-                    "event": "snapshot",
-                    "data": tracker.get_live_snapshot(),
-                }
+            snapshot = await tracker.get_live_snapshot_async()
+            await asyncio.wait_for(
+                ws.send_json({"event": "snapshot", "data": snapshot}),
+                timeout=10.0,
             )
-            while True:
-                event = await q.get()
-                await ws.send_json(event)
-        except WebSocketDisconnect:
+
+            async def _receive_loop() -> None:
+                while True:
+                    msg = await ws.receive()
+                    if msg.get("type") == "websocket.disconnect":
+                        break
+
+            async def _send_loop() -> None:
+                while True:
+                    event = await q.get()
+                    await asyncio.wait_for(ws.send_json(event), timeout=10.0)
+
+            recv_task = asyncio.create_task(_receive_loop())
+            send_task = asyncio.create_task(_send_loop())
+            try:
+                done, pending = await asyncio.wait(
+                    {recv_task, send_task},
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                for task in pending:
+                    task.cancel()
+                if pending:
+                    await asyncio.gather(*pending, return_exceptions=True)
+                for task in done:
+                    if not task.cancelled():
+                        exc = task.exception()
+                        if exc and not isinstance(
+                            exc,
+                            (
+                                WebSocketDisconnect,
+                                RuntimeError,
+                                ConnectionError,
+                                asyncio.TimeoutError,
+                            ),
+                        ):
+                            _LOGGER.debug("WebSocket stream task ended: %s", exc)
+            finally:
+                for task in (recv_task, send_task):
+                    if not task.done():
+                        task.cancel()
+        except (
+            WebSocketDisconnect,
+            RuntimeError,
+            ConnectionError,
+            asyncio.TimeoutError,
+        ):
             pass
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.debug("WebSocket connection closed (%s)", err)
         finally:
             tracker.unsubscribe_ws(q)
 

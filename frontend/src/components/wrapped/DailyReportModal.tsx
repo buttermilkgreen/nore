@@ -15,6 +15,8 @@ import {
   Upload,
   Trash2,
   Trophy,
+  Compass,
+  LogOut,
 } from "lucide-react";
 import {
   Dialog,
@@ -37,7 +39,7 @@ import {
 import { VesselInspectorDialog } from "@/components/dashboard/VesselInspectorDialog";
 import type { DailyReportResponse, DailyReportShip, LiveVessel } from "@/types/shipsy";
 
-// Lightweight canvas-based celebratory confetti burst
+// Lightweight canvas-based celebratory confetti in two staggered bursts ("pop pop")
 const StoryConfetti: React.FC<{ triggerKey: string | number }> = ({ triggerKey }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
@@ -48,6 +50,7 @@ const StoryConfetti: React.FC<{ triggerKey: string | number }> = ({ triggerKey }
     if (!ctx) return;
 
     let animId: number;
+    let timerId: ReturnType<typeof setTimeout> | null = null;
     const dpr = window.devicePixelRatio || 1;
     const width = canvas.parentElement?.clientWidth || 400;
     const height = canvas.parentElement?.clientHeight || 450;
@@ -55,24 +58,50 @@ const StoryConfetti: React.FC<{ triggerKey: string | number }> = ({ triggerKey }
     canvas.height = height * dpr;
     ctx.scale(dpr, dpr);
 
+    interface ConfettiParticle {
+      x: number;
+      y: number;
+      vx: number;
+      vy: number;
+      color: string;
+      size: number;
+      rotation: number;
+      rotSpeed: number;
+      opacity: number;
+      life: number;
+      maxLife: number;
+    }
+
     const colors = ["#f59e0b", "#eab308", "#38bdf8", "#10b981", "#ec4899", "#8b5cf6", "#f97316"];
-    const particles = Array.from({ length: 65 }, () => {
-      const angle = Math.random() * Math.PI * 2;
-      const speed = Math.random() * 7 + 3;
-      return {
-        x: width / 2 + (Math.random() - 0.5) * 60,
-        y: height * 0.45 + (Math.random() - 0.5) * 40,
-        vx: Math.cos(angle) * speed,
-        vy: Math.sin(angle) * speed - 3.5,
-        color: colors[Math.floor(Math.random() * colors.length)],
-        size: Math.random() * 6 + 3,
-        rotation: Math.random() * 360,
-        rotSpeed: (Math.random() - 0.5) * 12,
-        opacity: 1,
-        life: 0,
-        maxLife: Math.random() * 45 + 55,
-      };
-    });
+    const particles: ConfettiParticle[] = [];
+
+    const createBurst = (originXRatio = 0.46, originYRatio = 0.45, count = 48) => {
+      for (let i = 0; i < count; i++) {
+        const angle = Math.random() * Math.PI * 2;
+        const speed = Math.random() * 7.5 + 3.5;
+        particles.push({
+          x: width * originXRatio + (Math.random() - 0.5) * 50,
+          y: height * originYRatio + (Math.random() - 0.5) * 35,
+          vx: Math.cos(angle) * speed,
+          vy: Math.sin(angle) * speed - 3.8,
+          color: colors[Math.floor(Math.random() * colors.length)],
+          size: Math.random() * 6 + 3,
+          rotation: Math.random() * 360,
+          rotSpeed: (Math.random() - 0.5) * 12,
+          opacity: 1,
+          life: 0,
+          maxLife: Math.random() * 45 + 55,
+        });
+      }
+    };
+
+    // First burst: Pop!
+    createBurst(0.42, 0.48, 48);
+
+    // Second staggered burst ~280ms later: Pop!
+    timerId = setTimeout(() => {
+      createBurst(0.58, 0.42, 52);
+    }, 280);
 
     const render = () => {
       ctx.clearRect(0, 0, width, height);
@@ -99,13 +128,15 @@ const StoryConfetti: React.FC<{ triggerKey: string | number }> = ({ triggerKey }
         ctx.restore();
       }
 
-      if (alive > 0) {
+      // Keep animation running as long as particles are alive or second burst timer is pending
+      if (alive > 0 || timerId !== null) {
         animId = requestAnimationFrame(render);
       }
     };
 
     animId = requestAnimationFrame(render);
     return () => {
+      if (timerId) clearTimeout(timerId);
       cancelAnimationFrame(animId);
     };
   }, [triggerKey]);
@@ -154,7 +185,7 @@ export const DailyReportModal: React.FC<DailyReportModalProps> = ({
       vessel_class: item.vessel_class || "Class A",
       latitude: 0,
       longitude: 0,
-      sog: item.max_sog_knots ?? null,
+      sog: item.is_live ? (item.sog ?? item.max_sog_knots ?? null) : null,
       cog: null,
       heading: null,
       nav_status_string: item.was_moored ? "Moored during transit" : "Under way",
@@ -176,6 +207,7 @@ export const DailyReportModal: React.FC<DailyReportModalProps> = ({
       ship_length: item.ship_length ?? null,
       is_live: Boolean(item.is_live),
       photo_urls: photoUrls,
+      awards: item.awards || [],
     });
   }, []);
   const touchState = useRef<{
@@ -977,7 +1009,19 @@ export const DailyReportModal: React.FC<DailyReportModalProps> = ({
                   <StoryConfetti triggerKey={`${currentShip.mmsi}-${slideIdx}`} />
                 )}
 
-                <div className="absolute left-3 top-3 z-10 flex flex-wrap items-center gap-1.5 max-w-[calc(100%-24px)] pointer-events-none">
+                {/* Top-Right Over-Photo Entered Time (24h clock HH:MM, Story Card only) */}
+                <div className="absolute right-3 top-3 z-10 pointer-events-none">
+                  <Badge
+                    variant="secondary"
+                    className="shadow-md font-mono text-xs bg-background/90 backdrop-blur-md border border-border/80 text-foreground font-semibold px-2.5 py-1 flex items-center gap-1.5 pointer-events-auto"
+                    title={`Entered zone at ${formatClockUtc(currentShip.start_time)}`}
+                  >
+                    <Clock className="h-3 w-3 text-sky-500 dark:text-sky-400 shrink-0" />
+                    <span>{formatClockUtc(currentShip.start_time)}</span>
+                  </Badge>
+                </div>
+
+                <div className="absolute left-3 top-3 z-10 flex flex-wrap items-center gap-1.5 max-w-[calc(100%-110px)] pointer-events-none">
                   {flagInfo && flagInfo.country !== "Unknown" && (
                     <Badge
                       variant="secondary"
@@ -1013,7 +1057,7 @@ export const DailyReportModal: React.FC<DailyReportModalProps> = ({
                       className="shadow-md font-mono text-xs bg-background/90 backdrop-blur-md border border-border/80 text-foreground pointer-events-auto"
                     >
                       <span className="h-2 w-2 rounded-full bg-emerald-500 inline-block mr-1 shrink-0 animate-pulse" />
-                      LIVE • {formatClockUtc(currentShip.start_time)}
+                      LIVE
                     </Badge>
                   )}
                 </div>
@@ -1038,17 +1082,44 @@ export const DailyReportModal: React.FC<DailyReportModalProps> = ({
                   </Badge>
                 </div>
 
-                <div className="grid grid-cols-2 gap-2.5">
+                {/* 6-Cell Telemetry Grid */}
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                  {/* Card 1: Speed (Current & Max) */}
                   <div className="rounded-lg border border-border bg-muted/40 p-2.5">
-                    <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase text-muted-foreground">
-                      <Navigation className="h-3 w-3 text-sky-600 dark:text-sky-400" />
-                      Max Speed
+                    <div className="flex items-center justify-between text-[10px] font-semibold uppercase text-muted-foreground">
+                      <span className="flex items-center gap-1.5">
+                        <Navigation className="h-3 w-3 text-sky-600 dark:text-sky-400" />
+                        Speed
+                      </span>
+                      {currentShip.is_live && (
+                        <span className="text-[9px] font-mono text-emerald-500 font-bold uppercase tracking-wider">
+                          Live
+                        </span>
+                      )}
                     </div>
-                    <div className="mt-1 font-mono text-sm font-bold text-sky-600 dark:text-sky-400">
-                      {Number(currentShip.max_sog_knots).toFixed(1)} knots
+                    <div className="mt-1 flex items-baseline justify-between gap-1 font-mono">
+                      <div>
+                        <div className="text-[9px] text-muted-foreground uppercase font-sans font-medium">
+                          Current
+                        </div>
+                        <div className="text-sm font-bold text-sky-600 dark:text-sky-400">
+                          {currentShip.is_live && currentShip.sog !== null && currentShip.sog !== undefined
+                            ? `${Number(currentShip.sog).toFixed(1)} kn`
+                            : "—"}
+                        </div>
+                      </div>
+                      <div className="text-right">
+                        <div className="text-[9px] text-muted-foreground uppercase font-sans font-medium">
+                          Max
+                        </div>
+                        <div className="text-sm font-bold text-foreground">
+                          {Number(currentShip.max_sog_knots).toFixed(1)} kn
+                        </div>
+                      </div>
                     </div>
                   </div>
 
+                  {/* Card 2: Closest Distance */}
                   <div className="rounded-lg border border-border bg-muted/40 p-2.5">
                     <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase text-muted-foreground">
                       <MapPin className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />
@@ -1061,16 +1132,18 @@ export const DailyReportModal: React.FC<DailyReportModalProps> = ({
                     </div>
                   </div>
 
+                  {/* Card 3: Vessel Length */}
                   <div className="rounded-lg border border-border bg-muted/40 p-2.5">
                     <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase text-muted-foreground">
                       <Ruler className="h-3 w-3 text-purple-600 dark:text-purple-400" />
                       Vessel Length
                     </div>
                     <div className="mt-1 font-mono text-sm font-bold text-foreground">
-                      {currentShip.ship_length} meters
+                      {currentShip.ship_length ? `${currentShip.ship_length} meters` : "—"}
                     </div>
                   </div>
 
+                  {/* Card 4: Transit Duration */}
                   <div className="rounded-lg border border-border bg-muted/40 p-2.5">
                     <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase text-muted-foreground">
                       <Clock className="h-3 w-3 text-amber-600 dark:text-amber-400" />
@@ -1080,31 +1153,38 @@ export const DailyReportModal: React.FC<DailyReportModalProps> = ({
                       {formatDuration(currentShip.duration_seconds)}
                     </div>
                   </div>
-                </div>
 
-                <div className="rounded-lg border border-border/80 bg-muted/20 p-2.5 font-mono text-xs text-muted-foreground space-y-1">
-                  <div className="flex justify-between">
-                    <span>Entered Zone:</span>
-                    <span className="text-foreground">
-                      {formatShortTime(currentShip.start_time)}
-                    </span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span>Exited Zone:</span>
-                    <span className="text-foreground">
-                      {currentShip.is_live
-                        ? "Still Live"
-                        : `${formatShortTime(currentShip.end_time)}`}
-                    </span>
-                  </div>
-                  {currentShip.destination && (
-                    <div className="flex justify-between">
-                      <span>Destination:</span>
-                      <span className="text-foreground">
-                        {currentShip.destination}
-                      </span>
+                  {/* Card 5: Destination */}
+                  <div className="rounded-lg border border-border bg-muted/40 p-2.5 min-w-0">
+                    <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase text-muted-foreground">
+                      <Compass className="h-3 w-3 text-indigo-600 dark:text-indigo-400" />
+                      Destination
                     </div>
-                  )}
+                    <div
+                      className="mt-1 font-mono text-sm font-bold text-foreground truncate"
+                      title={currentShip.destination || "Not broadcast"}
+                    >
+                      {currentShip.destination || "Not broadcast"}
+                    </div>
+                  </div>
+
+                  {/* Card 6: Exited Zone */}
+                  <div className="rounded-lg border border-border bg-muted/40 p-2.5 min-w-0">
+                    <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase text-muted-foreground">
+                      <LogOut className="h-3 w-3 text-rose-600 dark:text-rose-400" />
+                      Exited Zone
+                    </div>
+                    <div className="mt-1 font-mono text-sm font-bold text-foreground truncate">
+                      {currentShip.is_live ? (
+                        <span className="text-emerald-500 flex items-center gap-1 font-sans">
+                          <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
+                          Live
+                        </span>
+                      ) : (
+                        formatShortTime(currentShip.end_time)
+                      )}
+                    </div>
+                  </div>
                 </div>
               </div>
             </div>

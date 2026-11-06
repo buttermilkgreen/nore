@@ -17,6 +17,11 @@ NAV_STATUS_MAP: Final[dict[int, str]] = {
     6: "Aground",
     7: "Engaged in fishing",
     8: "Under way sailing",
+    9: "Reserved for HSC",
+    10: "Reserved for WIG",
+    11: "Power-driven vessel towing astern (regional use)",
+    12: "Power-driven vessel pushing ahead or towing alongside (regional use)",
+    13: "Reserved for future use",
     14: "AIS-SART active",
     15: "Not defined",
 }
@@ -32,6 +37,10 @@ ICON_MAP: Final[dict[int, str]] = {
     6: "mdi:lifebuoy",
     7: "mdi:fish",
     8: "mdi:sail-boat",
+    9: "mdi:ferry",
+    10: "mdi:ferry",
+    11: "mdi:ferry",
+    12: "mdi:ferry",
     14: "mdi:lifebuoy",
 }
 

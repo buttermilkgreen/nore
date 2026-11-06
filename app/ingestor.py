@@ -408,6 +408,9 @@ class _UDPStreamProtocol(asyncio.DatagramProtocol):
         self.manager.schedule_payload(data, source=f"UDP:{addr[0]}")
 
 
+MAX_PENDING_PAYLOAD_TASKS = 500
+
+
 class IngestionManager:
     """Orchestrates background MQTT, UDP, and TCP ingestion tasks."""
 
@@ -417,6 +420,9 @@ class IngestionManager:
         self.tracker = tracker
         self._shutdown = False
         self._tasks: list[asyncio.Task[Any]] = []
+        self._payload_tasks: set[asyncio.Task[Any]] = set()
+        self._tcp_client_tasks: set[asyncio.Task[Any]] = set()
+        self._tcp_writers: set[asyncio.StreamWriter] = set()
         self._udp_transport: asyncio.BaseTransport | None = None
         self._tcp_server: asyncio.AbstractServer | None = None
         self.active_listeners: list[str] = []
@@ -425,8 +431,24 @@ class IngestionManager:
         """Parse and dispatch a payload to the tracker asynchronously."""
         if self._shutdown:
             return
+        if len(self._payload_tasks) >= MAX_PENDING_PAYLOAD_TASKS:
+            _LOGGER.debug(
+                "Dropping incoming %s payload: pending queue saturated (%d tasks)",
+                source,
+                len(self._payload_tasks),
+            )
+            return
         task = asyncio.create_task(self.ingest_raw_payload(raw_payload, source=source))
-        task.add_done_callback(lambda t: t.exception() if not t.cancelled() else None)
+        self._payload_tasks.add(task)
+
+        def _on_done(t: asyncio.Task[Any]) -> None:
+            self._payload_tasks.discard(t)
+            if not t.cancelled():
+                exc = t.exception()
+                if exc is not None:
+                    _LOGGER.warning("Error processing %s AIS payload: %s", source, exc)
+
+        task.add_done_callback(_on_done)
 
     async def ingest_raw_payload(
         self, raw_payload: str | bytes, source: str = "stream"
@@ -478,12 +500,26 @@ class IngestionManager:
             await self._tcp_server.wait_closed()
             self._tcp_server = None
 
-        for task in self._tasks:
+        for writer in list(self._tcp_writers):
+            try:
+                writer.close()
+            except Exception:  # noqa: BLE001
+                pass
+        self._tcp_writers.clear()
+
+        all_pending: list[asyncio.Task[Any]] = [
+            *self._tasks,
+            *self._tcp_client_tasks,
+            *self._payload_tasks,
+        ]
+        for task in all_pending:
             if not task.done():
                 task.cancel()
-        if self._tasks:
-            await asyncio.gather(*self._tasks, return_exceptions=True)
+        if all_pending:
+            await asyncio.gather(*all_pending, return_exceptions=True)
         self._tasks.clear()
+        self._tcp_client_tasks.clear()
+        self._payload_tasks.clear()
 
     def _refresh_status_summary(self, mqtt_note: str | None = None) -> None:
         """Update tracker ingestion status text for API & UI."""
@@ -538,6 +574,10 @@ class IngestionManager:
         """Read newline-delimited JSON messages from an incoming TCP connection."""
         peer = writer.get_extra_info("peername")
         _LOGGER.info("TCP AIS source connected from %s", peer)
+        current_task = asyncio.current_task()
+        if current_task is not None:
+            self._tcp_client_tasks.add(current_task)
+        self._tcp_writers.add(writer)
         try:
             while not self._shutdown:
                 line = await reader.readline()
@@ -549,9 +589,12 @@ class IngestionManager:
         except Exception as err:  # noqa: BLE001
             _LOGGER.debug("TCP client stream ended (%s): %s", peer, err)
         finally:
+            self._tcp_writers.discard(writer)
+            if current_task is not None:
+                self._tcp_client_tasks.discard(current_task)
             writer.close()
             try:
-                await writer.wait_closed()
+                await asyncio.wait_for(writer.wait_closed(), timeout=2.0)
             except Exception:  # noqa: BLE001
                 pass
 
@@ -561,6 +604,7 @@ class IngestionManager:
         port = self.settings.effective_tcp_port
         delay = 5
         while not self._shutdown:
+            writer: asyncio.StreamWriter | None = None
             try:
                 _LOGGER.info(
                     "Connecting to outbound TCP AIS stream at %s:%d...", host, port
@@ -573,7 +617,6 @@ class IngestionManager:
                     if not line:
                         break
                     await self.ingest_raw_payload(line, source=f"TCP:{host}:{port}")
-                writer.close()
             except asyncio.CancelledError:
                 raise
             except Exception as err:  # noqa: BLE001
@@ -581,8 +624,16 @@ class IngestionManager:
                     "TCP outbound connection to %s:%d failed: %s", host, port, err
                 )
                 self._refresh_status_summary(f"TCP Reconnecting ({host}:{port})")
-            await asyncio.sleep(delay)
-            delay = min(delay * 2, 60)
+            finally:
+                if writer is not None:
+                    writer.close()
+                    try:
+                        await asyncio.wait_for(writer.wait_closed(), timeout=2.0)
+                    except Exception:  # noqa: BLE001
+                        pass
+            if not self._shutdown:
+                await asyncio.sleep(delay)
+                delay = min(delay * 2, 60)
 
     async def _discover_mqtt_broker(self) -> str | None:
         """Resolve MQTT broker host, auto-probing Home Assistant Mosquitto when MQTT_HOST=auto."""

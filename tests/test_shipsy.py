@@ -5,6 +5,7 @@ import asyncio
 from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
+import sqlite3
 import tempfile
 import unittest
 
@@ -476,6 +477,42 @@ class TestShipsyCore(unittest.IsolatedAsyncioTestCase):
                     [s["vessel_name"] for s in report_3["ships"]],
                     ["BULK CARRIER", "NOON TANKER", "MEGA CONTAINER"],
                 )
+            finally:
+                await db.close()
+
+    async def test_daily_report_live_vessel_current_sog(self) -> None:
+        """Verify Daily Ship Report includes live vessel current sog alongside max_sog_knots."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_file = Path(tmpdir) / "daily_report_sog.db"
+            db = Database(str(db_file))
+            await db.connect()
+            try:
+                active_sessions = [
+                    {
+                        "mmsi": 235999888,
+                        "vessel_name": "LIVE RUNNER",
+                        "vessel_type": "Cargo Ship",
+                        "vessel_class": "Class A",
+                        "first_seen": "2026-10-18T10:00:00Z",
+                        "last_seen": "2026-10-18T10:15:00Z",
+                        "duration_seconds": 900,
+                        "sog": 14.2,
+                        "max_sog_knots": 18.5,
+                        "min_distance_km": 1.2,
+                        "ship_length": 220,
+                        "was_moored": False,
+                    }
+                ]
+                report = await db.get_daily_report(
+                    active_sessions=active_sessions,
+                    target_date="2026-10-18",
+                )
+                self.assertEqual(len(report["ships"]), 1)
+                live_ship = report["ships"][0]
+                self.assertEqual(live_ship["mmsi"], 235999888)
+                self.assertTrue(live_ship["is_live"])
+                self.assertEqual(live_ship["sog"], 14.2)
+                self.assertEqual(live_ship["max_sog_knots"], 18.5)
             finally:
                 await db.close()
 
@@ -1082,6 +1119,27 @@ class TestShipsyCore(unittest.IsolatedAsyncioTestCase):
 
                 # 3. Check alias
                 self.assertEqual(lb["cpa_leaderboard"], cpa)
+
+                # 4. Time in Zone Leaderboard: Big Cargo (3600s) > Medium Tanker (2700s) > Mega Ship (2400s) > Close Tug (1200s)
+                tiz = lb["time_in_zone"]
+                self.assertEqual(len(tiz), 4)
+                self.assertEqual(tiz[0]["mmsi"], 100)
+                self.assertEqual(tiz[0]["vessel_name"], "BIG CARGO")
+                self.assertEqual(tiz[0]["duration_seconds"], 3600)
+                self.assertEqual(tiz[0]["transit_count"], 2)
+                self.assertEqual(tiz[1]["mmsi"], 200)
+                self.assertEqual(tiz[1]["vessel_name"], "MEDIUM TANKER")
+                self.assertEqual(tiz[1]["duration_seconds"], 2700)
+                self.assertEqual(tiz[1]["transit_count"], 1)
+                self.assertEqual(tiz[2]["mmsi"], 300)
+                self.assertEqual(tiz[2]["vessel_name"], "MEGA SHIP")
+                self.assertEqual(tiz[2]["duration_seconds"], 2400)
+                self.assertEqual(tiz[2]["transit_count"], 1)
+                self.assertEqual(tiz[3]["mmsi"], 400)
+                self.assertEqual(tiz[3]["vessel_name"], "CLOSE TUG")
+                self.assertEqual(tiz[3]["duration_seconds"], 1200)
+                self.assertEqual(tiz[3]["transit_count"], 1)
+                self.assertEqual(lb["time_in_zone_leaderboard"], tiz)
             finally:
                 await db.close()
 
@@ -2148,6 +2206,48 @@ class TestShipsyCore(unittest.IsolatedAsyncioTestCase):
         self.assertGreater(feet_data["current_height"], feet_data["current_height_m"])
         self.assertGreaterEqual(len(feet_data["curve"]), 90)
 
+    async def test_tide_upcoming_times_and_midnight_formatting(self) -> None:
+        """Verify high/low tide predictions prioritize next upcoming events and format midnight with leading zeros."""
+        tm = TideManager()
+        now_utc = datetime.now(timezone.utc)
+        # Create synthetic events:
+        # 1. Past high tide (2 hours ago)
+        # 2. Past low tide (1 hour ago)
+        # 3. Next upcoming high tide (3 hours from now)
+        # 4. Next upcoming low tide at midnight (00:23 tomorrow)
+        past_h_dt = now_utc - timedelta(hours=2)
+        past_l_dt = now_utc - timedelta(hours=1)
+        next_h_dt = now_utc + timedelta(hours=3)
+        tomorrow_date = (now_utc + timedelta(days=1)).date()
+        midnight_l_dt = datetime(tomorrow_date.year, tomorrow_date.month, tomorrow_date.day, 0, 23, 0, tzinfo=timezone.utc)
+
+        raw_data = {
+            "station_id": "test_st",
+            "station_name": "Test Station",
+            "source": "test",
+            "source_label": "Test Forecast",
+            "events": [
+                {"type": "H", "dt_utc": past_h_dt, "height_m": 8.5},
+                {"type": "L", "dt_utc": past_l_dt, "height_m": 1.2},
+                {"type": "H", "dt_utc": next_h_dt, "height_m": 7.9},
+                {"type": "L", "dt_utc": midnight_l_dt, "height_m": 0.8},
+            ],
+            "series": [],
+        }
+
+        formatted = tm._format_for_window(raw_data, tz_name="UTC")
+
+        # Must not show past high (8.5m) or past low (1.2m)
+        self.assertIsNotNone(formatted["next_high"])
+        self.assertIsNotNone(formatted["next_low"])
+        self.assertEqual(formatted["next_high"]["height_m"], 7.9)
+        self.assertEqual(formatted["next_high"]["time"], next_h_dt.strftime("%H:%M"))
+
+        # Midnight event must read as '00:23' with leading zero for hour
+        self.assertEqual(formatted["next_low"]["height_m"], 0.8)
+        self.assertEqual(formatted["next_low"]["time"], "00:23")
+        self.assertTrue(formatted["next_low"]["is_tomorrow"])
+
     async def test_tide_candidate_stations(self) -> None:
         """Verify list_candidate_stations lists nearest ports sorted by distance."""
         tm = TideManager()
@@ -2587,6 +2687,392 @@ class TestShipsyCore(unittest.IsolatedAsyncioTestCase):
                 for s in report_disabled["ships"]:
                     self.assertEqual(s.get("awards"), [])
             finally:
+                await db.close()
+
+    async def test_resilient_restart_recovery_prevents_duplicates(self) -> None:
+        """Verify that restarting Shipsy while vessels are active does NOT duplicate transits."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = str(Path(tmpdir) / "test_restart.db")
+            db = Database(db_path)
+            await db.connect()
+            try:
+                settings = Settings(
+                    DB_PATH=db_path,
+                    GEOFENCE_MODE="RADIUS",
+                    HOME_LAT=51.0500,
+                    HOME_LON=1.5000,
+                    RADIUS_KM=15.0,
+                    SESSION_TIMEOUT_MINUTES=10.0,
+                )
+                geo = Geofence(settings)
+                tracker = TransitTracker(settings, db, geo)
+
+                # 1. Ship arrives inside geofence
+                msg1 = {
+                    "mmsi": 235123456,
+                    "vessel_name": "RESOLUTE TITAN",
+                    "vessel_type": "Cargo Ship",
+                    "vessel_class": "Class A",
+                    "latitude": 51.0510,
+                    "longitude": 1.5010,
+                    "sog": 12.5,
+                    "cog": 88.0,
+                }
+                res1 = await tracker.process_normalized_message(msg1)
+                self.assertEqual(res1, "entered")
+                self.assertEqual(len(tracker.active_transits), 1)
+
+                counts_before = await db.get_counts()
+                self.assertEqual(counts_before["all_time"], 1)
+
+                # 2. Simulate shutdown: flush active transits
+                flushed = await tracker.flush_all_active(reason="shutdown")
+                self.assertEqual(flushed, 1)
+                self.assertEqual(len(tracker.active_transits), 0)
+
+                # Row in DB is still 1
+                counts_at_shutdown = await db.get_counts()
+                self.assertEqual(counts_at_shutdown["all_time"], 1)
+
+                # 3. Simulate startup of new tracker instance
+                tracker2 = TransitTracker(settings, db, geo)
+                restored = await tracker2.restore_active_sessions()
+                self.assertEqual(restored, 1)
+                self.assertIn(235123456, tracker2.active_transits)
+                session = tracker2.active_transits[235123456]
+                self.assertEqual(session.vessel_name, "RESOLUTE TITAN")
+                self.assertEqual(session.max_sog, 12.5)
+
+                # 4. Next AIS packet arrives for the same vessel post-restart
+                msg2 = {
+                    "mmsi": 235123456,
+                    "vessel_name": "RESOLUTE TITAN",
+                    "vessel_type": "Cargo Ship",
+                    "vessel_class": "Class A",
+                    "latitude": 51.0520,
+                    "longitude": 1.5020,
+                    "sog": 14.2,
+                    "cog": 90.0,
+                }
+                res2 = await tracker2.process_normalized_message(msg2)
+                self.assertEqual(res2, "updated")
+
+                # Verify all-time count did NOT increment from 1 to 2!
+                counts_after = await db.get_counts()
+                self.assertEqual(counts_after["all_time"], 1)
+
+                # And max SOG was updated on the existing record
+                self.assertEqual(tracker2.active_transits[235123456].max_sog, 14.2)
+            finally:
+                await db.close()
+
+    async def test_crash_recovery_and_resumption_stitch(self) -> None:
+        """Verify that an ungraceful crash / dropout seamlessly resumes via find_resumable_transit."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = str(Path(tmpdir) / "test_crash.db")
+            db = Database(db_path)
+            await db.connect()
+            try:
+                settings = Settings(
+                    DB_PATH=db_path,
+                    GEOFENCE_MODE="RADIUS",
+                    HOME_LAT=51.0500,
+                    HOME_LON=1.5000,
+                    RADIUS_KM=15.0,
+                    SESSION_TIMEOUT_MINUTES=10.0,
+                )
+                geo = Geofence(settings)
+                tracker = TransitTracker(settings, db, geo)
+
+                # 1. Vessel entered
+                await tracker.process_normalized_message({
+                    "mmsi": 235999000,
+                    "vessel_name": "CELTIC VOYAGER",
+                    "latitude": 51.0505,
+                    "longitude": 1.5005,
+                    "sog": 10.0,
+                })
+                self.assertEqual(len(tracker.active_transits), 1)
+
+                # 2. Simulate ungraceful crash where memory is cleared but DB had is_active = 1
+                tracker.active_transits.clear()
+
+                # 3. Next message arrives without restore_active_sessions running
+                res = await tracker.process_normalized_message({
+                    "mmsi": 235999000,
+                    "vessel_name": "CELTIC VOYAGER",
+                    "latitude": 51.0510,
+                    "longitude": 1.5010,
+                    "sog": 11.5,
+                })
+                self.assertEqual(res, "resumed")
+                self.assertEqual(len(tracker.active_transits), 1)
+
+                counts = await db.get_counts()
+                self.assertEqual(counts["all_time"], 1)
+            finally:
+                await db.close()
+
+    async def test_cull_and_merge_duplicates(self) -> None:
+        """Verify that cull_and_merge_duplicates accurately merges split restart duplicates."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = str(Path(tmpdir) / "test_cull.db")
+            db = Database(db_path)
+            await db.connect()
+            try:
+                # Seed two split transit halves for the same vessel (e.g. from a manual restart)
+                t1 = {
+                    "mmsi": 235014455,
+                    "vessel_name": "SVITZER BRISTOL",
+                    "vessel_type": "Tug",
+                    "vessel_class": "Class A",
+                    "start_time": "2026-11-05T13:40:00Z",
+                    "end_time": "2026-11-05T13:58:00Z",
+                    "duration_seconds": 1080,
+                    "max_sog_knots": 8.5,
+                    "min_distance_km": 2.1,
+                    "was_moored": 0,
+                    "moored_duration_seconds": 0,
+                }
+                t2 = {
+                    "mmsi": 235014455,
+                    "vessel_name": "SVITZER BRISTOL",
+                    "vessel_type": "Tug",
+                    "vessel_class": "Class A",
+                    "start_time": "2026-11-05T13:58:15Z",  # 15 seconds later (restart split)
+                    "end_time": "2026-11-05T14:15:00Z",
+                    "duration_seconds": 1005,
+                    "max_sog_knots": 10.2,  # Faster in second half
+                    "min_distance_km": 1.4,  # Closer in second half
+                    "was_moored": 0,
+                    "moored_duration_seconds": 0,
+                }
+                # And a separate legitimate transit 5 hours later
+                t3 = {
+                    "mmsi": 235014455,
+                    "vessel_name": "SVITZER BRISTOL",
+                    "vessel_type": "Tug",
+                    "vessel_class": "Class A",
+                    "start_time": "2026-11-05T19:00:00Z",
+                    "end_time": "2026-11-05T19:25:00Z",
+                    "duration_seconds": 1500,
+                    "max_sog_knots": 9.0,
+                    "min_distance_km": 3.0,
+                    "was_moored": 0,
+                    "moored_duration_seconds": 0,
+                }
+                # And an unrelated vessel
+                t4 = {
+                    "mmsi": 235067788,
+                    "vessel_name": "CELTIC PIONEER",
+                    "vessel_type": "Tanker",
+                    "vessel_class": "Class A",
+                    "start_time": "2026-11-05T13:30:00Z",
+                    "end_time": "2026-11-05T14:00:00Z",
+                    "duration_seconds": 1800,
+                    "max_sog_knots": 12.0,
+                    "min_distance_km": 4.5,
+                    "was_moored": 0,
+                    "moored_duration_seconds": 0,
+                }
+                id1 = await db.insert_transit(t1)
+                id2 = await db.insert_transit(t2)
+                id3 = await db.insert_transit(t3)
+                id4 = await db.insert_transit(t4)
+
+                counts = await db.get_counts()
+                self.assertEqual(counts["all_time"], 4)
+
+                # 1. Dry run preview
+                preview = await db.cull_and_merge_duplicates(max_gap_seconds=900.0, dry_run=True)
+                self.assertEqual(preview["duplicates_found"], 1)
+                self.assertEqual(preview["total_records_before"], 4)
+                self.assertEqual(preview["total_records_after"], 3)
+                self.assertEqual(preview["details"][0]["kept_id"], id1)
+                self.assertEqual(preview["details"][0]["culled_id"], id2)
+
+                # Database records untouched after preview
+                self.assertEqual((await db.get_counts())["all_time"], 4)
+
+                # 2. Execute culling
+                result = await db.cull_and_merge_duplicates(max_gap_seconds=900.0, dry_run=False)
+                self.assertEqual(result["duplicates_found"], 1)
+                self.assertEqual(result["merged_transits"], 1)
+
+                # Database count reduced from 4 to 3
+                counts_after = await db.get_counts()
+                self.assertEqual(counts_after["all_time"], 3)
+
+                # Verify merged record has continuous span & best metrics
+                cur = await db.conn.execute("SELECT * FROM transits WHERE id = ?", (id1,))
+                merged = dict(await cur.fetchone())
+                self.assertEqual(merged["start_time"], "2026-11-05T13:40:00Z")
+                self.assertEqual(merged["end_time"], "2026-11-05T14:15:00Z")
+                self.assertEqual(merged["max_sog_knots"], 10.2)
+                self.assertEqual(merged["min_distance_km"], 1.4)
+                self.assertEqual(merged["duration_seconds"], 2100)
+
+                # Verify culled duplicate row is gone
+                cur2 = await db.conn.execute("SELECT * FROM transits WHERE id = ?", (id2,))
+                self.assertIsNone(await cur2.fetchone())
+
+                # Verify legitimate evening transit and unrelated vessel are intact
+                cur3 = await db.conn.execute("SELECT * FROM transits WHERE id = ?", (id3,))
+                self.assertIsNotNone(await cur3.fetchone())
+                cur4 = await db.conn.execute("SELECT * FROM transits WHERE id = ?", (id4,))
+                self.assertIsNotNone(await cur4.fetchone())
+            finally:
+                await db.close()
+
+    async def test_migration_legacy_database_without_is_active(self) -> None:
+        """Verify that connecting to an existing database lacking is_active/track_json migrates cleanly."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_file = Path(tmpdir) / "legacy_shipsy.db"
+            # Manually bootstrap legacy schema without is_active or track_json
+            legacy_conn = sqlite3.connect(str(db_file))
+            legacy_conn.executescript(
+                """
+                CREATE TABLE transits (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    mmsi INTEGER NOT NULL,
+                    vessel_name TEXT,
+                    vessel_type TEXT,
+                    vessel_class TEXT,
+                    call_sign TEXT,
+                    imo_number TEXT,
+                    ship_length INTEGER,
+                    destination TEXT,
+                    start_time TEXT NOT NULL,
+                    end_time TEXT NOT NULL,
+                    duration_seconds INTEGER NOT NULL,
+                    max_sog_knots REAL,
+                    min_distance_km REAL,
+                    was_moored INTEGER NOT NULL DEFAULT 0,
+                    moored_duration_seconds INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE INDEX idx_transits_mmsi ON transits(mmsi);
+                CREATE INDEX idx_transits_start_time ON transits(start_time);
+                CREATE INDEX idx_transits_end_time ON transits(end_time);
+                """
+            )
+            legacy_conn.close()
+
+            db = Database(str(db_file))
+            try:
+                # Should not raise sqlite3.OperationalError: no such column: is_active
+                await db.connect()
+
+                # Verify columns now exist
+                cur = await db.conn.execute("PRAGMA table_info(transits)")
+                columns = {row[1] for row in await cur.fetchall()}
+                self.assertIn("is_active", columns)
+                self.assertIn("track_json", columns)
+
+                # Verify index exists
+                cur = await db.conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='index' AND name='idx_transits_active'"
+                )
+                self.assertIsNotNone(await cur.fetchone())
+            finally:
+                await db.close()
+
+    def test_nav_status_mapping(self) -> None:
+        """Verify ITU-R M.1371 nav status mapping including regional towing statuses."""
+        from app.ais_constants import NAV_STATUS_MAP
+        self.assertEqual(NAV_STATUS_MAP[0], "Under way using engine")
+        self.assertEqual(NAV_STATUS_MAP[1], "At anchor")
+        self.assertEqual(NAV_STATUS_MAP[11], "Power-driven vessel towing astern (regional use)")
+        self.assertEqual(NAV_STATUS_MAP[12], "Power-driven vessel pushing ahead or towing alongside (regional use)")
+        self.assertEqual(NAV_STATUS_MAP[15], "Not defined")
+
+    async def test_audit_remediations_concurrency_and_teardown(self) -> None:
+        """Verify bounded MMSI caches, track copy isolation, and clean teardown of idle TCP & UDP tasks."""
+        from app.photos import _BoundedIntSet
+
+        # 1. Bounded MMSI set evicts oldest items in LRU order
+        bset = _BoundedIntSet(maxsize=3)
+        bset.add(100)
+        bset.add(200)
+        bset.add(300)
+        bset.add(100)  # touch 100 so 200 becomes oldest
+        bset.add(400)
+        self.assertEqual(len(bset), 3)
+        self.assertNotIn(200, bset)
+        self.assertIn(100, bset)
+        self.assertIn(300, bset)
+        self.assertIn(400, bset)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_file = Path(tmpdir) / "audit_test.db"
+            settings = Settings(
+                INGEST_MODE="MQTT",
+                MQTT_HOST="disabled",
+                DB_PATH=str(db_file),
+                GEOFENCE_MODE="RADIUS",
+                HOME_LAT=51.0500,
+                HOME_LON=1.5000,
+                RADIUS_KM=15.0,
+            )
+            db = Database(settings.db_path)
+            await db.connect()
+            geo = Geofence(settings)
+            tracker = TransitTracker(settings, db, geo)
+            ingestor = IngestionManager(settings, tracker)
+
+            try:
+                # 2. Schedule UDP payload and verify task is anchored then cleaned up
+                payload = json.dumps(
+                    {
+                        "mmsi": 235123456,
+                        "shipname": "AUDIT SHIP",
+                        "shiptype": 70,
+                        "lat": 51.051,
+                        "lon": 1.501,
+                        "speed": 10.5,
+                        "course": 90.0,
+                    }
+                )
+                ingestor.schedule_payload(payload, source="UDP:test")
+                self.assertGreaterEqual(len(ingestor._payload_tasks), 1)
+                await asyncio.sleep(0.05)
+                self.assertEqual(len(ingestor._payload_tasks), 0)
+
+                # 3. Verify track list in to_live_dict() is an isolated copy
+                session = tracker.active_transits[235123456]
+                live_dict = session.to_live_dict()
+                original_track_len = len(live_dict["track"])
+                session.track.append([51.06, 1.52])
+                self.assertEqual(len(live_dict["track"]), original_track_len)
+
+                # 4. Verify idle TCP client stream is tracked and cleanly cancelled by ingestor.stop()
+                idle_reader = asyncio.StreamReader()
+                closed_flag = False
+
+                class _IdleWriter:
+                    def get_extra_info(self, name: str) -> str:
+                        return "127.0.0.1:5999"
+
+                    def close(self) -> None:
+                        nonlocal closed_flag
+                        closed_flag = True
+
+                    async def wait_closed(self) -> None:
+                        pass
+
+                client_task = asyncio.create_task(
+                    ingestor._handle_tcp_client_stream(idle_reader, _IdleWriter())  # type: ignore[arg-type]
+                )
+                await asyncio.sleep(0.02)
+                self.assertEqual(len(ingestor._tcp_client_tasks), 1)
+                self.assertEqual(len(ingestor._tcp_writers), 1)
+
+                await ingestor.stop()
+                self.assertTrue(closed_flag)
+                self.assertEqual(len(ingestor._tcp_client_tasks), 0)
+                self.assertEqual(len(ingestor._tcp_writers), 0)
+                self.assertTrue(client_task.done())
+            finally:
+                await ingestor.stop()
                 await db.close()
 
 

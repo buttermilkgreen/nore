@@ -1,6 +1,7 @@
 """SQLite persistence layer for vessel transits and concurrency peaks."""
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta, timezone
 import logging
 import os
@@ -37,7 +38,9 @@ CREATE TABLE IF NOT EXISTS transits (
     max_sog_knots REAL,
     min_distance_km REAL,
     was_moored INTEGER NOT NULL DEFAULT 0,
-    moored_duration_seconds INTEGER NOT NULL DEFAULT 0
+    moored_duration_seconds INTEGER NOT NULL DEFAULT 0,
+    is_active INTEGER NOT NULL DEFAULT 0,
+    track_json TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_transits_mmsi ON transits(mmsi);
@@ -122,6 +125,7 @@ class Database:
         """Initialize the database manager."""
         self.db_path = self._resolve_writable_path(db_path)
         self._conn: Any = None
+        self._write_lock = asyncio.Lock()
 
     @staticmethod
     def _resolve_writable_path(requested_path: str) -> str:
@@ -154,15 +158,23 @@ class Database:
         await self._conn.execute("PRAGMA journal_mode=WAL;")
         await self._conn.execute("PRAGMA synchronous=NORMAL;")
         await self._conn.executescript(SCHEMA_SQL)
-        # Ensure new columns exist on existing vessel_photos tables
+        # Ensure new columns exist on existing tables
         for col_sql in (
             "ALTER TABLE vessel_photos ADD COLUMN source_url TEXT;",
             "ALTER TABLE vessel_photos ADD COLUMN image_hash TEXT;",
+            "ALTER TABLE transits ADD COLUMN is_active INTEGER NOT NULL DEFAULT 0;",
+            "ALTER TABLE transits ADD COLUMN track_json TEXT;",
         ):
             try:
                 await self._conn.execute(col_sql)
             except Exception:  # noqa: BLE001
                 pass
+        try:
+            await self._conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_transits_active ON transits(is_active, end_time);"
+            )
+        except Exception:  # noqa: BLE001
+            pass
         await self._conn.execute(
             """
             UPDATE transits
@@ -211,95 +223,361 @@ class Database:
         """Insert a completed vessel transit row into the database."""
         raw_vtype = transit.get("vessel_type")
         normalized_vtype = normalize_vessel_type(raw_vtype) if raw_vtype else None
-        cursor = await self.conn.execute(
-            """
-            INSERT INTO transits (
-                mmsi,
-                vessel_name,
-                vessel_type,
-                vessel_class,
-                call_sign,
-                imo_number,
-                ship_length,
-                destination,
-                start_time,
-                end_time,
-                duration_seconds,
-                max_sog_knots,
-                min_distance_km,
-                was_moored,
-                moored_duration_seconds
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                int(transit["mmsi"]),
-                transit.get("vessel_name"),
-                normalized_vtype,
-                transit.get("vessel_class"),
-                transit.get("call_sign"),
-                transit.get("imo_number"),
-                transit.get("ship_length"),
-                transit.get("destination"),
-                transit["start_time"],
-                transit["end_time"],
-                int(transit["duration_seconds"]),
-                round(float(transit["max_sog_knots"]), 2)
-                if transit.get("max_sog_knots") is not None
-                else 0.0,
-                round(float(transit["min_distance_km"]), 3)
-                if transit.get("min_distance_km") is not None
-                else None,
-                1 if transit.get("was_moored") else 0,
-                int(round(float(transit.get("moored_duration_seconds", 0)))),
-            ),
-        )
-        await self.conn.commit()
-        return cursor.lastrowid or 0
+        async with self._write_lock:
+            cursor = await self.conn.execute(
+                """
+                INSERT INTO transits (
+                    mmsi,
+                    vessel_name,
+                    vessel_type,
+                    vessel_class,
+                    call_sign,
+                    imo_number,
+                    ship_length,
+                    destination,
+                    start_time,
+                    end_time,
+                    duration_seconds,
+                    max_sog_knots,
+                    min_distance_km,
+                    was_moored,
+                    moored_duration_seconds,
+                    is_active,
+                    track_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    int(transit["mmsi"]),
+                    transit.get("vessel_name"),
+                    normalized_vtype,
+                    transit.get("vessel_class"),
+                    transit.get("call_sign"),
+                    transit.get("imo_number"),
+                    transit.get("ship_length"),
+                    transit.get("destination"),
+                    transit["start_time"],
+                    transit["end_time"],
+                    int(transit["duration_seconds"]),
+                    round(float(transit["max_sog_knots"]), 2)
+                    if transit.get("max_sog_knots") is not None
+                    else 0.0,
+                    round(float(transit["min_distance_km"]), 3)
+                    if transit.get("min_distance_km") is not None
+                    else None,
+                    1 if transit.get("was_moored") else 0,
+                    int(round(float(transit.get("moored_duration_seconds", 0)))),
+                    int(transit.get("is_active", 0)),
+                    transit.get("track_json"),
+                ),
+            )
+            await self.conn.commit()
+            return cursor.lastrowid or 0
 
     async def update_transit(self, row_id: int, transit: dict[str, Any]) -> None:
         """Update an existing vessel transit row in the database."""
         raw_vtype = transit.get("vessel_type")
         normalized_vtype = normalize_vessel_type(raw_vtype) if raw_vtype else None
-        await self.conn.execute(
+        is_active_val = transit.get("is_active")
+        track_json_val = transit.get("track_json")
+        async with self._write_lock:
+            await self.conn.execute(
+                """
+                UPDATE transits SET
+                    vessel_name = COALESCE(?, vessel_name),
+                    vessel_type = COALESCE(?, vessel_type),
+                    vessel_class = COALESCE(?, vessel_class),
+                    call_sign = COALESCE(?, call_sign),
+                    imo_number = COALESCE(?, imo_number),
+                    ship_length = COALESCE(?, ship_length),
+                    destination = COALESCE(?, destination),
+                    end_time = ?,
+                    duration_seconds = ?,
+                    max_sog_knots = ?,
+                    min_distance_km = ?,
+                    was_moored = ?,
+                    moored_duration_seconds = ?,
+                    is_active = COALESCE(?, is_active),
+                    track_json = COALESCE(?, track_json)
+                WHERE id = ?
+                """,
+                (
+                    transit.get("vessel_name"),
+                    normalized_vtype,
+                    transit.get("vessel_class"),
+                    transit.get("call_sign"),
+                    transit.get("imo_number"),
+                    transit.get("ship_length"),
+                    transit.get("destination"),
+                    transit["end_time"],
+                    int(transit["duration_seconds"]),
+                    round(float(transit["max_sog_knots"]), 2)
+                    if transit.get("max_sog_knots") is not None
+                    else 0.0,
+                    round(float(transit["min_distance_km"]), 3)
+                    if transit.get("min_distance_km") is not None
+                    else None,
+                    1 if transit.get("was_moored") else 0,
+                    int(round(float(transit.get("moored_duration_seconds", 0)))),
+                    int(is_active_val) if is_active_val is not None else None,
+                    track_json_val,
+                    int(row_id),
+                ),
+            )
+            await self.conn.commit()
+
+    async def find_resumable_transit(
+        self, mmsi: int, max_gap_seconds: float = 900.0, now: datetime | None = None
+    ) -> dict[str, Any] | None:
+        """Find the most recent transit for an MMSI that is either active or ended within max_gap_seconds."""
+        cur = await self.conn.execute(
             """
-            UPDATE transits SET
-                vessel_name = COALESCE(?, vessel_name),
-                vessel_type = COALESCE(?, vessel_type),
-                vessel_class = COALESCE(?, vessel_class),
-                call_sign = COALESCE(?, call_sign),
-                imo_number = COALESCE(?, imo_number),
-                ship_length = COALESCE(?, ship_length),
-                destination = COALESCE(?, destination),
-                end_time = ?,
-                duration_seconds = ?,
-                max_sog_knots = ?,
-                min_distance_km = ?,
-                was_moored = ?,
-                moored_duration_seconds = ?
-            WHERE id = ?
+            SELECT * FROM transits
+            WHERE mmsi = ?
+            ORDER BY end_time DESC
+            LIMIT 1
             """,
-            (
-                transit.get("vessel_name"),
-                normalized_vtype,
-                transit.get("vessel_class"),
-                transit.get("call_sign"),
-                transit.get("imo_number"),
-                transit.get("ship_length"),
-                transit.get("destination"),
-                transit["end_time"],
-                int(transit["duration_seconds"]),
-                round(float(transit["max_sog_knots"]), 2)
-                if transit.get("max_sog_knots") is not None
-                else 0.0,
-                round(float(transit["min_distance_km"]), 3)
-                if transit.get("min_distance_km") is not None
-                else None,
-                1 if transit.get("was_moored") else 0,
-                int(round(float(transit.get("moored_duration_seconds", 0)))),
-                int(row_id),
-            ),
+            (int(mmsi),),
         )
-        await self.conn.commit()
+        row = await cur.fetchone()
+        if not row:
+            return None
+
+        row_dict = dict(row)
+        if int(row_dict.get("is_active") or 0) == 1:
+            return row_dict
+
+        # Check gap between end_time and now
+        ref_time = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+        try:
+            end_iso = str(row_dict["end_time"]).replace("Z", "+00:00")
+            end_dt = datetime.fromisoformat(end_iso).astimezone(timezone.utc)
+            gap = (ref_time - end_dt).total_seconds()
+            if 0.0 <= gap <= max_gap_seconds:
+                return row_dict
+        except Exception as err:
+            _LOGGER.debug("Error parsing transit end_time %s: %s", row_dict.get("end_time"), err)
+
+        return None
+
+    async def get_active_transits(self) -> list[dict[str, Any]]:
+        """Return all transits currently marked as active (is_active = 1)."""
+        cur = await self.conn.execute(
+            """
+            SELECT * FROM transits
+            WHERE is_active = 1
+            ORDER BY start_time ASC
+            """
+        )
+        rows = await cur.fetchall()
+        return [dict(r) for r in rows]
+
+    async def mark_transit_completed(self, transit_id: int) -> None:
+        """Mark a transit row as completed (is_active = 0)."""
+        async with self._write_lock:
+            await self.conn.execute(
+                "UPDATE transits SET is_active = 0 WHERE id = ?",
+                (int(transit_id),),
+            )
+            await self.conn.commit()
+
+    async def cull_and_merge_duplicates(
+        self, max_gap_seconds: float = 900.0, dry_run: bool = False
+    ) -> dict[str, Any]:
+        """Scan, detect, and merge split / duplicate transits into continuous voyages.
+
+        Args:
+            max_gap_seconds: Maximum time gap (default 15 minutes = 900s) between
+                a transit's end_time and the next transit's start_time for the same MMSI
+                to be considered a split duplicate.
+            dry_run: If True, preview candidates without deleting or altering records.
+        """
+        async with self._write_lock:
+            cur = await self.conn.execute(
+                """
+                SELECT id, mmsi, vessel_name, vessel_type, vessel_class, call_sign,
+                       imo_number, ship_length, destination, start_time, end_time,
+                       duration_seconds, max_sog_knots, min_distance_km, was_moored,
+                       moored_duration_seconds, is_active, track_json
+                FROM transits
+                ORDER BY mmsi ASC, start_time ASC, id ASC
+                """
+            )
+            rows = [dict(r) for r in await cur.fetchall()]
+            total_records_before = len(rows)
+
+            if not rows:
+                return {
+                    "duplicates_found": 0,
+                    "merged_transits": 0,
+                    "total_records_before": 0,
+                    "total_records_after": 0,
+                    "details": [],
+                    "dry_run": dry_run,
+                }
+
+            # Group rows by MMSI preserving chronological order
+            grouped: dict[int, list[dict[str, Any]]] = {}
+            for r in rows:
+                grouped.setdefault(int(r["mmsi"]), []).append(r)
+
+            merged_details: list[dict[str, Any]] = []
+
+            for mmsi, mmsi_rows in grouped.items():
+                if len(mmsi_rows) < 2:
+                    continue
+
+                idx = 0
+                while idx < len(mmsi_rows) - 1:
+                    curr = mmsi_rows[idx]
+                    nxt = mmsi_rows[idx + 1]
+
+                    try:
+                        curr_start = datetime.fromisoformat(str(curr["start_time"]).replace("Z", "+00:00"))
+                        curr_end = datetime.fromisoformat(str(curr["end_time"]).replace("Z", "+00:00"))
+                        nxt_start = datetime.fromisoformat(str(nxt["start_time"]).replace("Z", "+00:00"))
+                        nxt_end = datetime.fromisoformat(str(nxt["end_time"]).replace("Z", "+00:00"))
+                    except Exception as parse_err:
+                        _LOGGER.debug("Skipping transit pair due to timestamp parse error: %s", parse_err)
+                        idx += 1
+                        continue
+
+                    gap_seconds = (nxt_start - curr_end).total_seconds()
+
+                    # Conditions for duplicate / split transit:
+                    # 1. Adjacent or overlapping transit within max_gap_seconds (e.g. 15 min restart window)
+                    # 2. Or second transit has duration <= 15s (phantom zero-ping restart blip within 30 min)
+                    is_adjacent_split = -3600.0 <= gap_seconds <= max_gap_seconds
+                    is_phantom_blip = int(nxt.get("duration_seconds") or 0) <= 15 and -3600.0 <= gap_seconds <= 1800.0
+
+                    if is_adjacent_split or is_phantom_blip:
+                        # Merge nxt into curr
+                        merged_start = min(curr_start, nxt_start)
+                        merged_end = max(curr_end, nxt_end)
+                        merged_dur = max(0, int(round((merged_end - merged_start).total_seconds())))
+
+                        sog_curr = float(curr.get("max_sog_knots") or 0.0)
+                        sog_nxt = float(nxt.get("max_sog_knots") or 0.0)
+                        merged_max_sog = max(sog_curr, sog_nxt)
+
+                        dist_vals = [
+                            float(v) for v in (curr.get("min_distance_km"), nxt.get("min_distance_km"))
+                            if v is not None
+                        ]
+                        merged_min_dist = min(dist_vals) if dist_vals else None
+
+                        merged_was_moored = 1 if (curr.get("was_moored") or nxt.get("was_moored")) else 0
+                        merged_moored_sec = int(curr.get("moored_duration_seconds") or 0) + int(nxt.get("moored_duration_seconds") or 0)
+                        merged_is_active = 1 if (curr.get("is_active") or nxt.get("is_active")) else 0
+
+                        # Merge breadcrumb tracks if JSON exists
+                        merged_track_json = curr.get("track_json")
+                        if nxt.get("track_json"):
+                            try:
+                                t_curr = json.loads(curr.get("track_json") or "[]")
+                                t_nxt = json.loads(nxt.get("track_json") or "[]")
+                                combined_t = (t_curr + t_nxt)[-100:]
+                                merged_track_json = json.dumps(combined_t)
+                            except Exception:
+                                pass
+
+                        merged_record = {
+                            "id": curr["id"],
+                            "mmsi": mmsi,
+                            "vessel_name": nxt.get("vessel_name") or curr.get("vessel_name"),
+                            "vessel_type": nxt.get("vessel_type") or curr.get("vessel_type"),
+                            "vessel_class": nxt.get("vessel_class") or curr.get("vessel_class"),
+                            "call_sign": nxt.get("call_sign") or curr.get("call_sign"),
+                            "imo_number": nxt.get("imo_number") or curr.get("imo_number"),
+                            "ship_length": nxt.get("ship_length") or curr.get("ship_length"),
+                            "destination": nxt.get("destination") or curr.get("destination"),
+                            "start_time": merged_start.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                            "end_time": merged_end.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                            "duration_seconds": merged_dur,
+                            "max_sog_knots": round(merged_max_sog, 2),
+                            "min_distance_km": round(merged_min_dist, 3) if merged_min_dist is not None else None,
+                            "was_moored": merged_was_moored,
+                            "moored_duration_seconds": merged_moored_sec,
+                            "is_active": merged_is_active,
+                            "track_json": merged_track_json,
+                        }
+
+                        merged_details.append({
+                            "mmsi": mmsi,
+                            "vessel_name": merged_record["vessel_name"] or "Unknown Vessel",
+                            "kept_id": curr["id"],
+                            "culled_id": nxt["id"],
+                            "gap_seconds": max(0, int(round(gap_seconds))),
+                            "original_starts": [curr["start_time"], nxt["start_time"]],
+                            "merged_duration_seconds": merged_dur,
+                        })
+
+                        if not dry_run:
+                            # Update kept record with merged attributes
+                            await self.conn.execute(
+                                """
+                                UPDATE transits SET
+                                    vessel_name = ?,
+                                    vessel_type = ?,
+                                    vessel_class = ?,
+                                    call_sign = ?,
+                                    imo_number = ?,
+                                    ship_length = ?,
+                                    destination = ?,
+                                    start_time = ?,
+                                    end_time = ?,
+                                    duration_seconds = ?,
+                                    max_sog_knots = ?,
+                                    min_distance_km = ?,
+                                    was_moored = ?,
+                                    moored_duration_seconds = ?,
+                                    is_active = ?,
+                                    track_json = ?
+                                WHERE id = ?
+                                """,
+                                (
+                                    merged_record["vessel_name"],
+                                    merged_record["vessel_type"],
+                                    merged_record["vessel_class"],
+                                    merged_record["call_sign"],
+                                    merged_record["imo_number"],
+                                    merged_record["ship_length"],
+                                    merged_record["destination"],
+                                    merged_record["start_time"],
+                                    merged_record["end_time"],
+                                    merged_record["duration_seconds"],
+                                    merged_record["max_sog_knots"],
+                                    merged_record["min_distance_km"],
+                                    merged_record["was_moored"],
+                                    merged_record["moored_duration_seconds"],
+                                    merged_record["is_active"],
+                                    merged_record["track_json"],
+                                    int(curr["id"]),
+                                ),
+                            )
+                            # Delete the duplicate split record
+                            await self.conn.execute(
+                                "DELETE FROM transits WHERE id = ?",
+                                (int(nxt["id"]),),
+                            )
+
+                        # Update curr in-place with merged values and pop nxt so chained splits (3+ fragments) merge cleanly
+                        mmsi_rows[idx] = merged_record
+                        mmsi_rows.pop(idx + 1)
+                    else:
+                        idx += 1
+
+            if not dry_run and merged_details:
+                await self.conn.commit()
+
+            culled_count = len(merged_details)
+            return {
+                "duplicates_found": culled_count,
+                "merged_transits": culled_count,
+                "total_records_before": total_records_before,
+                "total_records_after": total_records_before - culled_count,
+                "details": merged_details,
+                "dry_run": dry_run,
+            }
 
     async def record_concurrency_peak(
         self, concurrent_count: int, timestamp: datetime | None = None
@@ -311,18 +589,19 @@ class Database:
         hour_bucket = now.strftime("%Y-%m-%dT%H:00:00Z")
         peak_ts = now.strftime("%Y-%m-%dT%H:%M:%SZ")
 
-        await self.conn.execute(
-            """
-            INSERT INTO hourly_concurrency (hour_start, max_concurrent, peak_timestamp)
-            VALUES (?, ?, ?)
-            ON CONFLICT(hour_start) DO UPDATE SET
-                max_concurrent = excluded.max_concurrent,
-                peak_timestamp = excluded.peak_timestamp
-            WHERE excluded.max_concurrent > hourly_concurrency.max_concurrent
-            """,
-            (hour_bucket, int(concurrent_count), peak_ts),
-        )
-        await self.conn.commit()
+        async with self._write_lock:
+            await self.conn.execute(
+                """
+                INSERT INTO hourly_concurrency (hour_start, max_concurrent, peak_timestamp)
+                VALUES (?, ?, ?)
+                ON CONFLICT(hour_start) DO UPDATE SET
+                    max_concurrent = excluded.max_concurrent,
+                    peak_timestamp = excluded.peak_timestamp
+                WHERE excluded.max_concurrent > hourly_concurrency.max_concurrent
+                """,
+                (hour_bucket, int(concurrent_count), peak_ts),
+            )
+            await self.conn.commit()
 
     async def lookup_vessel_metadata(self, mmsi: int) -> dict[str, Any]:
         """Look up the most recent static metadata for an MMSI from past transits."""
@@ -421,7 +700,7 @@ class Database:
     async def get_leaderboards(
         self, limit: int = 10, current_live_count: int = 0
     ) -> dict[str, Any]:
-        """Return historical leaderboards for most frequent, fastest, longest moored, longest ships, closest CPA, and peak concurrency."""
+        """Return historical leaderboards for most frequent, fastest, longest moored, longest ships, closest CPA, time in zone, and peak concurrency."""
         freq_cur = await self.conn.execute(
             """
             SELECT
@@ -654,6 +933,55 @@ class Database:
         )
         closest_cpa = [dict(r) for r in await cpa_cur.fetchall()]
 
+        time_in_zone_cur = await self.conn.execute(
+            """
+            SELECT
+                MAX(id) AS id,
+                mmsi,
+                COALESCE(
+                    MAX(CASE WHEN vessel_name IS NOT NULL AND vessel_name NOT IN ('', 'Unknown', 'Unknown Vessel', 'Unknown Ship Name') THEN vessel_name END),
+                    (
+                        SELECT t2.vessel_name FROM transits t2
+                        WHERE t2.mmsi = transits.mmsi
+                          AND t2.vessel_name IS NOT NULL
+                          AND t2.vessel_name NOT IN ('', 'Unknown', 'Unknown Vessel', 'Unknown Ship Name')
+                        ORDER BY t2.end_time DESC LIMIT 1
+                    ),
+                    MAX(vessel_name),
+                    'Unknown Vessel'
+                ) AS vessel_name,
+                COALESCE(
+                    MAX(CASE WHEN vessel_type IS NOT NULL AND vessel_type NOT IN ('', 'Unknown') THEN vessel_type END),
+                    (
+                        SELECT t2.vessel_type FROM transits t2
+                        WHERE t2.mmsi = transits.mmsi
+                          AND t2.vessel_type IS NOT NULL
+                          AND t2.vessel_type NOT IN ('', 'Unknown')
+                        ORDER BY t2.end_time DESC LIMIT 1
+                    ),
+                    MAX(vessel_type),
+                    'Unknown'
+                ) AS vessel_type,
+                MAX(ship_length) AS ship_length,
+                MAX(destination) AS destination,
+                COUNT(*) AS transit_count,
+                SUM(duration_seconds) AS total_duration_seconds,
+                SUM(duration_seconds) AS duration_seconds,
+                MAX(duration_seconds) AS max_duration_seconds,
+                MAX(max_sog_knots) AS top_speed_knots,
+                MIN(min_distance_km) AS closest_approach_km,
+                MIN(start_time) AS start_time,
+                MAX(end_time) AS last_seen
+            FROM transits
+            WHERE duration_seconds IS NOT NULL AND duration_seconds > 0
+            GROUP BY mmsi
+            ORDER BY total_duration_seconds DESC, last_seen DESC
+            LIMIT ?
+            """,
+            (limit,),
+        )
+        time_in_zone = [dict(r) for r in await time_in_zone_cur.fetchall()]
+
         peak_cur = await self.conn.execute(
             """
             SELECT hour_start, max_concurrent, peak_timestamp
@@ -870,6 +1198,8 @@ class Database:
             "longest_ships": longest_ships,
             "closest_cpa": closest_cpa,
             "cpa_leaderboard": closest_cpa,
+            "time_in_zone": time_in_zone,
+            "time_in_zone_leaderboard": time_in_zone,
             "peak_concurrency": {
                 "all_time_peak": all_time_peak,
                 "all_time_peak_timestamp": all_time_peak_ts,
@@ -954,31 +1284,32 @@ class Database:
     ) -> None:
         """Record or update metadata for a stored vessel photo."""
         now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        await self.conn.execute(
-            """
-            INSERT INTO vessel_photos (
-                mmsi, photo_index, file_path, file_size_bytes, source, source_url, image_hash, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(mmsi, photo_index) DO UPDATE SET
-                file_path = excluded.file_path,
-                file_size_bytes = excluded.file_size_bytes,
-                source = excluded.source,
-                source_url = excluded.source_url,
-                image_hash = excluded.image_hash,
-                created_at = excluded.created_at
-            """,
-            (
-                int(mmsi),
-                int(photo_index),
-                str(file_path),
-                int(file_size_bytes),
-                str(source),
-                source_url,
-                image_hash,
-                now_iso,
-            ),
-        )
-        await self.conn.commit()
+        async with self._write_lock:
+            await self.conn.execute(
+                """
+                INSERT INTO vessel_photos (
+                    mmsi, photo_index, file_path, file_size_bytes, source, source_url, image_hash, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(mmsi, photo_index) DO UPDATE SET
+                    file_path = excluded.file_path,
+                    file_size_bytes = excluded.file_size_bytes,
+                    source = excluded.source,
+                    source_url = excluded.source_url,
+                    image_hash = excluded.image_hash,
+                    created_at = excluded.created_at
+                """,
+                (
+                    int(mmsi),
+                    int(photo_index),
+                    str(file_path),
+                    int(file_size_bytes),
+                    str(source),
+                    source_url,
+                    image_hash,
+                    now_iso,
+                ),
+            )
+            await self.conn.commit()
 
     async def get_vessel_photo_record(
         self, mmsi: int, photo_index: int = 1
@@ -997,15 +1328,17 @@ class Database:
 
     async def delete_vessel_photos_for_mmsi(self, mmsi: int) -> None:
         """Remove stored photo metadata for a specific MMSI."""
-        await self.conn.execute(
-            "DELETE FROM vessel_photos WHERE mmsi = ?;", (int(mmsi),)
-        )
-        await self.conn.commit()
+        async with self._write_lock:
+            await self.conn.execute(
+                "DELETE FROM vessel_photos WHERE mmsi = ?;", (int(mmsi),)
+            )
+            await self.conn.commit()
 
     async def delete_all_vessel_photos(self) -> None:
         """Remove all rows from vessel_photos."""
-        await self.conn.execute("DELETE FROM vessel_photos;")
-        await self.conn.commit()
+        async with self._write_lock:
+            await self.conn.execute("DELETE FROM vessel_photos;")
+            await self.conn.commit()
 
     async def get_custom_photos_count(self) -> int:
         """Return total number of user-uploaded ship photos."""
@@ -1035,12 +1368,13 @@ class Database:
     async def delete_custom_photos(self) -> int:
         """Delete all vessel_photos records with source = 'user_upload'."""
         try:
-            count = await self.get_custom_photos_count()
-            await self.conn.execute(
-                "DELETE FROM vessel_photos WHERE source = 'user_upload';"
-            )
-            await self.conn.commit()
-            return count
+            async with self._write_lock:
+                count = await self.get_custom_photos_count()
+                await self.conn.execute(
+                    "DELETE FROM vessel_photos WHERE source = 'user_upload';"
+                )
+                await self.conn.commit()
+                return count
         except Exception:  # noqa: BLE001
             return 0
 
@@ -1049,18 +1383,19 @@ class Database:
     ) -> None:
         """Add a rejected vessel photo hash (and optional source URL) to the persistent blacklist."""
         now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        await self.conn.execute(
-            """
-            INSERT INTO blacklisted_photos (mmsi, image_hash, source_url, created_at)
-            VALUES (?, ?, ?, ?)
-            ON CONFLICT(image_hash) DO UPDATE SET
-                mmsi = excluded.mmsi,
-                source_url = COALESCE(excluded.source_url, blacklisted_photos.source_url),
-                created_at = excluded.created_at
-            """,
-            (int(mmsi), str(image_hash), source_url, now_iso),
-        )
-        await self.conn.commit()
+        async with self._write_lock:
+            await self.conn.execute(
+                """
+                INSERT INTO blacklisted_photos (mmsi, image_hash, source_url, created_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(image_hash) DO UPDATE SET
+                    mmsi = excluded.mmsi,
+                    source_url = COALESCE(excluded.source_url, blacklisted_photos.source_url),
+                    created_at = excluded.created_at
+                """,
+                (int(mmsi), str(image_hash), source_url, now_iso),
+            )
+            await self.conn.commit()
 
     async def get_blacklisted_photos(self) -> tuple[set[str], set[str]]:
         """Return (blacklisted_hashes, blacklisted_urls) across all blacklisted ship photos."""
@@ -1090,10 +1425,11 @@ class Database:
 
     async def clear_blacklisted_photos(self) -> int:
         """Clear all entries from blacklisted_photos and return the number of rows removed."""
-        count = await self.get_blacklisted_photos_count()
-        await self.conn.execute("DELETE FROM blacklisted_photos;")
-        await self.conn.commit()
-        return count
+        async with self._write_lock:
+            count = await self.get_blacklisted_photos_count()
+            await self.conn.execute("DELETE FROM blacklisted_photos;")
+            await self.conn.commit()
+            return count
 
     async def get_system_settings(self) -> dict[str, Any]:
         """Return persistent system and geofencing configuration from app_settings."""
@@ -1142,68 +1478,70 @@ class Database:
 
     async def update_system_settings(self, updates: dict[str, Any]) -> dict[str, Any]:
         """Persist updated system configuration into app_settings."""
-        for k, v in updates.items():
-            key_str = str(k).strip()
-            if v is None:
-                val_str = ""
-            elif isinstance(v, bool):
-                val_str = "true" if v else "false"
-            else:
-                val_str = str(v).strip()
+        async with self._write_lock:
+            for k, v in updates.items():
+                key_str = str(k).strip()
+                if v is None:
+                    val_str = ""
+                elif isinstance(v, bool):
+                    val_str = "true" if v else "false"
+                else:
+                    val_str = str(v).strip()
 
-            await self.conn.execute(
-                """
-                INSERT INTO app_settings (key, value) VALUES (?, ?)
-                ON CONFLICT(key) DO UPDATE SET value = excluded.value
-                """,
-                (key_str, val_str),
-            )
-        await self.conn.commit()
+                await self.conn.execute(
+                    """
+                    INSERT INTO app_settings (key, value) VALUES (?, ?)
+                    ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                    """,
+                    (key_str, val_str),
+                )
+            await self.conn.commit()
         return await self.get_system_settings()
 
     async def reset_system_settings(self, keys: list[str] | None = None) -> None:
         """Remove persistent system settings overrides from app_settings."""
-        if keys:
-            placeholders = ",".join("?" for _ in keys)
-            await self.conn.execute(
-                f"DELETE FROM app_settings WHERE key IN ({placeholders});",
-                keys,
-            )
-        else:
-            sys_keys = [
-                "geofence_mode",
-                "home_address",
-                "home_lat",
-                "home_lon",
-                "radius_km",
-                "lat_min",
-                "lat_max",
-                "lon_min",
-                "lon_max",
-                "exit_hysteresis_factor",
-                "moored_sog_threshold_knots",
-                "moored_time_threshold_minutes",
-                "include_class_b",
-                "session_timeout_minutes",
-                "vessel_watchlist",
-                "vessel_blacklist",
-                "timezone",
-                "tides_enabled",
-                "tide_provider",
-                "tide_station_id",
-                "tide_station_name",
-                "tide_time_offset_min",
-                "tide_datum",
-                "tide_unit",
-                "ukho_api_key",
-                "worldtides_api_key",
-            ]
-            placeholders = ",".join("?" for _ in sys_keys)
-            await self.conn.execute(
-                f"DELETE FROM app_settings WHERE key IN ({placeholders});",
-                sys_keys,
-            )
-        await self.conn.commit()
+        async with self._write_lock:
+            if keys:
+                placeholders = ",".join("?" for _ in keys)
+                await self.conn.execute(
+                    f"DELETE FROM app_settings WHERE key IN ({placeholders});",
+                    keys,
+                )
+            else:
+                sys_keys = [
+                    "geofence_mode",
+                    "home_address",
+                    "home_lat",
+                    "home_lon",
+                    "radius_km",
+                    "lat_min",
+                    "lat_max",
+                    "lon_min",
+                    "lon_max",
+                    "exit_hysteresis_factor",
+                    "moored_sog_threshold_knots",
+                    "moored_time_threshold_minutes",
+                    "include_class_b",
+                    "session_timeout_minutes",
+                    "vessel_watchlist",
+                    "vessel_blacklist",
+                    "timezone",
+                    "tides_enabled",
+                    "tide_provider",
+                    "tide_station_id",
+                    "tide_station_name",
+                    "tide_time_offset_min",
+                    "tide_datum",
+                    "tide_unit",
+                    "ukho_api_key",
+                    "worldtides_api_key",
+                ]
+                placeholders = ",".join("?" for _ in sys_keys)
+                await self.conn.execute(
+                    f"DELETE FROM app_settings WHERE key IN ({placeholders});",
+                    sys_keys,
+                )
+            await self.conn.commit()
 
     async def get_ui_settings(self) -> dict[str, Any]:
         """Return persistent frontend settings with sensible defaults."""
@@ -1231,23 +1569,24 @@ class Database:
 
     async def update_ui_settings(self, updates: dict[str, Any]) -> dict[str, Any]:
         """Persist updated frontend settings into app_settings."""
-        for k, v in updates.items():
-            if v is None:
-                continue
-            if k in ("daily_report_ship_count", "daily_report_largest_pool"):
-                val_str = str(max(1, min(50, int(v))))
-            elif k == "daily_report_awards_enabled":
-                val_str = "true" if bool(v) else "false"
-            else:
-                val_str = str(v)
-            await self.conn.execute(
-                """
-                INSERT INTO app_settings (key, value) VALUES (?, ?)
-                ON CONFLICT(key) DO UPDATE SET value = excluded.value
-                """,
-                (str(k), val_str),
-            )
-        await self.conn.commit()
+        async with self._write_lock:
+            for k, v in updates.items():
+                if v is None:
+                    continue
+                if k in ("daily_report_ship_count", "daily_report_largest_pool"):
+                    val_str = str(max(1, min(50, int(v))))
+                elif k == "daily_report_awards_enabled":
+                    val_str = "true" if bool(v) else "false"
+                else:
+                    val_str = str(v)
+                await self.conn.execute(
+                    """
+                    INSERT INTO app_settings (key, value) VALUES (?, ?)
+                    ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                    """,
+                    (str(k), val_str),
+                )
+            await self.conn.commit()
         return await self.get_ui_settings()
 
     async def get_database_stats(self) -> dict[str, Any]:
@@ -1401,6 +1740,11 @@ class Database:
                             if active.get("max_sog_knots") is not None
                             else (active.get("sog") or 0.0)
                         ),
+                        "sog": (
+                            round(float(active["sog"]), 1)
+                            if active.get("sog") is not None
+                            else None
+                        ),
                         "min_distance_km": float(
                             active.get("min_distance_km")
                             if active.get("min_distance_km") is not None
@@ -1446,6 +1790,7 @@ class Database:
                     "end_time": r["end_time"],
                     "duration_seconds": dur,
                     "max_sog_knots": round(sog, 1),
+                    "sog": r.get("sog"),
                     "min_distance_km": round(cpa, 2) if cpa is not None else None,
                     "was_moored": bool(r.get("was_moored")),
                     "moored_duration_seconds": moored_dur,
@@ -1459,6 +1804,7 @@ class Database:
                     entry["first_start_time"] = r["start_time"]
                 if is_live:
                     entry["is_live"] = True
+                    entry["sog"] = r.get("sog")
                     # If this vessel is currently LIVE, update its chronology to this latest entrance
                     entry["start_time"] = r["start_time"]
                     entry["end_time"] = r["end_time"]
@@ -1540,8 +1886,9 @@ class Database:
                     prior_countries.add(c_name)
 
             # Check if there is any transit history prior to this window.
-            # "First time flag" and record awards are only evaluated if past baseline history exists.
-            has_prior_history = (
+            # In live rolling 24h mode, awards can always be evaluated (a fresh database starts tracking records immediately).
+            # For target_date archive queries, awards are evaluated only when prior baseline history exists.
+            can_evaluate_records = is_rolling_24h or (
                 all_time_max_length > 0
                 or all_time_max_speed > 0
                 or all_time_min_cpa is not None
@@ -1575,7 +1922,7 @@ class Database:
             awards: list[dict[str, str]] = []
             mmsi = int(ship["mmsi"])
 
-            if effective_awards_enabled and has_prior_history:
+            if effective_awards_enabled and can_evaluate_records:
                 # 1. Largest Ever
                 curr_len = int(ship.get("ship_length") or 0)
                 if (
@@ -1737,6 +2084,7 @@ class Database:
                 "end_time": t.get("end_time"),
                 "duration_seconds": int(t.get("duration_seconds") or 0),
                 "max_sog_knots": round(float(t.get("max_sog_knots") or 0.0), 1),
+                "sog": round(float(t["sog"]), 1) if t.get("sog") is not None else None,
                 "min_distance_km": round(float(t["min_distance_km"]), 2) if t.get("min_distance_km") is not None else None,
                 "was_moored": bool(t.get("was_moored")),
                 "is_live": bool(t.get("is_live")),
@@ -1816,15 +2164,16 @@ class Database:
 
     async def purge_all(self) -> None:
         """Delete all historical transits and concurrency records from SQLite."""
-        await self.conn.execute("DELETE FROM transits;")
-        await self.conn.execute("DELETE FROM hourly_concurrency;")
-        try:
-            await self.conn.execute(
-                "DELETE FROM sqlite_sequence WHERE name='transits';"
-            )
-        except Exception:  # noqa: BLE001
-            pass
-        await self.conn.commit()
+        async with self._write_lock:
+            await self.conn.execute("DELETE FROM transits;")
+            await self.conn.execute("DELETE FROM hourly_concurrency;")
+            try:
+                await self.conn.execute(
+                    "DELETE FROM sqlite_sequence WHERE name='transits';"
+                )
+            except Exception:  # noqa: BLE001
+                pass
+            await self.conn.commit()
         _LOGGER.warning("🧹 Purged all records from SQLite database.")
 
 

@@ -18,6 +18,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { VesselInspectorDialog } from "@/components/dashboard/VesselInspectorDialog";
 import { LiveVesselsMap } from "@/components/dashboard/LiveVesselsMap";
+import { NavStatusBadge } from "@/components/dashboard/NavStatusBadge";
 import {
   formatDuration,
   formatNavStatus,
@@ -285,21 +286,11 @@ export const LiveVesselsPanel: React.FC<LiveVesselsPanelProps> = ({
                         </TableCell>
 
                         <TableCell className="whitespace-nowrap overflow-hidden">
-                          {isMoored ? (
-                            <Badge
-                              variant="moored"
-                              title={`Moored: ${formatDuration(v.moored_seconds)}`}
-                            >
-                              ⚓ Moored ({formatDuration(v.moored_seconds)})
-                            </Badge>
-                          ) : (
-                            <Badge
-                              variant="live"
-                              title={v.nav_status_string || "Under way"}
-                            >
-                              ● {formatNavStatus(v.nav_status_string)}
-                            </Badge>
-                          )}
+                          <NavStatusBadge
+                            navStatusString={v.nav_status_string}
+                            isMoored={isMoored}
+                            mooredSeconds={v.moored_seconds}
+                          />
                         </TableCell>
 
                         {mapMinimized && (
@@ -342,9 +333,11 @@ export const LiveVesselsPanel: React.FC<LiveVesselsPanelProps> = ({
                       </div>
                       <div className="shrink-0">
                         {isMoored ? (
-                          <Badge variant="moored">
-                            ⚓ Moored ({formatDuration(v.moored_seconds)})
-                          </Badge>
+                          <NavStatusBadge
+                            navStatusString={v.nav_status_string}
+                            isMoored={true}
+                            mooredSeconds={v.moored_seconds}
+                          />
                         ) : (
                           <Badge variant="live">
                             ●{" "}
@@ -372,6 +365,15 @@ export const LiveVesselsPanel: React.FC<LiveVesselsPanelProps> = ({
                           {v.ship_length}m
                         </Badge>
                       )}
+                      {!isMoored &&
+                        v.nav_status_string &&
+                        v.nav_status_string !== "Not defined" &&
+                        formatNavStatus(v.nav_status_string) !== "Under way" && (
+                          <NavStatusBadge
+                            navStatusString={v.nav_status_string}
+                            isMoored={false}
+                          />
+                        )}
                     </div>
 
                     <div className="grid grid-cols-2 gap-2 rounded-md border border-border/60 bg-card p-2.5 font-mono text-xs">

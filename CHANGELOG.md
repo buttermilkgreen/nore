@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.0.92] - 2026-11-06
+
+### Live Map & Dashboard
+- Added a map toggle for trail waypoint pings (position dots along movement paths), defaulted off.
+- Added a Time in Zone leaderboard ranking vessels by total cumulative duration spent inside boundary box.
+
+### Fixes
+- Improved resilience during restarts to prevent duplicate entries.
+- Fixed an application startup crash caused by database index migration order conflicts.
+- Fixed tide card predictions to strictly show upcoming high and low tides rather than times in the past.
+- Fixed memory leaks and stale WebSocket connections during heavy AIS traffic bursts.
+- Fixed truncated vessel status badges in the active ships table with concise labels and hover popovers.
+
 ## [1.0.91] - 2026-11-03
 
 ### Vessel Photos

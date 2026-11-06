@@ -12,6 +12,58 @@ const SVG_HEIGHT = 56;
 const PAD_TOP = 8;
 const PAD_BOTTOM = 6;
 
+/**
+ * Ensures tide times strictly conform to 24-hour HH:MM format.
+ * Specifically guarantees midnight (12:xx AM) is rendered with leading double-zero (e.g. 00:23).
+ */
+export function formatTideTime(rawTime?: string | null, isoTimestamp?: string | null): string {
+  if (!rawTime && !isoTimestamp) return "--:--";
+
+  if (rawTime) {
+    const clean = rawTime.trim();
+    // Match 12-hour AM/PM formats, e.g. "12:23 AM" -> "00:23", "12:45 PM" -> "12:45"
+    const matchAmPm = clean.match(/^(\d{1,2}):(\d{2})\s*(am|pm)?$/i);
+    if (matchAmPm) {
+      let hh = parseInt(matchAmPm[1], 10);
+      const mm = matchAmPm[2];
+      const meridiem = matchAmPm[3]?.toLowerCase();
+
+      if (meridiem === "am" && hh === 12) {
+        hh = 0;
+      } else if (meridiem === "pm" && hh < 12) {
+        hh += 12;
+      } else if (hh === 24) {
+        hh = 0;
+      }
+      return `${String(hh).padStart(2, "0")}:${mm}`;
+    }
+
+    // Match single-digit or standard HH:MM e.g. "0:23" -> "00:23", "24:00" -> "00:00"
+    const matchSimple = clean.match(/^(\d{1,2}):(\d{2})$/);
+    if (matchSimple) {
+      let hh = parseInt(matchSimple[1], 10);
+      if (hh === 24) hh = 0;
+      return `${String(hh).padStart(2, "0")}:${matchSimple[2]}`;
+    }
+  }
+
+  // Fallback to isoTimestamp if available
+  if (isoTimestamp) {
+    try {
+      const dt = new Date(isoTimestamp);
+      if (!isNaN(dt.getTime())) {
+        const hh = String(dt.getHours()).padStart(2, "0");
+        const mm = String(dt.getMinutes()).padStart(2, "0");
+        return `${hh}:${mm}`;
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  return rawTime || "--:--";
+}
+
 export const TideCard: React.FC<TideCardProps> = ({ tides }) => {
   if (tides?.enabled === false) {
     return null;
@@ -90,32 +142,15 @@ export const TideCard: React.FC<TideCardProps> = ({ tides }) => {
     setHoverIndex(idx);
   };
 
-  // Find primary or upcoming Low and High times
-  const lowTime =
-    tides?.next_low?.time ||
-    tides?.today_low?.time ||
-    tides?.low_tide?.time ||
-    "--:--";
-  const highTime =
-    tides?.today_high?.time ||
-    tides?.next_high?.time ||
-    tides?.high_tide?.time ||
-    "--:--";
+  // Priority: Strictly upcoming next_low and next_high tides (not ones in the past)
+  const nextLowObj = tides?.next_low || tides?.low_tide || tides?.today_low;
+  const nextHighObj = tides?.next_high || tides?.high_tide || tides?.today_high;
 
-  const lowHeight =
-    tides?.next_low?.height ??
-    tides?.next_low?.height_m ??
-    tides?.today_low?.height ??
-    tides?.today_low?.height_m ??
-    tides?.low_tide?.height ??
-    tides?.low_tide?.height_m;
-  const highHeight =
-    tides?.today_high?.height ??
-    tides?.today_high?.height_m ??
-    tides?.next_high?.height ??
-    tides?.next_high?.height_m ??
-    tides?.high_tide?.height ??
-    tides?.high_tide?.height_m;
+  const lowTime = formatTideTime(nextLowObj?.time, nextLowObj?.timestamp);
+  const highTime = formatTideTime(nextHighObj?.time, nextHighObj?.timestamp);
+
+  const lowHeight = nextLowObj?.height ?? nextLowObj?.height_m;
+  const highHeight = nextHighObj?.height ?? nextHighObj?.height_m;
 
   const activeHeight = activeCoord
     ? `${(activeCoord.pt.height ?? activeCoord.pt.height_m).toFixed(1)}${unit}`
@@ -128,14 +163,28 @@ export const TideCard: React.FC<TideCardProps> = ({ tides }) => {
     if (!geometry || !tides?.extrema) return [];
     return tides.extrema
       .map((ex) => {
-        const match = geometry.coords.find((c) => c.pt.time === ex.time);
-        if (!match) return null;
+        const parts = ex.time.split(":");
+        if (parts.length < 2) return null;
+        const mins = parseInt(parts[0], 10) * 60 + parseInt(parts[1], 10);
+        if (isNaN(mins)) return null;
+        const x = (mins / 1440) * SVG_WIDTH;
+
+        let closest = geometry.coords[0];
+        let minDist = Math.abs(closest.x - x);
+        for (const coord of geometry.coords) {
+          const d = Math.abs(coord.x - x);
+          if (d < minDist) {
+            minDist = d;
+            closest = coord;
+          }
+        }
+
         return {
           type: ex.type,
-          time: ex.time,
+          time: formatTideTime(ex.time, ex.timestamp),
           height_m: ex.height_m,
-          x: match.x,
-          y: match.y,
+          x,
+          y: closest ? closest.y : PAD_TOP,
         };
       })
       .filter(Boolean) as Array<{
@@ -301,7 +350,7 @@ export const TideCard: React.FC<TideCardProps> = ({ tides }) => {
           className="flex items-center justify-between border-t border-border/60 pt-1.5 sm:pt-2 text-[9px] sm:text-[11px] text-muted-foreground min-w-0"
           title={
             lowHeight !== undefined && highHeight !== undefined
-              ? `Low Tide: ${lowTime} (${lowHeight.toFixed(1)}${unit}) · High Tide: ${highTime} (${highHeight.toFixed(1)}${unit})`
+              ? `Next Low Tide: ${lowTime}${nextLowObj?.is_tomorrow ? " (Tomorrow)" : ""} (${lowHeight.toFixed(1)}${unit}) · Next High Tide: ${highTime}${nextHighObj?.is_tomorrow ? " (Tomorrow)" : ""} (${highHeight.toFixed(1)}${unit})`
               : undefined
           }
         >

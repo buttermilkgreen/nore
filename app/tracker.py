@@ -5,6 +5,7 @@ import asyncio
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+import json
 import logging
 import math
 import re
@@ -99,7 +100,7 @@ class TransitSession:
             "ship_length": self.ship_length,
             "is_live": True,
             "photo_urls": [],
-            "track": self.track or [[round(self.latitude, 6), round(self.longitude, 6)]],
+            "track": [list(pt) for pt in self.track] if self.track else [[round(self.latitude, 6), round(self.longitude, 6)]],
         }
 
     def to_ha_vessel_dict(self) -> dict[str, Any]:
@@ -137,11 +138,12 @@ class TransitSession:
                 payload[key] = val
         return payload
 
-    def to_db_row(self) -> dict[str, Any]:
+    def to_db_row(self, is_active: int = 1) -> dict[str, Any]:
         """Convert session into a completed transit dictionary for SQLite insertion."""
         duration_sec = max(
             0, int(round((self.last_seen - self.first_seen).total_seconds()))
         )
+        track_payload = json.dumps(self.track[-100:]) if self.track else "[]"
         return {
             "mmsi": self.mmsi,
             "vessel_name": self.vessel_name,
@@ -158,6 +160,8 @@ class TransitSession:
             "min_distance_km": round(self.min_distance_km, 3),
             "was_moored": self.was_moored,
             "moored_duration_seconds": int(round(self.moored_seconds)),
+            "is_active": int(is_active),
+            "track_json": track_payload,
         }
 
 
@@ -371,7 +375,7 @@ class TransitTracker:
             if not is_inside:
                 # If this vessel is currently in an active session and has clearly exited the zone, flush it!
                 if mmsi in self.active_transits and is_clearly_outside:
-                    session = self.active_transits.pop(mmsi)
+                    session = self.active_transits[mmsi]
                     await self._flush_session(session, reason="exited_geofence")
                     return "exited_flushed"
 
@@ -391,6 +395,103 @@ class TransitTracker:
             moored_threshold = float(self.settings.moored_sog_threshold_knots)
 
             if mmsi not in self.active_transits:
+                # Anti-split protection: Check if this vessel has an open or recent transit in SQLite
+                timeout_sec = max(60.0, float(self.settings.session_timeout_minutes) * 60.0)
+                resumable = await self.db.find_resumable_transit(mmsi, max_gap_seconds=timeout_sec, now=now_utc)
+                if resumable is not None:
+                    try:
+                        start_iso = str(resumable["start_time"]).replace("Z", "+00:00")
+                        start_dt = datetime.fromisoformat(start_iso).astimezone(timezone.utc)
+                    except Exception:
+                        start_dt = now_utc
+
+                    track_pts = []
+                    if resumable.get("track_json"):
+                        try:
+                            track_pts = json.loads(resumable["track_json"])
+                        except Exception:
+                            track_pts = []
+                    track_pts.append([round(lat_f, 6), round(lon_f, 6)])
+                    if len(track_pts) > MAX_TRACK_POINTS:
+                        track_pts = track_pts[-MAX_TRACK_POINTS:]
+
+                    cur_sog = sog if sog is not None else 0.0
+                    prev_max_sog = float(resumable.get("max_sog_knots") or 0.0)
+                    new_max_sog = max(prev_max_sog, cur_sog)
+
+                    prev_min_dist = (
+                        float(resumable["min_distance_km"])
+                        if resumable.get("min_distance_km") is not None
+                        else distance_km
+                    )
+                    new_min_dist = min(prev_min_dist, distance_km)
+
+                    was_moored = bool(resumable.get("was_moored"))
+                    moored_sec = float(resumable.get("moored_duration_seconds") or 0.0)
+                    moored_time_thresh_sec = max(
+                        0.0, float(getattr(self.settings, "moored_time_threshold_minutes", 5.0)) * 60.0
+                    )
+                    if (sog is not None and sog < moored_threshold) or nav_status_string == "Moored":
+                        if moored_time_thresh_sec == 0.0:
+                            was_moored = True
+
+                    session = TransitSession(
+                        mmsi=mmsi,
+                        vessel_name=known_static.get("vessel_name") or resumable.get("vessel_name"),
+                        vessel_type=known_static.get("vessel_type") or resumable.get("vessel_type"),
+                        vessel_class=known_static.get("vessel_class") or resumable.get("vessel_class") or vessel_class,
+                        first_seen=start_dt,
+                        last_seen=now_utc,
+                        latitude=lat_f,
+                        longitude=lon_f,
+                        sog=sog,
+                        cog=cog,
+                        heading=heading,
+                        nav_status_string=nav_status_string,
+                        icon=icon,
+                        max_sog=new_max_sog,
+                        min_distance_km=new_min_dist,
+                        current_distance_km=distance_km,
+                        moored_seconds=moored_sec,
+                        was_moored=was_moored,
+                        ping_count=len(track_pts),
+                        destination=known_static.get("destination") or resumable.get("destination"),
+                        eta=known_static.get("eta"),
+                        call_sign=known_static.get("call_sign") or resumable.get("call_sign"),
+                        imo_number=known_static.get("imo_number") or resumable.get("imo_number"),
+                        ship_length=known_static.get("ship_length") or resumable.get("ship_length"),
+                        track=track_pts,
+                        db_id=int(resumable["id"]),
+                        _last_db_save=now_utc,
+                    )
+                    self.active_transits[mmsi] = session
+                    self.last_passing_ship = session.to_ha_vessel_dict()
+                    try:
+                        await self.db.update_transit(session.db_id, session.to_db_row(is_active=1))
+                    except Exception as err:
+                        _LOGGER.error("Error updating resumed transit #%s: %s", session.db_id, err)
+
+                    if self.photo_manager is not None:
+                        is_dbg = self.photo_manager.is_debug_vessel(mmsi, session.vessel_name)
+                        self.photo_manager.schedule_ensure_photos(
+                            mmsi=mmsi,
+                            imo_number=session.imo_number,
+                            vessel_name=session.vessel_name,
+                            vessel_type=session.vessel_type,
+                            ship_length=session.ship_length,
+                            is_debug=is_dbg,
+                        )
+
+                    await self._update_concurrency(now_utc)
+                    _LOGGER.info(
+                        "🔗 Resumed active transit #%d for %s (MMSI: %s | Reconnected after restart/dropout)",
+                        session.db_id,
+                        session.vessel_name or "Unknown",
+                        mmsi,
+                    )
+                    self._broadcast_ws("vessel_updated", self.get_live_dict_for_session(session, now_utc))
+                    return "resumed"
+
                 # Check database history if static cache doesn't have name or type yet
                 if not known_static.get("vessel_name") or not known_static.get(
                     "vessel_type"
@@ -434,7 +535,7 @@ class TransitTracker:
                     track=[[round(lat_f, 6), round(lon_f, 6)]],
                 )
                 try:
-                    session.db_id = await self.db.insert_transit(session.to_db_row())
+                    session.db_id = await self.db.insert_transit(session.to_db_row(is_active=1))
                     session._last_db_save = now_utc
                 except Exception as err:
                     _LOGGER.error("Error inserting initial transit for MMSI %s: %s", mmsi, err)
@@ -558,9 +659,9 @@ class TransitTracker:
             if db_needs_update:
                 try:
                     if session.db_id is not None:
-                        await self.db.update_transit(session.db_id, session.to_db_row())
+                        await self.db.update_transit(session.db_id, session.to_db_row(is_active=1))
                     else:
-                        session.db_id = await self.db.insert_transit(session.to_db_row())
+                        session.db_id = await self.db.insert_transit(session.to_db_row(is_active=1))
                     session._last_db_save = now_utc
                 except Exception as err:
                     _LOGGER.error("Error updating transit for MMSI %s: %s", mmsi, err)
@@ -586,16 +687,18 @@ class TransitTracker:
 
     async def _flush_session(self, session: TransitSession, reason: str) -> int:
         """Persist a completed transit session to SQLite."""
-        row = session.to_db_row()
+        is_active = 1 if reason == "shutdown" else 0
+        row = session.to_db_row(is_active=is_active)
         if session.db_id is not None:
             await self.db.update_transit(session.db_id, row)
             row_id = session.db_id
         else:
             row_id = await self.db.insert_transit(row)
             session.db_id = row_id
+        self.active_transits.pop(session.mmsi, None)
         self.completed_transits_flushed += 1
         _LOGGER.info(
-            "✅ Flushed transit #%d (%s): %s (MMSI: %s | Duration: %ds | Max SOG: %.1f kn | Distance: %.2f km | Moored: %ds)",
+            "✅ Flushed transit #%d (%s): %s (MMSI: %s | Duration: %ds | Max SOG: %.1f kn | Distance: %.2f km | Moored: %ds | Active: %d)",
             row_id,
             reason,
             session.vessel_name or "Unknown",
@@ -604,6 +707,7 @@ class TransitTracker:
             row["max_sog_knots"],
             row["min_distance_km"],
             row["moored_duration_seconds"],
+            is_active,
         )
         self._broadcast_ws(
             "transit_completed",
@@ -628,7 +732,9 @@ class TransitTracker:
 
             flushed: list[dict[str, Any]] = []
             for mmsi in expired_mmsis:
-                session = self.active_transits.pop(mmsi)
+                session = self.active_transits.get(mmsi)
+                if session is None:
+                    continue
                 row_id = await self._flush_session(session, reason="inactivity_timeout")
                 flushed.append({**session.to_db_row(), "id": row_id})
 
@@ -687,6 +793,96 @@ class TransitTracker:
 
             return len(self.active_transits)
 
+    async def restore_active_sessions(
+        self, now: datetime | None = None
+    ) -> int:
+        """Restore active transit sessions from SQLite on application startup."""
+        async with self._lock:
+            ref = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+            timeout_sec = max(60.0, float(self.settings.session_timeout_minutes) * 60.0)
+            rows = await self.db.get_active_transits()
+            restored = 0
+
+            for r in rows:
+                mmsi = int(r["mmsi"])
+                try:
+                    end_iso = str(r["end_time"]).replace("Z", "+00:00")
+                    end_dt = datetime.fromisoformat(end_iso).astimezone(timezone.utc)
+                    start_iso = str(r["start_time"]).replace("Z", "+00:00")
+                    start_dt = datetime.fromisoformat(start_iso).astimezone(timezone.utc)
+                except Exception as err:
+                    _LOGGER.warning("Could not parse dates for transit #%s: %s", r.get("id"), err)
+                    continue
+
+                gap_seconds = (ref - end_dt).total_seconds()
+                if gap_seconds > timeout_sec:
+                    # Offline longer than timeout window, mark completed
+                    await self.db.mark_transit_completed(int(r["id"]))
+                    _LOGGER.info(
+                        "Expired stale offline transit #%s for MMSI %d (offline %.0fs > timeout %.0fs)",
+                        r["id"],
+                        mmsi,
+                        gap_seconds,
+                        timeout_sec,
+                    )
+                    continue
+
+                track_pts = []
+                if r.get("track_json"):
+                    try:
+                        track_pts = json.loads(r["track_json"])
+                    except Exception:
+                        track_pts = []
+
+                last_lat = track_pts[-1][0] if track_pts else self.geofence.home_lat
+                last_lon = track_pts[-1][1] if track_pts else self.geofence.home_lon
+                min_dist = float(r["min_distance_km"]) if r.get("min_distance_km") is not None else 0.0
+
+                session = TransitSession(
+                    mmsi=mmsi,
+                    vessel_name=r.get("vessel_name"),
+                    vessel_type=r.get("vessel_type"),
+                    vessel_class=r.get("vessel_class") or "Class A",
+                    first_seen=start_dt,
+                    last_seen=end_dt,
+                    latitude=last_lat,
+                    longitude=last_lon,
+                    sog=float(r["max_sog_knots"]) if r.get("max_sog_knots") is not None else 0.0,
+                    cog=0.0,
+                    heading=0,
+                    nav_status_string="Moored" if r.get("was_moored") else "Under way",
+                    icon="mdi:ferry",
+                    current_distance_km=min_dist,
+                    min_distance_km=min_dist,
+                    max_sog=float(r["max_sog_knots"]) if r.get("max_sog_knots") is not None else 0.0,
+                    ping_count=len(track_pts) or 1,
+                    was_moored=bool(r.get("was_moored")),
+                    moored_seconds=float(r.get("moored_duration_seconds") or 0.0),
+                    destination=r.get("destination"),
+                    call_sign=r.get("call_sign"),
+                    imo_number=r.get("imo_number"),
+                    ship_length=r.get("ship_length"),
+                    track=track_pts,
+                    db_id=int(r["id"]),
+                    _last_db_save=end_dt,
+                )
+                self.active_transits[mmsi] = session
+                restored += 1
+                _LOGGER.info(
+                    "🔄 Restored active transit #%d for %s (MMSI: %d | Duration so far: %ds | SOG: %.1f kn)",
+                    r["id"],
+                    session.vessel_name or "Unknown",
+                    mmsi,
+                    int((end_dt - start_dt).total_seconds()),
+                    session.max_sog,
+                )
+
+            if restored > 0:
+                self.peak_concurrent = max(self.peak_concurrent, len(self.active_transits))
+                self.peak_concurrent_timestamp = ref
+
+            return restored
+
     async def purge_all_memory(self) -> None:
         """Clear all active sessions, caches, and counters in memory."""
         async with self._lock:
@@ -709,7 +905,9 @@ class TransitTracker:
         async with self._lock:
             count = 0
             for mmsi in list(self.active_transits.keys()):
-                session = self.active_transits.pop(mmsi)
+                session = self.active_transits.get(mmsi)
+                if session is None:
+                    continue
                 await self._flush_session(session, reason=reason)
                 count += 1
             return count
@@ -717,10 +915,11 @@ class TransitTracker:
     def get_live_snapshot(self, now: datetime | None = None) -> dict[str, Any]:
         """Return a snapshot of all currently active vessels inside the geofence."""
         ref = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+        sessions_copy = list(self.active_transits.values())
         vessels = [
             self.get_live_dict_for_session(session, ref)
             for session in sorted(
-                self.active_transits.values(),
+                sessions_copy,
                 key=lambda s: s.first_seen,
                 reverse=True,
             )
@@ -746,3 +945,8 @@ class TransitTracker:
                 ),
             },
         }
+
+    async def get_live_snapshot_async(self, now: datetime | None = None) -> dict[str, Any]:
+        """Return a lock-synchronized snapshot of all currently active vessels inside the geofence."""
+        async with self._lock:
+            return self.get_live_snapshot(now=now)

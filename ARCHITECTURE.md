@@ -73,9 +73,9 @@ flowchart TD
 
 ### 2.1 Ingestion Layer (`app/ingestor.py`)
 Shipsy supports multiple concurrent ingestion transports configured via `INGEST_MODE` (`AUTO`, `MQTT`, `UDP`, `TCP`, `STREAM`, `HTTP`, or `DISABLED`):
-- **MQTT Ingest**: Uses `paho-mqtt` to subscribe to AIS topics (`ais/#`, `aiscatcher/#`). Supports automatic broker discovery (`MQTT_HOST=auto`) probing common local Home Assistant Mosquitto addresses (`homeassistant.local`, `homeassistant`, `mosquitto`).
-- **UDP Socket Server**: Asynchronous DatagramProtocol listening on `STREAM_PORT` (default `:5001`) parsing newline-delimited JSON messages emitted by AIS-catcher.
-- **TCP Socket Server**: Asynchronous socket server accepting persistent streaming connections on `STREAM_PORT`.
+- **MQTT Ingest**: Uses `aiomqtt` to subscribe to AIS topics (`ais/#`, `aiscatcher/#`). Supports automatic broker discovery (`MQTT_HOST=auto`) probing common local Home Assistant Mosquitto addresses (`homeassistant.local`, `homeassistant`, `mosquitto`).
+- **UDP Socket Server**: Asynchronous DatagramProtocol listening on `STREAM_PORT` (default `:5001`) parsing newline-delimited JSON messages emitted by AIS-catcher with anchored task tracking and bounded backpressure (`MAX_PENDING_PAYLOAD_TASKS = 500`).
+- **TCP Socket Server & Client**: Asynchronous socket server and outbound client on `STREAM_PORT`, tracking active client streams and writers for deterministic shutdown and reconnect cleanup.
 - **HTTP Endpoint**: `POST /api/ingest` allowing push ingestion from webhooks or HTTP relays.
 - **Payload Normalization**: Translates raw AIS-catcher JSON variants into normalized internal dictionaries (handling both camelCase and snake_case keys for lat, lon, sog, cog, mmsi, heading, shipname, imo, dimensions, etc.).
 
@@ -99,7 +99,11 @@ To prevent flash storage degradation and database lock contention caused by high
 - **Concurrency Tracking**: Measures the number of active vessels concurrently in the geofence, recording all-time peaks and hourly peaks.
 - **Lifecycle & Sweeping**:
   - A background loop sweeps active sessions every 30 seconds.
-  - When a vessel exits the geofence or goes silent for longer than `SESSION_TIMEOUT_MINUTES` (default: 15 min), the session is finalized and flushed to SQLite as a completed transit.
+  - When a vessel exits the geofence or goes silent for longer than `SESSION_TIMEOUT_MINUTES` (default: 15 min), the session is finalized and marked completed in SQLite.
+- **Restart Resilience & Resumption Stitching**:
+  - **Startup Hydration**: On application boot (prior to starting AIS ingest), active in-flight transit sessions from SQLite (`is_active = 1`) are restored back into memory with full continuity (preserving `first_seen`, CPA distance, max speed, moored time, and map breadcrumbs).
+  - **Anti-Split Resumption Guard**: When an incoming AIS position packet arrives for an untracked MMSI, Shipsy checks for any recently ended or open transit in SQLite within `SESSION_TIMEOUT_MINUTES`. If found, it re-adopts and resumes the existing transit row rather than inserting a duplicate.
+  - **Self-Healing Auto-Deduplication**: On boot and on-demand via the Web UI Settings, Shipsy detects and merges split transit fragments caused by past restarts or temporary signal loss, healing all-time and daily counts.
 
 ```mermaid
 stateDiagram-v2
@@ -133,7 +137,7 @@ stateDiagram-v2
 ```
 
 ### 2.4 Persistence Layer (`app/database.py`)
-Shipsy utilizes SQLite with Write-Ahead Logging (`PRAGMA journal_mode=WAL`) and `PRAGMA synchronous=NORMAL` for high-throughput, non-blocking reads.
+Shipsy utilizes SQLite with Write-Ahead Logging (`PRAGMA journal_mode=WAL`), `PRAGMA synchronous=NORMAL`, and an internal `asyncio.Lock` (`_write_lock`) to serialize write transactions while allowing non-blocking concurrent reads.
 - **`transits` table**: Historical transits record with calculated duration, max speed, minimum distance, moored durations, and vessel metadata.
 - **`hourly_concurrency` table**: Tracks peak concurrent vessel loads by hour.
 - **`app_settings` table**: Dynamic runtime configuration overrides (geofence coordinates, radius, thresholds) applied via the UI without requiring container restarts.
@@ -152,7 +156,9 @@ Enriches vessel entries with up to 3 persistent images stored on `/data/photos`:
      - **Refresh**: Re-queries alternative photo sources while blacklisting the current image hash.
      - **Upload**: Accepts a user-uploaded image file (`multipart/form-data`) to replace the current photo.
      - **Delete (Bin)**: Deletes cached photos for the vessel, blacklists their hashes, and reverts to the category placeholder.
-4. **Maintenance Endpoints**:
+4. **Maintenance & Deduplication Endpoints**:
+   - `GET /api/transits/deduplicate/preview`: Scans and previews split or duplicate transit fragments in SQLite without modifying records.
+   - `POST /api/transits/deduplicate`: Atomically merges split transit pairs and purges duplicate records.
    - `POST /api/photos/backfill`: Asynchronously backfills missing photos for historical transits.
    - `POST /api/photos/blacklist/clear`: Clears image hash blacklists to allow fresh downloads.
    - `DELETE /api/photos/custom`: Deletes all user-uploaded custom photos and reverts those ships to standard photos or placeholders.
@@ -174,7 +180,7 @@ Provides real-time local tidal curves and water level predictions with global pr
    - Supports metric (`METRES` / `m`) and imperial (`FEET` / `ft`) height units.
    - Configurable manual or automatic time offset (`tide_time_offset_min`, -120 to +120 minutes) to adjust predictions for upstream river channels or private moorings that lead or lag the reference port.
    - Intelligent auto-calculation (`GET /api/tides/auto-offset`) that determines tidal wave propagation lead/lag between the user's home location and the reference port (e.g., -15 min for Portishead relative to Avonmouth in the Severn Estuary).
-   - Computes current water height, min/max range, and upcoming High (`H: HH:MM`) and Low (`L: HH:MM`) tide times.
+   - Computes current water height, min/max range, and next upcoming High (`H: HH:MM`) and Low (`L: HH:MM`) tide times in 24-hour format (with midnight as `00:MM`).
    - Exposes direct `verification_url` linking to the official UKHO or NOAA station tables.
    - Caches live API data in-memory for 6 hours (15 minutes for offline harmonic model).
 3. **API Serving & Presentation**:
@@ -214,7 +220,7 @@ Shipsy is engineered to run seamlessly as a standalone container, behind reverse
   - **Tides**: `/api/tides`, `/api/tides/stations`, `/api/tides/auto-offset`.
   - **Photo Subsystem**: `/api/photos/{mmsi}`, `/api/photos/{mmsi}/{index}`, `/api/photos/{mmsi}/blacklist`, `/api/photos/{mmsi}/refresh`, `/api/photos/{mmsi}/upload`, `DELETE /api/photos/{mmsi}`, `/api/photos/blacklist/clear`, `DELETE /api/photos/custom`, `/api/photos/backfill`, `/api/photos/purge`.
   - **System & Integrations**: `/api/settings` (GET/POST), `/api/settings/reset` (POST), `/api/changelog`, `/api/ha/state` (Home Assistant `ais_ship_tracker` endpoint).
-  - **WebSocket Channel**: Real-time broadcast channel at `/ws/live` streaming live vessel coordinate changes, transit entries/exits, and statistics updates.
+  - **WebSocket Channel**: Real-time broadcast channel at `/ws/live` streaming live vessel coordinate changes, transit entries/exits, and statistics updates with concurrent receive-disconnect monitoring and bounded send timeouts.
   - **URL Deep-Linking**: Client-side hash routing supporting `#<mmsi>` (e.g. `#235055512`, `#ship/<mmsi>`) to inspect any active or historical vessel, and `#story` (`#daily`, `#wrapped`) to open the 24-Hour Maritime Story modal with automated URL synchronization and error toast notifications for invalid/unfound MMSIs.
 - **Frontend SPA (`frontend/`)**:
   - Developed with **React 19**, **TypeScript**, **Vite**, **Tailwind CSS**, and **shadcn/ui** (Radix UI primitives + Lucide icons).
@@ -224,15 +230,16 @@ Shipsy is engineered to run seamlessly as a standalone container, behind reverse
       - `MetricsGrid`: 24-hour KPI cards (total transits, unique vessels, peak speed, peak concurrency).
       - `TideCard`: Ocean Watch style tidal curve card with live water-level fill, interactive scrub tooltip, and High/Low tide markers.
       - `LiveVesselsPanel`: Condensed active vessels table with fixed proportional column widths, sticky header, internal scrolling, and synchronized desktop height matching the live map.
+      - `NavStatusBadge`: Interactive navigational status badge formatting long status titles into concise tags with hover/tap popovers revealing full official ITU-R status names.
       - `LiveVesselsMap`: Interactive Leaflet map displaying active vessels, heading arrows, movement trails, and geofence boundaries.
-      - `LeaderboardsGrid`: Tabbed rankings for fastest vessels, longest moored vessels (aggregated running totals per ship), longest vessels, closest CPA, and most frequent visitors.
+      - `LeaderboardsGrid`: Ranked leaderboards for most frequent vessels, fastest vessels, longest vessels, closest CPA, time in zone (cumulative duration in bounding box), longest moored vessels, flags, vessel categories, peak concurrency, and busiest days of the week.
       - `RecentTransitsPanel`: Searchable and filterable history of completed transits.
-      - `VesselInspectorDialog`: Deep-dive modal with AIS static telemetry, vessel flag state, voyage destination, dimensions, entry/last-seen timestamps, and photo carousel with moderation controls.
+      - `VesselInspectorDialog`: Deep-dive modal with floating over-image flag and live status badges, celebratory awards, unified 6-cell telemetry grid (speed with current SOG and max knots, distance, dimensions, duration, destination, and exit/entry times), and photo carousel with moderation controls.
     - `src/components/settings/`:
       - `SettingsView`: Geofence coordinate editor, ingestion mode selectors, threshold sliders, and telemetry simulator.
       - `ReleaseNotesDialog`: Modal changelog viewer fetching release history from `/api/changelog`.
     - `src/components/wrapped/`:
-      - `DailyReportModal`: 24-Hour Maritime Story modal with vessel highlight cards, nationality flag pills, award badges (all-time records, sighting count milestones, new flags), canvas confetti bursts, category breakdowns, jump-to-card navigation, and layered vessel inspection overlays for non-story ships.
+      - `DailyReportModal`: 24-Hour Maritime Story modal with vessel highlight cards, over-image nationality flag and 24h zone entry time badges, live speed tracking alongside max speed, unified 6-cell telemetry grid, award badges (all-time records, sighting count milestones, new flags), canvas confetti bursts, category breakdowns, jump-to-card navigation, and layered vessel inspection overlays for non-story ships.
     - `src/components/layout/`:
       - `Header`: Responsive application header with status popovers, live story indicator ring, theme switcher, and navigation tabs.
   - **Theming & Color System**: Supports persistent Light and Dark themes via `useTheme` and HSL CSS variables in `index.css`. UI components use semantic Tailwind tokens (`bg-card`, `text-foreground`, `border-border`) ensuring consistent contrast across modes without hardcoded colors.
@@ -261,6 +268,8 @@ erDiagram
         real min_distance_km
         int was_moored
         int moored_duration_seconds
+        int is_active
+        string track_json
     }
 
     hourly_concurrency {
