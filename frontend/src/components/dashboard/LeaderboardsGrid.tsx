@@ -95,7 +95,8 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
     durationSeconds?: number | null,
     destination?: string | null,
     wasMoored?: boolean,
-    mooredSeconds?: number | null
+    mooredSeconds?: number | null,
+    totalTransits?: number | null
   ) => {
     const fallbackNow = new Date().toISOString();
     const vessel: LiveVessel = {
@@ -105,10 +106,10 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
       vessel_class: "Class A",
       latitude: 0,
       longitude: 0,
-      sog: sog ?? null,
+      sog: null,
       cog: null,
       heading: null,
-      nav_status_string: wasMoored ? "Moored" : "Completed Transit",
+      nav_status_string: "",
       icon: wasMoored ? "mdi:anchor" : "mdi:ferry",
       first_seen: firstSeen || lastSeen || fallbackNow,
       last_seen: lastSeen || firstSeen || fallbackNow,
@@ -123,6 +124,7 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
       ping_count: 1,
       destination: destination ?? null,
       ship_length: length,
+      total_transits: totalTransits ?? 1,
       is_live: false,
       photo_urls: [
         resolvePhotoUrl(`/api/photos/${mmsi}/1`),
@@ -228,7 +230,10 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
                           r.start_time || r.last_seen,
                           r.last_seen,
                           r.total_duration_seconds,
-                          r.destination
+                          r.destination,
+                          false,
+                          0,
+                          r.total_transits || r.transit_count
                         )
                       }
                     >
@@ -302,7 +307,10 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
                           r.start_time,
                           r.end_time,
                           r.duration_seconds,
-                          r.destination
+                          r.destination,
+                          false,
+                          0,
+                          r.total_transits
                         )
                       }
                     >
@@ -376,7 +384,10 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
                           r.start_time,
                           r.end_time,
                           r.duration_seconds,
-                          r.destination
+                          r.destination,
+                          false,
+                          0,
+                          r.total_transits
                         )
                       }
                     >
@@ -450,7 +461,10 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
                           r.start_time,
                           r.end_time,
                           r.duration_seconds,
-                          r.destination
+                          r.destination,
+                          false,
+                          0,
+                          r.total_transits
                         )
                       }
                     >
@@ -524,7 +538,10 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
                           r.start_time || r.last_seen,
                           r.last_seen,
                           r.duration_seconds,
-                          r.destination
+                          r.destination,
+                          false,
+                          0,
+                          r.total_transits || r.transit_count
                         )
                       }
                     >
@@ -596,7 +613,8 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
                           r.duration_seconds,
                           r.destination,
                           true,
-                          r.moored_duration_seconds
+                          r.moored_duration_seconds,
+                          r.total_transits
                         )
                       }
                     >

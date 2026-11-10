@@ -48,6 +48,7 @@ services:
       DB_PATH: /data/ais_records.db
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       ENABLE_DEBUG: ${ENABLE_DEBUG:-false}
+      ENABLE_WRAPPED: ${ENABLE_WRAPPED:-true}
 
 volumes:
   shipsy_data:

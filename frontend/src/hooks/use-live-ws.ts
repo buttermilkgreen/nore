@@ -29,6 +29,20 @@ export function useLiveWebSocket(options: UseLiveWsOptions = {}) {
       reconnectTimerRef.current = null;
     }
 
+    // Teardown any pre-existing socket to avoid orphaned handlers and duplicate reconnect cycles
+    if (wsRef.current) {
+      wsRef.current.onopen = null;
+      wsRef.current.onmessage = null;
+      wsRef.current.onerror = null;
+      wsRef.current.onclose = null;
+      try {
+        wsRef.current.close();
+      } catch {
+        // Ignore close errors
+      }
+      wsRef.current = null;
+    }
+
     try {
       const socketUrl = getWsUrl("/ws/live");
       setWsStatus(attemptRef.current > 0 ? "reconnecting" : "connecting");
@@ -89,10 +103,19 @@ export function useLiveWebSocket(options: UseLiveWsOptions = {}) {
     return () => {
       if (reconnectTimerRef.current) {
         window.clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = null;
       }
       if (wsRef.current) {
+        wsRef.current.onopen = null;
+        wsRef.current.onmessage = null;
+        wsRef.current.onerror = null;
         wsRef.current.onclose = null;
-        wsRef.current.close();
+        try {
+          wsRef.current.close();
+        } catch {
+          // Ignore
+        }
+        wsRef.current = null;
       }
     };
   }, [connect]);

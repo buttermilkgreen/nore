@@ -162,11 +162,16 @@ export function useDashboardData() {
   useEffect(() => {
     fetchAll(false);
     fetchSettings();
+  }, [fetchAll, fetchSettings]);
+
+  // Relax REST polling interval when real-time WebSocket stream is active
+  useEffect(() => {
+    const pollInterval = wsStatus === "connected" ? 30000 : 5000;
     const interval = window.setInterval(() => {
       fetchAll(true);
-    }, 5000);
+    }, pollInterval);
     return () => window.clearInterval(interval);
-  }, [fetchAll, fetchSettings]);
+  }, [fetchAll, wsStatus]);
 
   return {
     live,

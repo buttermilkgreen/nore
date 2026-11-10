@@ -71,12 +71,14 @@ interface SettingsViewProps {
   settingsData: SettingsResponse | null;
   onRefresh: () => void;
   onNavigateDashboard: () => void;
+  onLaunchSimulatedWrapped?: () => void;
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
   settingsData,
   onRefresh,
   onNavigateDashboard,
+  onLaunchSimulatedWrapped,
 }) => {
   // Accordion state: All closed by default
   const [openSections, setOpenSections] = useState<string[]>([]);
@@ -106,6 +108,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [dailyShipCount, setDailyShipCount] = useState(5);
   const [dailyLargestPool, setDailyLargestPool] = useState(7);
   const [dailyAwardsEnabled, setDailyAwardsEnabled] = useState(true);
+  const [wrappedEnabled, setWrappedEnabled] = useState(true);
+  const [wrappedStartMonth, setWrappedStartMonth] = useState(12);
+  const [wrappedStartDay, setWrappedStartDay] = useState(20);
+  const [wrappedDurationDays, setWrappedDurationDays] = useState(14);
 
   // Tide Configuration State
   const [tidesEnabled, setTidesEnabled] = useState(true);
@@ -194,6 +200,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setDailyLargestPool(ui.daily_report_largest_pool);
     if (ui.daily_report_awards_enabled !== undefined)
       setDailyAwardsEnabled(Boolean(ui.daily_report_awards_enabled));
+    if (ui.wrapped_enabled !== undefined)
+      setWrappedEnabled(Boolean(ui.wrapped_enabled));
+    if (ui.wrapped_start_month !== undefined)
+      setWrappedStartMonth(Number(ui.wrapped_start_month) || 12);
+    if (ui.wrapped_start_day !== undefined)
+      setWrappedStartDay(Number(ui.wrapped_start_day) || 20);
+    if (ui.wrapped_duration_days !== undefined)
+      setWrappedDurationDays(Number(ui.wrapped_duration_days) || 14);
   }, [settingsData]);
 
   // Dynamically load candidate tide stations near the current coordinate center
@@ -338,6 +352,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         daily_report_ship_count: dailyShipCount,
         daily_report_largest_pool: dailyLargestPool,
         daily_report_awards_enabled: dailyAwardsEnabled,
+        wrapped_enabled: wrappedEnabled,
+        wrapped_start_month: wrappedStartMonth,
+        wrapped_start_day: wrappedStartDay,
+        wrapped_duration_days: wrappedDurationDays,
         tides_enabled: tidesEnabled,
         tide_provider: tideProvider,
         tide_station_id: tideStationId.trim() || null,
@@ -546,6 +564,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const photoStats = settingsData?.photo_library;
   const dbStats = settingsData?.database;
   const enableDebug = Boolean(settingsData?.config?.enable_debug);
+  const enableWrapped = settingsData?.config?.enable_wrapped !== false;
   const nearestPrimary = stationCandidates.find((s) => s.is_primary !== false) || stationCandidates[0];
 
   return (
@@ -1385,6 +1404,99 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </p>
                 </div>
               </div>
+
+              {/* Shipsy Wrapped Annual Availability Schedule (Hidden if ENABLE_WRAPPED=false) */}
+              {enableWrapped && (
+                <div className="space-y-4 p-4 rounded-lg border border-border/70 bg-card">
+                  <div className="flex items-center justify-between gap-4">
+                    <div className="space-y-0.5">
+                      <Label htmlFor="wrapped-toggle" className="text-sm font-medium text-foreground cursor-pointer flex items-center gap-1.5">
+                        <span>🎆 Shipsy Wrapped (Year in Review)</span>
+                      </Label>
+                      <p className="text-xs text-muted-foreground">
+                        Automatically reveal the annual Shipsy Wrapped button in the header starting on your chosen date
+                      </p>
+                    </div>
+                    <Switch
+                      id="wrapped-toggle"
+                      checked={wrappedEnabled}
+                      onCheckedChange={setWrappedEnabled}
+                    />
+                  </div>
+
+                  {wrappedEnabled && (
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 pt-2 border-t border-border/60">
+                      <div className="space-y-1.5">
+                        <Label htmlFor="wrapped-month" className="text-xs font-medium text-foreground">
+                          Release Month
+                        </Label>
+                        <Select
+                          value={String(wrappedStartMonth)}
+                          onValueChange={(v) => setWrappedStartMonth(parseInt(v, 10) || 12)}
+                        >
+                          <SelectTrigger id="wrapped-month" className="w-full text-xs">
+                            <SelectValue placeholder="Month" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {[
+                              "January",
+                              "February",
+                              "March",
+                              "April",
+                              "May",
+                              "June",
+                              "July",
+                              "August",
+                              "September",
+                              "October",
+                              "November",
+                              "December",
+                            ].map((mName, idx) => (
+                              <SelectItem key={mName} value={String(idx + 1)}>
+                                {mName}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <Label htmlFor="wrapped-day" className="text-xs font-medium text-foreground">
+                          Release Day
+                        </Label>
+                        <Input
+                          id="wrapped-day"
+                          type="number"
+                          min={1}
+                          max={31}
+                          value={wrappedStartDay}
+                          onChange={(e) =>
+                            setWrappedStartDay(Math.max(1, Math.min(31, parseInt(e.target.value, 10) || 1)))
+                          }
+                          className="font-mono text-xs"
+                        />
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <Label htmlFor="wrapped-duration" className="text-xs font-medium text-foreground">
+                          Available For (Days)
+                        </Label>
+                        <Input
+                          id="wrapped-duration"
+                          type="number"
+                          min={1}
+                          max={90}
+                          value={wrappedDurationDays}
+                          onChange={(e) =>
+                            setWrappedDurationDays(Math.max(1, Math.min(90, parseInt(e.target.value, 10) || 14)))
+                          }
+                          className="font-mono text-xs"
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
             </AccordionContent>
           </AccordionItem>
 
@@ -1525,6 +1637,29 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     </div>
                   </div>
 
+                  {/* Spoiler-Free Shipsy Wrapped Simulator */}
+                  {enableWrapped && (
+                    <div className="space-y-2 border-t border-border/60 pt-4">
+                      <span className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">
+                        Shipsy Wrapped (Spoiler-Free Preview)
+                      </span>
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-lg border border-amber-500/30 bg-amber-500/5 p-3.5">
+                        <div className="text-xs text-muted-foreground">
+                          Uses ship names and photos from your database with randomized stats, awards, and quiz answers so your real year-end Wrapped stays a surprise.
+                        </div>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={() => onLaunchSimulatedWrapped?.()}
+                          className="gap-1.5 text-xs h-9 shrink-0 border-amber-500/50 text-amber-500 hover:bg-amber-500/15 hover:text-amber-400"
+                        >
+                          <span>🎆 Launch Simulated Wrapped</span>
+                        </Button>
+                      </div>
+                    </div>
+                  )}
+
                   <div className="border-t border-border/60 pt-4">
                     <AlertDialog>
                       <AlertDialogTrigger asChild>
@@ -1591,7 +1726,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <div className="text-[10px] uppercase text-muted-foreground">Version</div>
                     <div className="flex items-center gap-1.5 mt-0.5">
                       <span className="text-sm sm:text-base font-bold text-foreground">
-                        v{settingsData?.system?.version || "1.0.92"}
+                        v{settingsData?.system?.version || "1.0.93"}
                       </span>
                       <button
                         type="button"
@@ -1993,7 +2128,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       <ReleaseNotesDialog
         open={releaseNotesOpen}
         onOpenChange={setReleaseNotesOpen}
-        currentVersion={settingsData?.system?.version || "1.0.92"}
+        currentVersion={settingsData?.system?.version || "1.0.93"}
       />
     </div>
   );

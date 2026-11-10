@@ -1046,16 +1046,34 @@ class TideManager:
                     fallback_station_name = str(best_st["name"])
 
             if not raw_data:
-                raw_data = self._build_harmonic_fallback(lat, lon, station_name=fallback_station_name)
-                ttl = _CACHE_TTL_FALLBACK_SECONDS
+                # Stale-While-Revalidate: Retain and extend previously cached live forecast if upstream fetch fails
+                if (
+                    cached
+                    and cached.get("data")
+                    and cached["data"].get("source") != "harmonic_model"
+                    and cached["data"].get("events")
+                ):
+                    _LOGGER.info(
+                        "Upstream tide fetch failed; retaining and extending previously cached %s forecast for 30 minutes.",
+                        cached["data"].get("source"),
+                    )
+                    cached["expires_at"] = now_mono + 1800.0  # +30 minutes
+                    self._prediction_cache[cache_key] = cached
+                else:
+                    raw_data = self._build_harmonic_fallback(lat, lon, station_name=fallback_station_name)
+                    ttl = _CACHE_TTL_FALLBACK_SECONDS
+                    cached = {
+                        "data": raw_data,
+                        "expires_at": now_mono + ttl,
+                    }
+                    self._prediction_cache[cache_key] = cached
             else:
                 ttl = _CACHE_TTL_LIVE_SECONDS
-
-            cached = {
-                "data": raw_data,
-                "expires_at": now_mono + ttl,
-            }
-            self._prediction_cache[cache_key] = cached
+                cached = {
+                    "data": raw_data,
+                    "expires_at": now_mono + ttl,
+                }
+                self._prediction_cache[cache_key] = cached
 
         return self._format_for_window(
             cached["data"],

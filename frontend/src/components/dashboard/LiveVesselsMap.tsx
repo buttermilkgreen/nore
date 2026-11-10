@@ -190,7 +190,28 @@ export const LiveVesselsMap: React.FC<LiveVesselsMapProps> = ({
 }) => {
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const mapInstanceRef = useRef<L.Map | null>(null);
-  const overlayLayerGroupRef = useRef<L.LayerGroup | null>(null);
+  const staticLayerGroupRef = useRef<L.LayerGroup | null>(null);
+  const dynamicLayerGroupRef = useRef<L.LayerGroup | null>(null);
+  const vesselLayersRef = useRef<
+    Map<
+      number,
+      {
+        marker: L.Marker;
+        glowLine: L.Polyline | null;
+        trailLine: L.Polyline | null;
+        courseLine: L.Polyline | null;
+        waypointDots: L.CircleMarker[];
+        lastLat: number;
+        lastLon: number;
+        lastTrackLen: number;
+        lastIsMoored: boolean;
+        lastHeadingDeg: number | null;
+        lastIconKey: string;
+      }
+    >
+  >(new Map());
+  const onSelectVesselRef = useRef(onSelectVessel);
+  onSelectVesselRef.current = onSelectVessel;
   const prevBboxKeyRef = useRef<string>("");
 
   const [showBoundingBox, setShowBoundingBox] = useState<boolean>(() => {
@@ -416,7 +437,9 @@ export const LiveVesselsMap: React.FC<LiveVesselsMapProps> = ({
       if (mapInstanceRef.current) {
         mapInstanceRef.current.remove();
         mapInstanceRef.current = null;
-        overlayLayerGroupRef.current = null;
+        staticLayerGroupRef.current = null;
+        dynamicLayerGroupRef.current = null;
+        vesselLayersRef.current.clear();
       }
       return;
     }
@@ -442,10 +465,12 @@ export const LiveVesselsMap: React.FC<LiveVesselsMapProps> = ({
       opacity: 0.85,
     }).addTo(map);
 
-    const overlayGroup = L.layerGroup().addTo(map);
+    const staticGroup = L.layerGroup().addTo(map);
+    const dynamicGroup = L.layerGroup().addTo(map);
 
     mapInstanceRef.current = map;
-    overlayLayerGroupRef.current = overlayGroup;
+    staticLayerGroupRef.current = staticGroup;
+    dynamicLayerGroupRef.current = dynamicGroup;
 
     // Initial default framing: close-up ship-centric zoom
     fitMapToActiveShips();
@@ -473,7 +498,9 @@ export const LiveVesselsMap: React.FC<LiveVesselsMapProps> = ({
       window.clearTimeout(resizeTimer);
       map.remove();
       mapInstanceRef.current = null;
-      overlayLayerGroupRef.current = null;
+      staticLayerGroupRef.current = null;
+      dynamicLayerGroupRef.current = null;
+      vesselLayersRef.current.clear();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [minimized]);
@@ -487,17 +514,15 @@ export const LiveVesselsMap: React.FC<LiveVesselsMapProps> = ({
     }
   }, [bboxKey, minimized, fitMapToBoundingBox]);
 
-  // Render bounding box perimeter, vessel movement trails, and interactive ship markers
+  // 1. Draw static background layers (bounding box perimeter, radial geofence, and home marker)
   useEffect(() => {
     if (minimized) return;
-    const group = overlayLayerGroupRef.current;
+    const group = staticLayerGroupRef.current;
     if (!group) return;
 
     group.clearLayers();
 
-    const latSpan = Math.max(0.002, bbox[2] - bbox[0]);
-
-    // 1. Draw the Bounding Box rectangle & radial geofence if enabled
+    // Draw the Bounding Box rectangle & radial geofence if enabled
     if (showBoundingBox) {
       const rectBounds: L.LatLngBoundsExpression = [
         [bbox[0], bbox[1]],
@@ -513,7 +538,6 @@ export const LiveVesselsMap: React.FC<LiveVesselsMapProps> = ({
         interactive: false,
       }).addTo(group);
 
-      // If RADIUS mode, also draw the circular radius inside the bounding box
       if (
         geofence &&
         geofence.mode === "RADIUS" &&
@@ -533,7 +557,7 @@ export const LiveVesselsMap: React.FC<LiveVesselsMapProps> = ({
       }
     }
 
-    // 2. Draw tiny Home icon on map if home coordinates are defined
+    // Draw tiny Home icon on map if home coordinates are defined
     const homeLat =
       typeof geofence?.home_lat === "number"
         ? geofence.home_lat
@@ -552,8 +576,17 @@ export const LiveVesselsMap: React.FC<LiveVesselsMapProps> = ({
         zIndexOffset: 500,
       }).addTo(group);
     }
+  }, [minimized, bbox, geofence, isDark, showBoundingBox]);
 
-    // 2. Draw each active vessel's movement trail & ship marker
+  // 2. Diff and smoothly update dynamic vessel markers and movement trails without DOM layer churn
+  useEffect(() => {
+    if (minimized) return;
+    const group = dynamicLayerGroupRef.current;
+    if (!group) return;
+
+    const latSpan = Math.max(0.002, bbox[2] - bbox[0]);
+    const currentMmsis = new Set<number>();
+
     vessels.forEach((vessel) => {
       if (
         typeof vessel.latitude !== "number" ||
@@ -561,13 +594,13 @@ export const LiveVesselsMap: React.FC<LiveVesselsMapProps> = ({
       ) {
         return;
       }
+      currentMmsis.add(vessel.mmsi);
 
       const isMoored =
         (vessel.sog !== null && vessel.sog < 0.5) ||
         vessel.nav_status_string === "Moored";
       const trailColor = isMoored ? "#f59e0b" : "#0284c7";
 
-      // Build coordinate array from vessel.track + current position
       const rawTrack: [number, number][] = Array.isArray(vessel.track)
         ? [...vessel.track]
         : [];
@@ -580,85 +613,210 @@ export const LiveVesselsMap: React.FC<LiveVesselsMapProps> = ({
         rawTrack.push(currentPt);
       }
 
-      // Draw movement wake polyline if at least 2 points exist
-      if (rawTrack.length >= 2) {
-        const glowLine = L.polyline(rawTrack, {
-          color: trailColor,
-          weight: 6,
-          opacity: 0.25,
-          lineCap: "round",
-          lineJoin: "round",
-        });
-        glowLine.on("click", () => onSelectVessel(vessel));
-        glowLine.addTo(group);
-
-        const trailLine = L.polyline(rawTrack, {
-          color: trailColor,
-          weight: 2.5,
-          opacity: 0.95,
-          dashArray: "5 5",
-          lineCap: "round",
-          lineJoin: "round",
-        });
-        trailLine.on("click", () => onSelectVessel(vessel));
-        trailLine.addTo(group);
-
-        // Draw small waypoint dots along historical positions if enabled
-        if (showPings) {
-          rawTrack.slice(0, -1).forEach((pt, idx) => {
-            L.circleMarker(pt, {
-              radius: idx === 0 ? 3.5 : 2.5,
-              color: trailColor,
-              fillColor: "#ffffff",
-              fillOpacity: 0.95,
-              weight: 1.5,
-            })
-              .on("click", () => onSelectVessel(vessel))
-              .addTo(group);
-          });
-        }
-      }
-
-      // Draw short projected course vector ahead of moving ships (scaled to bbox size)
       const courseDeg =
         vessel.cog !== null && vessel.cog !== undefined
           ? vessel.cog
           : vessel.heading;
+      let courseCoords: [number, number][] | null = null;
       if (!isMoored && courseDeg !== null && courseDeg !== undefined) {
         const rad = (courseDeg * Math.PI) / 180;
         const projDeg = latSpan * 0.14;
-        const cosLat = Math.max(
-          0.1,
-          Math.cos((vessel.latitude * Math.PI) / 180)
-        );
+        const cosLat = Math.max(0.1, Math.cos((vessel.latitude * Math.PI) / 180));
         const headLat = vessel.latitude + projDeg * Math.cos(rad);
-        const headLon =
-          vessel.longitude + (projDeg * Math.sin(rad)) / cosLat;
-        L.polyline(
-          [
-            [vessel.latitude, vessel.longitude],
-            [headLat, headLon],
-          ],
-          {
+        const headLon = vessel.longitude + (projDeg * Math.sin(rad)) / cosLat;
+        courseCoords = [currentPt, [headLat, headLon]];
+      }
+
+      const iconKey = `${vessel.mmsi}:${vessel.vessel_name}:${vessel.vessel_type}:${vessel.heading}:${vessel.cog}:${vessel.sog}:${vessel.nav_status_string}:${isDark}:${isMoored}`;
+      const existing = vesselLayersRef.current.get(vessel.mmsi);
+
+      if (existing) {
+        // Position update
+        if (existing.lastLat !== vessel.latitude || existing.lastLon !== vessel.longitude) {
+          existing.marker.setLatLng(currentPt);
+          existing.lastLat = vessel.latitude;
+          existing.lastLon = vessel.longitude;
+        }
+
+        // Icon update only if attributes/heading/moored/theme changed
+        if (existing.lastIconKey !== iconKey) {
+          existing.marker.setIcon(buildVesselMarkerIcon(vessel, isDark));
+          existing.lastIconKey = iconKey;
+        }
+
+        // Wake / trail polylines
+        if (rawTrack.length >= 2) {
+          if (existing.trailLine && existing.glowLine) {
+            existing.trailLine.setLatLngs(rawTrack);
+            existing.glowLine.setLatLngs(rawTrack);
+            existing.trailLine.setStyle({ color: trailColor });
+            existing.glowLine.setStyle({ color: trailColor });
+          } else {
+            const glowLine = L.polyline(rawTrack, {
+              color: trailColor,
+              weight: 6,
+              opacity: 0.25,
+              lineCap: "round",
+              lineJoin: "round",
+            });
+            glowLine.on("click", () => onSelectVesselRef.current(vessel));
+            glowLine.addTo(group);
+
+            const trailLine = L.polyline(rawTrack, {
+              color: trailColor,
+              weight: 2.5,
+              opacity: 0.95,
+              dashArray: "5 5",
+              lineCap: "round",
+              lineJoin: "round",
+            });
+            trailLine.on("click", () => onSelectVesselRef.current(vessel));
+            trailLine.addTo(group);
+
+            existing.glowLine = glowLine;
+            existing.trailLine = trailLine;
+          }
+
+          if (showPings && rawTrack.length !== existing.lastTrackLen) {
+            existing.waypointDots.forEach((d) => group.removeLayer(d));
+            existing.waypointDots = [];
+            rawTrack.slice(0, -1).forEach((pt, idx) => {
+              const dot = L.circleMarker(pt, {
+                radius: idx === 0 ? 3.5 : 2.5,
+                color: trailColor,
+                fillColor: "#ffffff",
+                fillOpacity: 0.95,
+                weight: 1.5,
+              });
+              dot.on("click", () => onSelectVesselRef.current(vessel));
+              dot.addTo(group);
+              existing.waypointDots.push(dot);
+            });
+          }
+        } else if (existing.trailLine && existing.glowLine) {
+          group.removeLayer(existing.trailLine);
+          group.removeLayer(existing.glowLine);
+          existing.trailLine = null;
+          existing.glowLine = null;
+          existing.waypointDots.forEach((d) => group.removeLayer(d));
+          existing.waypointDots = [];
+        }
+
+        // Projected course line
+        if (courseCoords) {
+          if (existing.courseLine) {
+            existing.courseLine.setLatLngs(courseCoords);
+          } else {
+            const courseLine = L.polyline(courseCoords, {
+              color: "#0284c7",
+              weight: 2,
+              opacity: 0.7,
+              dashArray: "3 4",
+              interactive: false,
+            });
+            courseLine.addTo(group);
+            existing.courseLine = courseLine;
+          }
+        } else if (existing.courseLine) {
+          group.removeLayer(existing.courseLine);
+          existing.courseLine = null;
+        }
+
+        existing.lastTrackLen = rawTrack.length;
+        existing.lastIsMoored = isMoored;
+        existing.lastHeadingDeg = courseDeg ?? null;
+      } else {
+        // Create new layers for entering vessel
+        let glowLine: L.Polyline | null = null;
+        let trailLine: L.Polyline | null = null;
+        const waypointDots: L.CircleMarker[] = [];
+
+        if (rawTrack.length >= 2) {
+          glowLine = L.polyline(rawTrack, {
+            color: trailColor,
+            weight: 6,
+            opacity: 0.25,
+            lineCap: "round",
+            lineJoin: "round",
+          });
+          glowLine.on("click", () => onSelectVesselRef.current(vessel));
+          glowLine.addTo(group);
+
+          trailLine = L.polyline(rawTrack, {
+            color: trailColor,
+            weight: 2.5,
+            opacity: 0.95,
+            dashArray: "5 5",
+            lineCap: "round",
+            lineJoin: "round",
+          });
+          trailLine.on("click", () => onSelectVesselRef.current(vessel));
+          trailLine.addTo(group);
+
+          if (showPings) {
+            rawTrack.slice(0, -1).forEach((pt, idx) => {
+              const dot = L.circleMarker(pt, {
+                radius: idx === 0 ? 3.5 : 2.5,
+                color: trailColor,
+                fillColor: "#ffffff",
+                fillOpacity: 0.95,
+                weight: 1.5,
+              });
+              dot.on("click", () => onSelectVesselRef.current(vessel));
+              dot.addTo(group);
+              waypointDots.push(dot);
+            });
+          }
+        }
+
+        let courseLine: L.Polyline | null = null;
+        if (courseCoords) {
+          courseLine = L.polyline(courseCoords, {
             color: "#0284c7",
             weight: 2,
             opacity: 0.7,
             dashArray: "3 4",
             interactive: false,
-          }
-        ).addTo(group);
-      }
+          });
+          courseLine.addTo(group);
+        }
 
-      // Draw interactive ship marker; tapping opens VesselInspectorDialog
-      const marker = L.marker([vessel.latitude, vessel.longitude], {
-        icon: buildVesselMarkerIcon(vessel, isDark),
-        keyboard: true,
-        title: `${vessel.vessel_name} (MMSI ${vessel.mmsi})`,
-      });
-      marker.on("click", () => onSelectVessel(vessel));
-      marker.addTo(group);
+        const marker = L.marker(currentPt, {
+          icon: buildVesselMarkerIcon(vessel, isDark),
+          keyboard: true,
+          title: `${vessel.vessel_name} (MMSI ${vessel.mmsi})`,
+        });
+        marker.on("click", () => onSelectVesselRef.current(vessel));
+        marker.addTo(group);
+
+        vesselLayersRef.current.set(vessel.mmsi, {
+          marker,
+          glowLine,
+          trailLine,
+          courseLine,
+          waypointDots,
+          lastLat: vessel.latitude,
+          lastLon: vessel.longitude,
+          lastTrackLen: rawTrack.length,
+          lastIsMoored: isMoored,
+          lastHeadingDeg: courseDeg ?? null,
+          lastIconKey: iconKey,
+        });
+      }
     });
-  }, [vessels, bbox, geofence, isDark, minimized, onSelectVessel, showBoundingBox, showPings]);
+
+    // Remove departed vessels that are no longer in active telemetry
+    for (const [mmsi, entry] of vesselLayersRef.current.entries()) {
+      if (!currentMmsis.has(mmsi)) {
+        group.removeLayer(entry.marker);
+        if (entry.glowLine) group.removeLayer(entry.glowLine);
+        if (entry.trailLine) group.removeLayer(entry.trailLine);
+        if (entry.courseLine) group.removeLayer(entry.courseLine);
+        entry.waypointDots.forEach((d) => group.removeLayer(d));
+        vesselLayersRef.current.delete(mmsi);
+      }
+    }
+  }, [vessels, bbox, isDark, minimized, showPings]);
 
   // Minimised Accordion Strip View
   if (minimized) {

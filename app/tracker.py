@@ -50,6 +50,7 @@ class TransitSession:
     call_sign: str | None = None
     imo_number: str | None = None
     ship_length: int | None = None
+    total_transits: int = 1
     track: list[list[float]] = field(default_factory=list)
     db_id: int | None = None
     _last_db_save: datetime | None = None
@@ -98,6 +99,7 @@ class TransitSession:
             "call_sign": self.call_sign,
             "imo_number": self.imo_number,
             "ship_length": self.ship_length,
+            "total_transits": max(1, int(self.total_transits)),
             "is_live": True,
             "photo_urls": [],
             "track": [list(pt) for pt in self.track] if self.track else [[round(self.latitude, 6), round(self.longitude, 6)]],
@@ -353,13 +355,17 @@ class TransitTracker:
             lat = msg.get("latitude")
             lon = msg.get("longitude")
             if lat is None or lon is None:
+                save_static: tuple[int, dict[str, Any]] | None = None
                 if mmsi in self.active_transits:
                     session = self.active_transits[mmsi]
                     if session.db_id is not None:
-                        try:
-                            await self.db.update_transit(session.db_id, session.to_db_row())
-                        except Exception as err:
-                            _LOGGER.debug("Error updating static metadata for transit #%s: %s", session.db_id, err)
+                        save_static = (session.db_id, session.to_db_row())
+                # Release tracker lock before static metadata DB commit
+                if save_static is not None:
+                    try:
+                        await self.db.update_transit(save_static[0], save_static[1])
+                    except Exception as err:
+                        _LOGGER.debug("Error updating static metadata for transit #%s: %s", save_static[0], err)
                 return "static_only"
 
             lat_f = float(lat)
@@ -468,6 +474,7 @@ class TransitTracker:
                     self.last_passing_ship = session.to_ha_vessel_dict()
                     try:
                         await self.db.update_transit(session.db_id, session.to_db_row(is_active=1))
+                        session.total_transits = await self.db.get_mmsi_transit_count(mmsi)
                     except Exception as err:
                         _LOGGER.error("Error updating resumed transit #%s: %s", session.db_id, err)
 
@@ -537,6 +544,7 @@ class TransitTracker:
                 try:
                     session.db_id = await self.db.insert_transit(session.to_db_row(is_active=1))
                     session._last_db_save = now_utc
+                    session.total_transits = await self.db.get_mmsi_transit_count(mmsi)
                 except Exception as err:
                     _LOGGER.error("Error inserting initial transit for MMSI %s: %s", mmsi, err)
 
@@ -648,26 +656,42 @@ class TransitTracker:
             ):
                 self.last_passing_ship = session.to_ha_vessel_dict()
 
-            # Persist live updates to SQLite so vessel is immediately recorded in all tables
-            db_needs_update = (
-                session.max_sog > prev_max_sog
-                or session.min_distance_km < prev_min_dist
-                or session.vessel_name != prev_name
-                or session._last_db_save is None
-                or (now_utc - session._last_db_save).total_seconds() >= 10.0
+            # Determine if a database write is needed.
+            # Initial detection (session.db_id is None) saves immediately so the vessel is recorded in active transits.
+            # Ongoing live updates are throttled to at most once every 10-15s per vessel, or on meaningful name updates.
+            time_since_last_save = (
+                (now_utc - session._last_db_save).total_seconds()
+                if session._last_db_save is not None
+                else 999.0
             )
+            db_needs_update = (
+                session.db_id is None
+                or time_since_last_save >= 10.0
+                or (time_since_last_save >= 5.0 and session.vessel_name != prev_name)
+            )
+
+            pending_db_save: tuple[int | None, dict[str, Any], int] | None = None
             if db_needs_update:
-                try:
-                    if session.db_id is not None:
-                        await self.db.update_transit(session.db_id, session.to_db_row(is_active=1))
-                    else:
-                        session.db_id = await self.db.insert_transit(session.to_db_row(is_active=1))
-                    session._last_db_save = now_utc
-                except Exception as err:
-                    _LOGGER.error("Error updating transit for MMSI %s: %s", mmsi, err)
+                session._last_db_save = now_utc
+                pending_db_save = (session.db_id, session.to_db_row(is_active=1), mmsi)
 
             self._broadcast_ws("vessel_updated", self.get_live_dict_for_session(session, now_utc))
-            return "updated"
+
+        # Perform database write OUTSIDE the tracker mutex to prevent locking concurrent reads/WebSockets
+        if pending_db_save is not None:
+            db_id, db_row, mmsi = pending_db_save
+            try:
+                if db_id is not None:
+                    await self.db.update_transit(db_id, db_row)
+                else:
+                    new_id = await self.db.insert_transit(db_row)
+                    async with self._lock:
+                        if mmsi in self.active_transits:
+                            self.active_transits[mmsi].db_id = new_id
+            except Exception as err:
+                _LOGGER.error("Error updating transit for MMSI %s: %s", mmsi, err)
+
+        return "updated"
 
     async def _update_concurrency(self, now_utc: datetime) -> None:
         """Track peak concurrent ships in memory and persist new hourly highs to SQLite."""
@@ -862,6 +886,7 @@ class TransitTracker:
                     call_sign=r.get("call_sign"),
                     imo_number=r.get("imo_number"),
                     ship_length=r.get("ship_length"),
+                    total_transits=max(1, int(r.get("total_transits") or 1)),
                     track=track_pts,
                     db_id=int(r["id"]),
                     _last_db_save=end_dt,

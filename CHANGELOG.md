@@ -1,17 +1,35 @@
 # Changelog
 
+## [1.0.93] - 2026-11-10
+
+### Performance & Speed
+- Improved startup and page load times across the dashboard.
+- Reduced interface lag and map stutter during busy ship traffic.
+
+### Dashboard & Cards
+- Smoothed live map vessel tracking and marker animations.
+- Cleaned up ship card layouts and text alignment across the dashboard.
+
+### Fixes
+- Fixed occasional app freezes and tide forecast dropouts during connection issues.
+
 ## [1.0.92] - 2026-11-06
 
 ### Live Map & Dashboard
-- Added a map toggle for trail waypoint pings (position dots along movement paths), defaulted off.
-- Added a Time in Zone leaderboard ranking vessels by total cumulative duration spent inside boundary box.
+- Overlaid map action controls directly onto the map canvas for a cleaner look.
+- Added a toggle to show or hide ship position dots along movement trails.
+- Added a Time in Zone leaderboard ranking vessels by total time tracked.
+
+### Vessel Cards & Story
+- Added milestone award badges and confetti animations for record-breaking vessels.
+- Redesigned ship cards to display live speed, destination, and zone passage times.
 
 ### Fixes
-- Improved resilience during restarts to prevent duplicate entries.
-- Fixed an application startup crash caused by database index migration order conflicts.
-- Fixed tide card predictions to strictly show upcoming high and low tides rather than times in the past.
-- Fixed memory leaks and stale WebSocket connections during heavy AIS traffic bursts.
-- Fixed truncated vessel status badges in the active ships table with concise labels and hover popovers.
+- Fixed an app crash when starting up with older databases.
+- Fixed tide cards showing past events instead of the next upcoming tides.
+- Fixed duplicate ship entries when restarting the server while vessels were in view.
+- Fixed background memory buildup and freezing during heavy ship traffic.
+- Fixed clipped vessel status badges with concise labels and tap popovers.
 
 ## [1.0.91] - 2026-11-03
 
@@ -19,144 +37,114 @@
 - Updated how vessel photos are displayed so they appear larger without truncation.
 
 ### Fixes
-- Made Home Assistant Ingress more reliable
+- Made Home Assistant Ingress connection and photo loading more reliable.
 
 ## [1.0.9] - 2026-11-03
 
 ### 24-Hour Stories & Awards
-- Added celebratory Story Card Awards and All-Time Records featuring animated confetti bursts, photo badges, and guaranteed promotion for record-breaking vessels.
-- Added a Story Card Awards toggle in Daily Summary settings and an on-demand award winner generator in the simulator.
-- Added country flag and nationality pills to the top-left of vessel photos in story cards.
-- Made every ship on the daily story summary interactive to open detailed vessel cards without interrupting the story.
+- Added celebratory awards and confetti for record-breaking vessels in the daily story.
+- Added country flag badges to story cards and made all summary ships clickable.
 
 ### Live Map & Navigation
-- Added a padlock button in the map header to lock and persist your custom pan center and zoom level across sessions.
-- Updated default live map framing to center tighter on active vessels while keeping full-perimeter view via the Fit Box button.
+- Added a map lock button to save your preferred view position and zoom level.
+- Centered the live map tighter around active ships.
 
 ### Vessel Details & Photos
-- Added ambient color glow backdrops behind vessel photos to eliminate empty side gutters on portrait images.
-- Simplified live navigational status badges to standard labels like "Under way" with full status details available on hover.
-- Streamlined the Longest Moored leaderboard by displaying only total running moored duration for each vessel.
+- Added ambient color glow behind portrait ship photos.
+- Simplified vessel status badges to clear terms like "Under way".
 
 ### Fixes
-- Fixed mobile vessel dialog sizing on iOS and Android to prevent image cropping and eliminate horizontal scrolling.
-- Removed redundant bottom Close buttons from vessel dialogs to optimize screen space on mobile viewports.
+- Fixed mobile ship popups to fit cleanly on screen without cropping photos.
 
 ## [1.0.8] - 2026-11-02
 
 ### Live Map & Dashboard
-- Added a home icon marker on the live map showing your configured home location coordinates.
-- Streamlined map header controls with clean icon-only buttons for zoom-to-fit, perimeter boundary toggling, and collapsing the map.
-- Cleaned up redundant subtitle text and provider badges from the map header.
-
-### Leaderboards & Metrics
-- Aggregated Longest Moored stats into single running totals per vessel so each ship appears only once.
+- Added a home location pin to the live map.
+- Simplified map header buttons with clean icons for zooming, boundaries, and collapsing.
+- Combined moored statistics into a single total per vessel on leaderboards.
 
 ### Settings & Geofencing
-- Added address, harbour, and postcode search with one-click device GPS detection to easily set geofence home coordinates.
-- Moved Home Reference Point into top-level Geofence settings with collapsible manual coordinate controls.
-- Added a one-click Reset to Defaults option with reliable cross-reboot persistence.
+- Added address search and one-click GPS detection to easily set your home location.
+- Added a one-click Reset to Defaults button in Settings.
 
 ### Fixes
-- Fixed live fleet table and story vessel thumbnail loading to reliably display newly downloaded ship photos.
-- Fixed horizontal scrolling on leaderboard cards by condensing column widths and adding responsive text truncation.
-- Fixed Simulator panel text contrast for clear legibility across light and dark themes.
+- Fixed missing ship photo thumbnails in the live table and story circle.
+- Fixed leaderboard tables causing horizontal scrolling on smaller screens.
+- Fixed hard-to-read text contrast in Settings simulator notices.
 
 ## [1.0.7] - 2026-11-02
 
-### Dashboard & Tides
-- Simplified the tide card header by removing external link icons and displaying station names as clean static text.
-
-### Settings & Release Notes
-- Added an info `(i)` button directly beside the version number in Settings to open Release Notes, removing redundant dialog triggers.
-- Removed the manual "Backfill Photos" button to streamline photo management.
+### Dashboard & Settings
+- Simplified the tide card title for a cleaner look matching other cards.
+- Added an info button beside the version number in Settings to open Release Notes.
 
 ### Fixes
-- Fixed vessel inspection dialog photos failing to load under Home Assistant Ingress by ensuring API and image URL resolution is strictly idempotent.
+- Fixed ship photos failing to load when running inside Home Assistant.
 
 ## [1.0.6] - 2026-11-02
 
 ### Live Map & Dashboard
-- Added an interactive OpenStreetMap/Leaflet live map with vessel trails, heading arrows, click-to-inspect, and desktop/mobile responsiveness.
-- Positioned the live map alongside the active vessels table on desktop and below on mobile, with a collapsible "Hide Map" toggle.
-- Condensed active vessels table with fixed proportional columns, sticky headers, and internal scrolling to eliminate horizontal scrollbars.
+- Added a live interactive map showing active ships, heading arrows, and movement trails.
+- Positioned the live map beside active ships on desktop and below on mobile, with a hide toggle.
+- Streamlined the active vessels table to prevent horizontal scrolling.
 
 ### Tides & Water Levels
-- Added an interactive Tide card displaying a continuous 24-hour water curve, live level fill, high/low times, and touch/cursor scrubbing.
-- Added global tide settings supporting UK Admiralty EasyTide and US NOAA CO-OPS stations with automatic regional port detection.
-- Added an automatic tidal offset calculator for channel lead/lag times, vertical datum selection, and height unit preferences (metres/feet).
-- Improved reference port detection to prioritize primary stations with complete low-water data over drying secondary ports.
+- Added an interactive 24-hour Tide card with live water levels, high/low times, and touch scrubbing.
+- Added global tide support for UK and US stations with automatic local port detection and timing offsets.
 
 ### Vessel Details & Photos
-- Added a three-way photo action menu (Refresh, Upload, Delete) to ship cards.
-- Added vessel registry country flags and last-seen timestamps to ship cards.
-- Refined dialog alignment, leaderboard single-line typography, and 24-hour story swipe sensitivity to prevent accidental slide changes.
-
-### Deep Linking & Settings
-- Added URL hash deep linking (`#<mmsi>` and `#story`) with automatic address bar syncing and error toasts.
-- Added an in-app Release Notes dialog in Settings with keyword search and version filtering.
-- Consolidated all photo metrics, custom upload counts, and cleanup tools under System settings.
+- Added photo management options to refresh images, upload custom photos, or remove photos.
+- Added country flags and last-seen times to ship cards.
+- Added direct web links to open any ship card or the daily story via URL.
 
 ### Fixes
-- Fixed vessel image routing under Home Assistant Ingress subpaths to ensure all thumbnails, stories, and popups load without 404 errors.
+- Fixed vessel photos failing to load in Home Assistant.
 
 ## [1.0.5] - 2026-11-01
 
 ### Dashboard & Layout
-- Moved "Currently in View" to the top of the dashboard, displaying it conditionally only when ships are actively tracked.
-- Added vessel photo thumbnails with fallback icons to the active vessels table and mobile cards.
-- Consolidated summary metrics into a single four-column row across mobile and desktop, removing redundant counters.
-- Enhanced popup dialog close buttons with prominent backdrop-blurred circular styling.
+- Moved active ships to the top of the dashboard, showing only when vessels are in view.
+- Added ship photo thumbnails to the active vessels list and mobile cards.
+- Streamlined summary metric cards into a clean single row across all screens.
 
-### Vessel Photos & Blacklisting
-- Added a thumbs-down action on photos to blacklist inaccurate images with automatic alternative fetching.
-- Added an interactive refresh button on photo placeholders to re-query external image providers while excluding blacklisted photos.
-- Added a blacklisted photos counter and restore button in Settings to clear accidental blacklists.
+### Vessel Photos
+- Added a thumbs-down button on ship photos to reject bad images and find alternatives.
+- Added photo blacklist management in Settings to restore mistakenly rejected photos.
 
-### Home Assistant & Ingress
-- Added native support for Home Assistant Ingress and subpath reverse proxies using relative Vite assets and dynamic API/WebSocket base path detection.
-- Preserved Ingress proxy subpath prefixes across single-page navigation between the dashboard and settings views.
+### Home Assistant & Networking
+- Added full support for running inside Home Assistant and custom reverse proxies.
 
 ### Fixes
-- Fixed vessel photo letterboxing and hull cropping in dialogs and story cards with adaptive aspect-ratio containers.
+- Fixed ship photos stretching, letterboxing, or getting cropped in cards and stories.
 
 ## [1.0.4] - 2026-10-28
 
-### Frontend & UI
-- Set light mode as default for new sessions while persisting user toggle preferences.
-- Expanded header to full width on desktop displays for an edge-to-edge layout.
-- Formatted all timestamps app-wide with time preceding date in the selected local timezone, removing raw UTC labels.
+### Appearance & Navigation
+- Set light mode as the default theme while preserving user theme preferences.
+- Expanded the header bar to full width on desktop screens.
+- Formatted all times in your local timezone, removing raw UTC references.
 
 ### Dashboard & Leaderboards
-- Added Flag, Vessel Category, and Day of the Week leaderboards showing unique ship and total transit counts.
-- Removed the legacy mobile table proof-of-concept comparison page and route.
+- Added leaderboards for Flag Country, Vessel Category, and Day of the Week.
 
 ### Settings & Configuration
-- Redesigned Settings into a collapsible accordion layout with visual geofence mode selectors.
-- Added an MMSI Blacklist to exclude specific vessels from tracking and transit history.
-- Added a configurable Mooring Classification Delay before slow-moving vessels accumulate moored time.
-- Added a System Timezone selector defaulting to London (`Europe/London`).
-- Consolidated photo cache statistics, database metrics, and backfilling actions under System settings.
+- Redesigned Settings into clean, collapsible accordion sections.
+- Added an exclusion list to block specific ships from being tracked.
+- Added a local timezone picker defaulting to London time.
 
 ## [1.0.3] - 2026-10-26
 
-### Frontend & UI
-- Migrated web interface to a React, Tailwind CSS, and shadcn/ui SPA for faster navigation and smooth interactions.
-- Added a light and dark mode toggle to the top navigation toolbar.
-- Replaced the text status banner with a compact live AIS reception indicator dot with hover metrics.
-- Optimized mobile viewports to prevent horizontal scrolling on tables and metrics.
-- Simplified vessel type names to concise, friendly labels (e.g., "Cargo Ship", "Tanker").
+### Design & Interface
+- Upgraded the web interface to a modern, responsive design with instant page transitions.
+- Added a light and dark mode toggle button to the top navigation bar.
+- Replaced the data banner with a pulsing live status dot in the header.
+- Cleaned up vessel category names to friendly labels (e.g. "Cargo Ship", "Tanker").
 
-### Dashboard & Leaderboards
-- Recorded active vessels immediately into recent passings and leaderboards without waiting for session exit.
-- Ordered active vessels chronologically by first-seen arrival time.
-- Truncated leaderboards to top 3 entries with an expandable "Show more" view for top 10.
-- Renamed technical "CPA" to "Distance" across all tables and leaderboards.
-- Added pagination to Recent Passings displaying up to 50 vessels at 10 per page.
-
-### 24-Hour Stories & Photos
-- Restored 24-hour summary story slide filtered strictly to the last 24 hours.
-- Switched to a single verified photo per vessel with expanded banner heights to prevent cropped images.
+### Dashboard & Stories
+- Ships in view now appear in recent transits immediately without waiting until they leave.
+- Simplified technical "CPA" terms to "Distance" across all dashboards.
+- Added top 3 / top 10 expansion toggles to leaderboards and page controls to recent transits.
+- Added 24-hour ship stories showing top vessels seen over the past day.
 
 ### Fixes
-- Fixed the Settings server restart button to reboot the process in-place with automatic frontend reconnection.
+- Fixed the Settings restart button to seamlessly reboot without disconnecting.

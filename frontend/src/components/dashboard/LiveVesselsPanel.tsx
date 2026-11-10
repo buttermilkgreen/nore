@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useRef, useCallback, Suspense } from "react";
 import { Ship } from "lucide-react";
 import {
   Card,
@@ -17,8 +17,11 @@ import {
 } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
 import { VesselInspectorDialog } from "@/components/dashboard/VesselInspectorDialog";
-import { LiveVesselsMap } from "@/components/dashboard/LiveVesselsMap";
 import { NavStatusBadge } from "@/components/dashboard/NavStatusBadge";
+
+const LiveVesselsMap = React.lazy(() =>
+  import("@/components/dashboard/LiveVesselsMap").then((m) => ({ default: m.LiveVesselsMap }))
+);
 import {
   formatDuration,
   formatNavStatus,
@@ -115,14 +118,17 @@ export const LiveVesselsPanel: React.FC<LiveVesselsPanelProps> = ({
   onSelectVessel,
 }) => {
   const [internalSelectedVessel, setInternalSelectedVessel] = useState<LiveVessel | null>(null);
-  const handleVesselClick = (v: LiveVessel) => {
-    const vessel = { ...v, is_live: true };
-    if (onSelectVessel) {
-      onSelectVessel(vessel);
-    } else {
-      setInternalSelectedVessel(vessel);
-    }
-  };
+  const handleVesselClick = useCallback(
+    (v: LiveVessel) => {
+      const vessel = { ...v, is_live: true };
+      if (onSelectVessel) {
+        onSelectVessel(vessel);
+      } else {
+        setInternalSelectedVessel(vessel);
+      }
+    },
+    [onSelectVessel]
+  );
   const [mapMinimized, setMapMinimized] = useState<boolean>(() => {
     try {
       return localStorage.getItem(MAP_MINIMIZED_STORAGE_KEY) === "1";
@@ -426,13 +432,15 @@ export const LiveVesselsPanel: React.FC<LiveVesselsPanelProps> = ({
         </Card>
 
         {/* Live Bounding Box Map (Right of table on desktop, below on mobile; or thin accordion strip when minimised) */}
-        <LiveVesselsMap
-          vessels={vessels}
-          geofence={live?.geofence}
-          minimized={mapMinimized}
-          onToggleMinimize={handleToggleMinimize}
-          onSelectVessel={(vessel) => handleVesselClick(vessel)}
-        />
+        <Suspense fallback={<div className="h-[440px] rounded-xl border border-border bg-card animate-pulse" />}>
+          <LiveVesselsMap
+            vessels={vessels}
+            geofence={live?.geofence}
+            minimized={mapMinimized}
+            onToggleMinimize={handleToggleMinimize}
+            onSelectVessel={handleVesselClick}
+          />
+        </Suspense>
       </div>
 
       {!onSelectVessel && (

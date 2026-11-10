@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useRef } from "react";
+import React, { useState, useEffect, useCallback, useRef, Suspense } from "react";
 import { Toaster, toast } from "sonner";
 import { Header } from "@/components/layout/Header";
 import { MetricsGrid } from "@/components/dashboard/MetricsGrid";
@@ -6,8 +6,22 @@ import { LiveVesselsPanel } from "@/components/dashboard/LiveVesselsPanel";
 import { LeaderboardsGrid } from "@/components/dashboard/LeaderboardsGrid";
 import { RecentTransitsPanel } from "@/components/dashboard/RecentTransitsPanel";
 import { VesselInspectorDialog } from "@/components/dashboard/VesselInspectorDialog";
-import { DailyReportModal } from "@/components/wrapped/DailyReportModal";
-import { SettingsView } from "@/components/settings/SettingsView";
+
+const DailyReportModal = React.lazy(() =>
+  import("@/components/wrapped/DailyReportModal").then((m) => ({
+    default: m.DailyReportModal,
+  }))
+);
+const WrappedModal = React.lazy(() =>
+  import("@/components/wrapped/WrappedModal").then((m) => ({
+    default: m.WrappedModal,
+  }))
+);
+const SettingsView = React.lazy(() =>
+  import("@/components/settings/SettingsView").then((m) => ({
+    default: m.SettingsView,
+  }))
+);
 import { useDashboardData } from "@/hooks/use-dashboard-data";
 import { useTheme } from "@/hooks/use-theme";
 import { setActiveTimezone } from "@/lib/formatters";
@@ -40,6 +54,8 @@ export function App() {
   });
 
   const [dailyReportOpen, setDailyReportOpen] = useState(false);
+  const [wrappedOpen, setWrappedOpen] = useState(false);
+  const [wrappedSimulate, setWrappedSimulate] = useState(false);
   const [inspectedVessel, setInspectedVessel] = useState<LiveVessel | null>(null);
   const suppressHashChangeRef = useRef(false);
 
@@ -90,6 +106,23 @@ export function App() {
     clearHash();
   }, [clearHash]);
 
+  const handleOpenWrapped = useCallback(
+    (simulate = false) => {
+      setWrappedSimulate(simulate);
+      setWrappedOpen(true);
+      if (!simulate) {
+        setHash("wrapped");
+      }
+    },
+    [setHash]
+  );
+
+  const handleCloseWrapped = useCallback(() => {
+    setWrappedOpen(false);
+    setWrappedSimulate(false);
+    clearHash();
+  }, [clearHash]);
+
   // Deep-link URL hash parser
   const processUrlHash = useCallback(
     async (hashString: string) => {
@@ -98,10 +131,22 @@ export function App() {
         return;
       }
 
-      // Check for story / daily report hashes
+      // Check for story / daily report / wrapped hashes
       const lower = raw.toLowerCase();
-      if (lower === "story" || lower === "daily" || lower === "wrapped") {
+      if (lower === "wrapped") {
+        if (settingsData?.config?.enable_wrapped === false) {
+          clearHash();
+          return;
+        }
         setInspectedVessel(null);
+        setDailyReportOpen(false);
+        setWrappedSimulate(false);
+        setWrappedOpen(true);
+        return;
+      }
+      if (lower === "story" || lower === "daily") {
+        setInspectedVessel(null);
+        setWrappedOpen(false);
         setDailyReportOpen(true);
         return;
       }
@@ -140,10 +185,10 @@ export function App() {
           vessel_class: recentMatch.vessel_class || "Class A",
           latitude: 0,
           longitude: 0,
-          sog: recentMatch.max_sog_knots,
+          sog: recentMatch.is_live ? recentMatch.max_sog_knots : null,
           cog: null,
           heading: null,
-          nav_status_string: recentMatch.was_moored ? "Moored during transit" : "Under way",
+          nav_status_string: recentMatch.is_live ? (recentMatch.was_moored ? "Moored" : "Under way") : "",
           icon: "mdi:ferry",
           first_seen: recentMatch.start_time,
           last_seen: recentMatch.end_time,
@@ -159,6 +204,7 @@ export function App() {
           destination: recentMatch.destination,
           imo_number: recentMatch.imo_number,
           ship_length: recentMatch.ship_length,
+          total_transits: recentMatch.total_transits || 1,
           is_live: Boolean(recentMatch.is_live),
           photo_urls:
             recentMatch.photo_urls && recentMatch.photo_urls.length > 0
@@ -191,7 +237,7 @@ export function App() {
         clearHash();
       }
     },
-    [live, recentTransits, clearHash]
+    [live, recentTransits, settingsData, clearHash]
   );
 
   // Handle URL hash changes
@@ -203,6 +249,7 @@ export function App() {
       } else {
         setInspectedVessel(null);
         setDailyReportOpen(false);
+        setWrappedOpen(false);
       }
     };
 
@@ -266,6 +313,7 @@ export function App() {
         onToggleTheme={toggleTheme}
         onNavigate={handleNavigate}
         onOpenDailyReport={handleOpenDailyReport}
+        onOpenWrapped={() => handleOpenWrapped(false)}
       />
 
       <main className="mx-auto max-w-[1400px] w-full min-w-0 max-w-full space-y-6 px-3 pt-4 sm:px-6 sm:pt-6">
@@ -280,14 +328,17 @@ export function App() {
             <RecentTransitsPanel recentTransits={recentTransits} onSelectVessel={handleOpenVessel} />
           </>
         ) : (
-          <SettingsView
-            settingsData={settingsData}
-            onRefresh={() => {
-              refreshAll();
-              refreshSettings();
-            }}
-            onNavigateDashboard={() => handleNavigate("dashboard")}
-          />
+          <Suspense fallback={<div className="h-96 w-full animate-pulse rounded-xl border border-border bg-card" />}>
+            <SettingsView
+              settingsData={settingsData}
+              onRefresh={() => {
+                refreshAll();
+                refreshSettings();
+              }}
+              onNavigateDashboard={() => handleNavigate("dashboard")}
+              onLaunchSimulatedWrapped={() => handleOpenWrapped(true)}
+            />
+          </Suspense>
         )}
       </main>
 
@@ -299,12 +350,24 @@ export function App() {
         }}
       />
 
-      <DailyReportModal
-        open={dailyReportOpen}
-        onOpenChange={(open) => {
-          if (!open) handleCloseDailyReport();
-        }}
-      />
+      <Suspense fallback={null}>
+        <DailyReportModal
+          open={dailyReportOpen}
+          onOpenChange={(open) => {
+            if (!open) handleCloseDailyReport();
+          }}
+        />
+      </Suspense>
+
+      <Suspense fallback={null}>
+        <WrappedModal
+          open={wrappedOpen}
+          simulate={wrappedSimulate}
+          onOpenChange={(open) => {
+            if (!open) handleCloseWrapped();
+          }}
+        />
+      </Suspense>
     </div>
   );
 }

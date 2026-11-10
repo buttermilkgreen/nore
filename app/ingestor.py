@@ -609,7 +609,10 @@ class IngestionManager:
                 _LOGGER.info(
                     "Connecting to outbound TCP AIS stream at %s:%d...", host, port
                 )
-                reader, writer = await asyncio.open_connection(host, port)
+                reader, writer = await asyncio.wait_for(
+                    asyncio.open_connection(host, port),
+                    timeout=5.0,
+                )
                 self._refresh_status_summary(f"TCP Connected ({host}:{port})")
                 delay = 5
                 while not self._shutdown:

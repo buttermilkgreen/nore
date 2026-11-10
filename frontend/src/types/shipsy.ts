@@ -26,9 +26,11 @@ export interface LiveVessel {
   call_sign?: string | null;
   imo_number?: string | null;
   ship_length?: number | null;
+  total_transits?: number;
   photo_urls?: string[];
   track?: [number, number][];
   is_live?: boolean;
+  in_story?: boolean;
   awards?: ShipAward[];
 }
 
@@ -118,6 +120,17 @@ export interface StoryPreview {
   preview_photo_url?: string | null;
 }
 
+export interface WrappedPreview {
+  available: boolean;
+  enabled: boolean;
+  year: number;
+  start_month: number;
+  start_day: number;
+  duration_days: number;
+  window_start: string;
+  window_end: string;
+}
+
 export interface StatsCounts {
   today: number;
   this_week: number;
@@ -127,6 +140,7 @@ export interface StatsCounts {
   currently_in_view?: number;
   story_preview: StoryPreview;
   story_preview_photo?: string | null;
+  wrapped_preview?: WrappedPreview;
   breakdown: {
     today: CountPeriodBreakdown;
     this_week: CountPeriodBreakdown;
@@ -143,6 +157,7 @@ export interface FrequentVesselRow {
   ship_length?: number | null;
   destination?: string | null;
   transit_count: number;
+  total_transits?: number;
   total_duration_seconds: number;
   top_speed_knots: number;
   closest_approach_km: number;
@@ -162,6 +177,7 @@ export interface FastestTransitRow {
   duration_seconds: number;
   start_time: string;
   end_time: string;
+  total_transits?: number;
 }
 
 export interface MooredVesselRow {
@@ -177,6 +193,7 @@ export interface MooredVesselRow {
   min_distance_km: number | null;
   start_time: string;
   end_time: string;
+  total_transits?: number;
 }
 
 export interface LongestShipRow {
@@ -191,6 +208,7 @@ export interface LongestShipRow {
   duration_seconds: number;
   start_time: string;
   end_time: string;
+  total_transits?: number;
 }
 
 export interface ClosestCpaRow {
@@ -205,6 +223,7 @@ export interface ClosestCpaRow {
   duration_seconds: number;
   start_time: string;
   end_time: string;
+  total_transits?: number;
 }
 
 export interface TimeInZoneRow {
@@ -215,6 +234,7 @@ export interface TimeInZoneRow {
   ship_length?: number | null;
   destination?: string | null;
   transit_count: number;
+  total_transits?: number;
   duration_seconds: number;
   total_duration_seconds?: number;
   max_duration_seconds?: number;
@@ -300,6 +320,7 @@ export interface CompletedTransit {
   min_distance_km: number | null;
   was_moored: number | boolean;
   moored_duration_seconds: number;
+  total_transits?: number;
   photo_urls?: string[];
   is_live?: boolean;
 }
@@ -336,6 +357,7 @@ export interface DailyReportShip {
   moored_duration_seconds: number;
   is_live: boolean;
   transit_count_today?: number;
+  total_transits?: number;
   in_story?: boolean;
   story_slide_idx?: number | null;
   photo_urls?: string[];
@@ -381,11 +403,155 @@ export interface DailyReportResponse {
   };
 }
 
+export interface WrappedShipCard {
+  mmsi: number;
+  vessel_name: string;
+  vessel_type: string;
+  vessel_class: string;
+  imo_number?: string | null;
+  call_sign?: string | null;
+  ship_length: number;
+  destination?: string | null;
+  transit_count: number;
+  night_transits: number;
+  duration_seconds: number;
+  moored_duration_seconds: number;
+  max_sog_knots: number;
+  min_underway_sog_knots: number;
+  min_distance_km: number | null;
+  start_time: string;
+  end_time: string;
+  photo_url: string;
+  flag_country: string;
+  flag_emoji: string;
+  flag_iso: string;
+}
+
+export interface WrappedSingleAward {
+  id: string;
+  emoji: string;
+  title: string;
+  subtitle: string;
+  stat_label: string;
+  substat_label: string;
+  ship: WrappedShipCard;
+}
+
+export interface WrappedComparisonAward {
+  id: string;
+  emoji: string;
+  title: string;
+  subtitle: string;
+  ratio: number;
+  shortest_ship: WrappedShipCard;
+  largest_ship: WrappedShipCard;
+}
+
+export interface WrappedQuizOption {
+  id: string;
+  label: string;
+  sublabel?: string;
+  photo_url?: string;
+  flag_emoji?: string;
+}
+
+export interface WrappedQuizQuestion {
+  id: string;
+  type: "ship_options" | "text_options";
+  emoji: string;
+  question: string;
+  hero_ship?: WrappedShipCard;
+  options: WrappedQuizOption[];
+  correct_id: string;
+  reveal_fact: string;
+}
+
+export interface WrappedFlagEntry {
+  country_name: string;
+  flag_emoji: string;
+  iso_code: string;
+  transit_count: number;
+  unique_vessels: number;
+  sample_ship: WrappedShipCard;
+}
+
+export interface WrappedReportResponse {
+  year: number;
+  month: number | null;
+  period_type: "year" | "month";
+  period_label: string;
+  is_simulated: boolean;
+  availability?: WrappedPreview;
+  timeframe: {
+    tracked_days: number;
+    first_date_label: string;
+    last_date_label: string;
+    subtitle: string;
+  };
+  totals: {
+    total_transits: number;
+    unique_vessels: number;
+    avg_transits_per_day: number;
+  };
+  facts: {
+    non_stop_watch: {
+      tracked_days: number;
+      covered_seconds: number;
+      total_watch_seconds: number;
+      total_ship_hours: number;
+      total_ship_days: number;
+      coverage_pct: number;
+    };
+    rush_hour: {
+      peak_concurrent: number;
+      peak_concurrent_timestamp: string | null;
+      busiest_day_date: string;
+      busiest_day_count: number;
+      busiest_day_of_week: string;
+      busiest_hour_label: string;
+      busiest_hour_count: number;
+    };
+    bow_to_stern: {
+      total_length_m: number;
+      total_length_km: number;
+      football_pitches: number;
+      eiffel_towers: number;
+      blue_whales: number;
+      london_buses: number;
+    };
+    passport_control: {
+      total_countries: number;
+      top_flags: WrappedFlagEntry[];
+      rarest_flag: WrappedFlagEntry | null;
+    };
+    destination_roulette: {
+      top_destination: string;
+      top_destination_count: number;
+      unique_destinations: number;
+      top_list: { destination: string; count: number }[];
+    };
+  };
+  awards: {
+    hardest_worker: WrappedSingleAward | null;
+    couch_potato: WrappedSingleAward | null;
+    slowpoke: WrappedSingleAward | null;
+    call_me_colin: WrappedSingleAward | null;
+    nosey_bird: WrappedSingleAward | null;
+    three_am_creep: WrappedSingleAward | null;
+    snail_vs_whale: WrappedComparisonAward | null;
+  };
+  quiz_pool: WrappedQuizQuestion[];
+}
+
 export interface SettingsResponse {
   ui_settings: {
     daily_report_ship_count: number;
     daily_report_largest_pool: number;
     daily_report_awards_enabled?: boolean;
+    wrapped_enabled?: boolean;
+    wrapped_start_month?: number;
+    wrapped_start_day?: number;
+    wrapped_duration_days?: number;
     [key: string]: unknown;
   };
   has_custom_overrides?: boolean;
@@ -426,6 +592,7 @@ export interface SettingsResponse {
     timezone?: string;
     ingest_mode: string;
     enable_debug: boolean;
+    enable_wrapped?: boolean;
     tides_enabled?: boolean;
     tide_provider?: string;
     tide_station_id?: string | null;
@@ -448,6 +615,7 @@ export interface SettingsResponse {
     timezone?: string;
     ingest_mode: string;
     enable_debug: boolean;
+    enable_wrapped?: boolean;
     tides_enabled?: boolean;
     tide_provider?: string;
     tide_station_id?: string | null;

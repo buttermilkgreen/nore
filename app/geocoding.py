@@ -21,6 +21,10 @@ _USER_AGENT = f"Shipsy-AIS-Tracker/{__version__} (https://github.com/jakesamuelb
 # In-memory query cache: { query_lower: (expire_timestamp, results) }
 _GEOCODE_CACHE: dict[str, tuple[float, list[dict[str, Any]]]] = {}
 _CACHE_TTL_SECONDS = 3600.0  # 1 hour cache
+_NEGATIVE_CACHE_TTL_SECONDS = 10.0  # 10 second backoff for empty/failed lookups
+_MAX_CACHE_ENTRIES = 500
+_NOMINATIM_LOCK = asyncio.Lock()
+_LAST_NOMINATIM_REQUEST_TIME: float = 0.0
 
 
 def _create_ssl_context() -> ssl.SSLContext:
@@ -115,11 +119,20 @@ async def geocode_address(query: str, limit: int = 5) -> list[dict[str, Any]]:
         if now < expire_at:
             return cached_res
 
+    global _LAST_NOMINATIM_REQUEST_TIME
     try:
-        results = await asyncio.to_thread(_nominatim_search_sync, clean_query, limit)
+        async with _NOMINATIM_LOCK:
+            elapsed = time.monotonic() - _LAST_NOMINATIM_REQUEST_TIME
+            if elapsed < 1.0:
+                await asyncio.sleep(1.0 - elapsed)
+            _LAST_NOMINATIM_REQUEST_TIME = time.monotonic()
+            results = await asyncio.to_thread(_nominatim_search_sync, clean_query, limit)
     except Exception as err:
         _LOGGER.warning("Async geocoding error: %s", err)
         return []
 
-    _GEOCODE_CACHE[cache_key] = (now + _CACHE_TTL_SECONDS, results)
+    if len(_GEOCODE_CACHE) >= _MAX_CACHE_ENTRIES:
+        _GEOCODE_CACHE.pop(next(iter(_GEOCODE_CACHE)), None)
+    ttl = _CACHE_TTL_SECONDS if results else _NEGATIVE_CACHE_TTL_SECONDS
+    _GEOCODE_CACHE[cache_key] = (now + ttl, results)
     return results

@@ -24,6 +24,7 @@ interface HeaderProps {
   onToggleTheme: () => void;
   onNavigate: (view: "dashboard" | "settings") => void;
   onOpenDailyReport: () => void;
+  onOpenWrapped: () => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -35,6 +36,7 @@ export const Header: React.FC<HeaderProps> = ({
   onToggleTheme,
   onNavigate,
   onOpenDailyReport,
+  onOpenWrapped,
 }) => {
   const [imgError, setImgError] = useState(false);
   const [retryCount, setRetryCount] = useState(0);
@@ -116,8 +118,34 @@ export const Header: React.FC<HeaderProps> = ({
           </button>
         </div>
 
-        {/* Right: Story Ring, Ingest Status (Dot Only), & Settings Cog */}
+        {/* Right: Wrapped Ring (when active), Story Ring, Ingest Status (Dot Only), & Settings Cog */}
         <div className="flex items-center gap-2 sm:gap-3">
+          {/* Shipsy Wrapped Trigger (Visible during configured annual window) */}
+          {counts?.wrapped_preview?.available && (
+            <button
+              type="button"
+              onClick={onOpenWrapped}
+              title={`Open Shipsy Wrapped ${counts.wrapped_preview.year}`}
+              className="group flex items-center justify-center rounded-full text-xs font-medium text-foreground transition-all focus:outline-none sm:gap-2.5 sm:border sm:border-amber-500/50 sm:bg-gradient-to-r sm:from-amber-500/15 sm:via-pink-500/10 sm:to-sky-500/15 sm:py-1 sm:pl-1.5 sm:pr-3 sm:shadow-sm sm:hover:border-amber-400"
+            >
+              <div className="relative flex items-center justify-center">
+                <div className="flex h-8 w-8 items-center justify-center rounded-full bg-gradient-to-tr from-amber-400 via-pink-500 to-sky-400 p-[2px] transition-transform group-hover:scale-105 shadow-[0_0_12px_rgba(245,158,11,0.4)]">
+                  <div className="flex h-full w-full items-center justify-center rounded-full bg-background text-sm">
+                    🎆
+                  </div>
+                </div>
+              </div>
+              <div className="hidden flex-col items-start text-left sm:flex">
+                <span className="text-[11px] font-bold leading-tight bg-gradient-to-r from-amber-400 via-pink-400 to-sky-400 bg-clip-text text-transparent">
+                  {counts.wrapped_preview.year} Wrapped
+                </span>
+                <span className="font-mono text-[10px] leading-tight text-muted-foreground">
+                  Year in Review
+                </span>
+              </div>
+            </button>
+          )}
+
           {/* 24-Hour Story Trigger */}
           <button
             type="button"

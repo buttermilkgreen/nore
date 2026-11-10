@@ -103,10 +103,10 @@ export const RecentTransitsPanel: React.FC<RecentTransitsPanelProps> = ({
       vessel_class: t.vessel_class || "Class A",
       latitude: 0,
       longitude: 0,
-      sog: t.max_sog_knots,
+      sog: t.is_live ? t.max_sog_knots : null,
       cog: null,
       heading: null,
-      nav_status_string: t.was_moored ? "Moored during transit" : "Under way",
+      nav_status_string: t.is_live ? (t.was_moored ? "Moored" : "Under way") : "",
       icon: "mdi:ferry",
       first_seen: t.start_time,
       last_seen: t.end_time,
@@ -122,6 +122,7 @@ export const RecentTransitsPanel: React.FC<RecentTransitsPanelProps> = ({
       destination: t.destination,
       imo_number: t.imo_number,
       ship_length: t.ship_length,
+      total_transits: t.total_transits || 1,
       is_live: Boolean(t.is_live),
       photo_urls:
         t.photo_urls && t.photo_urls.length > 0

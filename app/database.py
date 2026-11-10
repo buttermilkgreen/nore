@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timedelta, timezone
+import json
 import logging
 import os
 from pathlib import Path
@@ -18,6 +19,7 @@ except ImportError:  # pragma: no cover - stdlib sqlite3 async wrapper fallback
     _HAS_AIOSQLITE = False
 
 from .ais_constants import get_flag_for_mmsi, normalize_vessel_type
+from .wrapped import build_wrapped_report, check_wrapped_availability
 
 _LOGGER = logging.getLogger("shipsy.database")
 
@@ -46,6 +48,7 @@ CREATE TABLE IF NOT EXISTS transits (
 CREATE INDEX IF NOT EXISTS idx_transits_mmsi ON transits(mmsi);
 CREATE INDEX IF NOT EXISTS idx_transits_start_time ON transits(start_time);
 CREATE INDEX IF NOT EXISTS idx_transits_end_time ON transits(end_time);
+CREATE INDEX IF NOT EXISTS idx_transits_mmsi_end_time ON transits(mmsi, end_time DESC);
 
 CREATE TABLE IF NOT EXISTS hourly_concurrency (
     hour_start TEXT PRIMARY KEY,
@@ -157,6 +160,9 @@ class Database:
 
         await self._conn.execute("PRAGMA journal_mode=WAL;")
         await self._conn.execute("PRAGMA synchronous=NORMAL;")
+        await self._conn.execute("PRAGMA busy_timeout = 5000;")
+        await self._conn.execute("PRAGMA cache_size = -16000;")
+        await self._conn.execute("PRAGMA temp_store = MEMORY;")
         await self._conn.executescript(SCHEMA_SQL)
         # Ensure new columns exist on existing tables
         for col_sql in (
@@ -170,8 +176,15 @@ class Database:
             except Exception:  # noqa: BLE001
                 pass
         try:
+            await self._conn.execute("DROP INDEX IF EXISTS idx_transits_active;")
             await self._conn.execute(
-                "CREATE INDEX IF NOT EXISTS idx_transits_active ON transits(is_active, end_time);"
+                "CREATE INDEX IF NOT EXISTS idx_transits_active ON transits(is_active, start_time ASC);"
+            )
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            await self._conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_transits_mmsi_end_time ON transits(mmsi, end_time DESC);"
             )
         except Exception:  # noqa: BLE001
             pass
@@ -359,11 +372,23 @@ class Database:
 
         return None
 
+    async def get_mmsi_transit_count(self, mmsi: int) -> int:
+        """Return the total number of transits recorded for a specific MMSI."""
+        cur = await self.conn.execute(
+            "SELECT COUNT(*) AS cnt FROM transits WHERE mmsi = ?",
+            (int(mmsi),),
+        )
+        row = await cur.fetchone()
+        return max(1, int(row["cnt"] or 0)) if row else 1
+
     async def get_active_transits(self) -> list[dict[str, Any]]:
         """Return all transits currently marked as active (is_active = 1)."""
         cur = await self.conn.execute(
             """
-            SELECT * FROM transits
+            SELECT
+                transits.*,
+                (SELECT COUNT(*) FROM transits t2 WHERE t2.mmsi = transits.mmsi) AS total_transits
+            FROM transits
             WHERE is_active = 1
             ORDER BY start_time ASC
             """
@@ -381,7 +406,10 @@ class Database:
             await self.conn.commit()
 
     async def cull_and_merge_duplicates(
-        self, max_gap_seconds: float = 900.0, dry_run: bool = False
+        self,
+        max_gap_seconds: float = 900.0,
+        dry_run: bool = False,
+        lookback_days: int | None = 7,
     ) -> dict[str, Any]:
         """Scan, detect, and merge split / duplicate transits into continuous voyages.
 
@@ -390,194 +418,222 @@ class Database:
                 a transit's end_time and the next transit's start_time for the same MMSI
                 to be considered a split duplicate.
             dry_run: If True, preview candidates without deleting or altering records.
+            lookback_days: Number of days of history to scan (default 7 days). If None,
+                scans all historical transits.
         """
-        async with self._write_lock:
-            cur = await self.conn.execute(
-                """
-                SELECT id, mmsi, vessel_name, vessel_type, vessel_class, call_sign,
-                       imo_number, ship_length, destination, start_time, end_time,
-                       duration_seconds, max_sog_knots, min_distance_km, was_moored,
-                       moored_duration_seconds, is_active, track_json
-                FROM transits
-                ORDER BY mmsi ASC, start_time ASC, id ASC
-                """
-            )
-            rows = [dict(r) for r in await cur.fetchall()]
-            total_records_before = len(rows)
+        # Step 1: Scan for candidate records outside self._write_lock, excluding heavy track_json
+        query = """
+            SELECT id, mmsi, vessel_name, vessel_type, vessel_class, call_sign,
+                   imo_number, ship_length, destination, start_time, end_time,
+                   duration_seconds, max_sog_knots, min_distance_km, was_moored,
+                   moored_duration_seconds, is_active
+            FROM transits
+        """
+        params: list[Any] = []
+        if lookback_days is not None and lookback_days > 0:
+            query += " WHERE start_time >= datetime('now', ?)"
+            params.append(f"-{int(lookback_days)} days")
+        query += " ORDER BY mmsi ASC, start_time ASC, id ASC"
 
-            if not rows:
-                return {
-                    "duplicates_found": 0,
-                    "merged_transits": 0,
-                    "total_records_before": 0,
-                    "total_records_after": 0,
-                    "details": [],
-                    "dry_run": dry_run,
-                }
+        cur = await self.conn.execute(query, tuple(params))
+        rows = [dict(r) for r in await cur.fetchall()]
+        total_records_before = len(rows)
 
-            # Group rows by MMSI preserving chronological order
-            grouped: dict[int, list[dict[str, Any]]] = {}
-            for r in rows:
-                grouped.setdefault(int(r["mmsi"]), []).append(r)
-
-            merged_details: list[dict[str, Any]] = []
-
-            for mmsi, mmsi_rows in grouped.items():
-                if len(mmsi_rows) < 2:
-                    continue
-
-                idx = 0
-                while idx < len(mmsi_rows) - 1:
-                    curr = mmsi_rows[idx]
-                    nxt = mmsi_rows[idx + 1]
-
-                    try:
-                        curr_start = datetime.fromisoformat(str(curr["start_time"]).replace("Z", "+00:00"))
-                        curr_end = datetime.fromisoformat(str(curr["end_time"]).replace("Z", "+00:00"))
-                        nxt_start = datetime.fromisoformat(str(nxt["start_time"]).replace("Z", "+00:00"))
-                        nxt_end = datetime.fromisoformat(str(nxt["end_time"]).replace("Z", "+00:00"))
-                    except Exception as parse_err:
-                        _LOGGER.debug("Skipping transit pair due to timestamp parse error: %s", parse_err)
-                        idx += 1
-                        continue
-
-                    gap_seconds = (nxt_start - curr_end).total_seconds()
-
-                    # Conditions for duplicate / split transit:
-                    # 1. Adjacent or overlapping transit within max_gap_seconds (e.g. 15 min restart window)
-                    # 2. Or second transit has duration <= 15s (phantom zero-ping restart blip within 30 min)
-                    is_adjacent_split = -3600.0 <= gap_seconds <= max_gap_seconds
-                    is_phantom_blip = int(nxt.get("duration_seconds") or 0) <= 15 and -3600.0 <= gap_seconds <= 1800.0
-
-                    if is_adjacent_split or is_phantom_blip:
-                        # Merge nxt into curr
-                        merged_start = min(curr_start, nxt_start)
-                        merged_end = max(curr_end, nxt_end)
-                        merged_dur = max(0, int(round((merged_end - merged_start).total_seconds())))
-
-                        sog_curr = float(curr.get("max_sog_knots") or 0.0)
-                        sog_nxt = float(nxt.get("max_sog_knots") or 0.0)
-                        merged_max_sog = max(sog_curr, sog_nxt)
-
-                        dist_vals = [
-                            float(v) for v in (curr.get("min_distance_km"), nxt.get("min_distance_km"))
-                            if v is not None
-                        ]
-                        merged_min_dist = min(dist_vals) if dist_vals else None
-
-                        merged_was_moored = 1 if (curr.get("was_moored") or nxt.get("was_moored")) else 0
-                        merged_moored_sec = int(curr.get("moored_duration_seconds") or 0) + int(nxt.get("moored_duration_seconds") or 0)
-                        merged_is_active = 1 if (curr.get("is_active") or nxt.get("is_active")) else 0
-
-                        # Merge breadcrumb tracks if JSON exists
-                        merged_track_json = curr.get("track_json")
-                        if nxt.get("track_json"):
-                            try:
-                                t_curr = json.loads(curr.get("track_json") or "[]")
-                                t_nxt = json.loads(nxt.get("track_json") or "[]")
-                                combined_t = (t_curr + t_nxt)[-100:]
-                                merged_track_json = json.dumps(combined_t)
-                            except Exception:
-                                pass
-
-                        merged_record = {
-                            "id": curr["id"],
-                            "mmsi": mmsi,
-                            "vessel_name": nxt.get("vessel_name") or curr.get("vessel_name"),
-                            "vessel_type": nxt.get("vessel_type") or curr.get("vessel_type"),
-                            "vessel_class": nxt.get("vessel_class") or curr.get("vessel_class"),
-                            "call_sign": nxt.get("call_sign") or curr.get("call_sign"),
-                            "imo_number": nxt.get("imo_number") or curr.get("imo_number"),
-                            "ship_length": nxt.get("ship_length") or curr.get("ship_length"),
-                            "destination": nxt.get("destination") or curr.get("destination"),
-                            "start_time": merged_start.strftime("%Y-%m-%dT%H:%M:%SZ"),
-                            "end_time": merged_end.strftime("%Y-%m-%dT%H:%M:%SZ"),
-                            "duration_seconds": merged_dur,
-                            "max_sog_knots": round(merged_max_sog, 2),
-                            "min_distance_km": round(merged_min_dist, 3) if merged_min_dist is not None else None,
-                            "was_moored": merged_was_moored,
-                            "moored_duration_seconds": merged_moored_sec,
-                            "is_active": merged_is_active,
-                            "track_json": merged_track_json,
-                        }
-
-                        merged_details.append({
-                            "mmsi": mmsi,
-                            "vessel_name": merged_record["vessel_name"] or "Unknown Vessel",
-                            "kept_id": curr["id"],
-                            "culled_id": nxt["id"],
-                            "gap_seconds": max(0, int(round(gap_seconds))),
-                            "original_starts": [curr["start_time"], nxt["start_time"]],
-                            "merged_duration_seconds": merged_dur,
-                        })
-
-                        if not dry_run:
-                            # Update kept record with merged attributes
-                            await self.conn.execute(
-                                """
-                                UPDATE transits SET
-                                    vessel_name = ?,
-                                    vessel_type = ?,
-                                    vessel_class = ?,
-                                    call_sign = ?,
-                                    imo_number = ?,
-                                    ship_length = ?,
-                                    destination = ?,
-                                    start_time = ?,
-                                    end_time = ?,
-                                    duration_seconds = ?,
-                                    max_sog_knots = ?,
-                                    min_distance_km = ?,
-                                    was_moored = ?,
-                                    moored_duration_seconds = ?,
-                                    is_active = ?,
-                                    track_json = ?
-                                WHERE id = ?
-                                """,
-                                (
-                                    merged_record["vessel_name"],
-                                    merged_record["vessel_type"],
-                                    merged_record["vessel_class"],
-                                    merged_record["call_sign"],
-                                    merged_record["imo_number"],
-                                    merged_record["ship_length"],
-                                    merged_record["destination"],
-                                    merged_record["start_time"],
-                                    merged_record["end_time"],
-                                    merged_record["duration_seconds"],
-                                    merged_record["max_sog_knots"],
-                                    merged_record["min_distance_km"],
-                                    merged_record["was_moored"],
-                                    merged_record["moored_duration_seconds"],
-                                    merged_record["is_active"],
-                                    merged_record["track_json"],
-                                    int(curr["id"]),
-                                ),
-                            )
-                            # Delete the duplicate split record
-                            await self.conn.execute(
-                                "DELETE FROM transits WHERE id = ?",
-                                (int(nxt["id"]),),
-                            )
-
-                        # Update curr in-place with merged values and pop nxt so chained splits (3+ fragments) merge cleanly
-                        mmsi_rows[idx] = merged_record
-                        mmsi_rows.pop(idx + 1)
-                    else:
-                        idx += 1
-
-            if not dry_run and merged_details:
-                await self.conn.commit()
-
-            culled_count = len(merged_details)
+        if not rows:
             return {
-                "duplicates_found": culled_count,
-                "merged_transits": culled_count,
-                "total_records_before": total_records_before,
-                "total_records_after": total_records_before - culled_count,
-                "details": merged_details,
+                "duplicates_found": 0,
+                "merged_transits": 0,
+                "total_records_before": 0,
+                "total_records_after": 0,
+                "details": [],
                 "dry_run": dry_run,
             }
+
+        # Group rows by MMSI preserving chronological order
+        grouped: dict[int, list[dict[str, Any]]] = {}
+        for r in rows:
+            grouped.setdefault(int(r["mmsi"]), []).append(r)
+
+        merged_details: list[dict[str, Any]] = []
+        # Track final merged records to update and duplicate IDs to delete
+        final_updates: dict[int, dict[str, Any]] = {}
+        ids_to_delete: set[int] = set()
+
+        for mmsi, mmsi_rows in grouped.items():
+            if len(mmsi_rows) < 2:
+                continue
+
+            idx = 0
+            while idx < len(mmsi_rows) - 1:
+                curr = mmsi_rows[idx]
+                nxt = mmsi_rows[idx + 1]
+
+                try:
+                    curr_start = datetime.fromisoformat(str(curr["start_time"]).replace("Z", "+00:00"))
+                    curr_end = datetime.fromisoformat(str(curr["end_time"]).replace("Z", "+00:00"))
+                    nxt_start = datetime.fromisoformat(str(nxt["start_time"]).replace("Z", "+00:00"))
+                    nxt_end = datetime.fromisoformat(str(nxt["end_time"]).replace("Z", "+00:00"))
+                except Exception as parse_err:
+                    _LOGGER.debug("Skipping transit pair due to timestamp parse error: %s", parse_err)
+                    idx += 1
+                    continue
+
+                gap_seconds = (nxt_start - curr_end).total_seconds()
+
+                # Conditions for duplicate / split transit:
+                # 1. Adjacent or overlapping transit within max_gap_seconds (e.g. 15 min restart window)
+                # 2. Or second transit has duration <= 15s (phantom zero-ping restart blip within 30 min)
+                is_adjacent_split = -3600.0 <= gap_seconds <= max_gap_seconds
+                is_phantom_blip = int(nxt.get("duration_seconds") or 0) <= 15 and -3600.0 <= gap_seconds <= 1800.0
+
+                if is_adjacent_split or is_phantom_blip:
+                    # Merge nxt into curr
+                    merged_start = min(curr_start, nxt_start)
+                    merged_end = max(curr_end, nxt_end)
+                    merged_dur = max(0, int(round((merged_end - merged_start).total_seconds())))
+
+                    sog_curr = float(curr.get("max_sog_knots") or 0.0)
+                    sog_nxt = float(nxt.get("max_sog_knots") or 0.0)
+                    merged_max_sog = max(sog_curr, sog_nxt)
+
+                    dist_vals = [
+                        float(v) for v in (curr.get("min_distance_km"), nxt.get("min_distance_km"))
+                        if v is not None
+                    ]
+                    merged_min_dist = min(dist_vals) if dist_vals else None
+
+                    merged_was_moored = 1 if (curr.get("was_moored") or nxt.get("was_moored")) else 0
+                    merged_moored_sec = int(curr.get("moored_duration_seconds") or 0) + int(nxt.get("moored_duration_seconds") or 0)
+                    merged_is_active = 1 if (curr.get("is_active") or nxt.get("is_active")) else 0
+
+                    # Merge breadcrumb tracks on-demand if candidate matches
+                    merged_track_json = curr.get("track_json")
+                    if merged_track_json is None:
+                        # Lazy load tracks only for matched merging transits
+                        track_cur = await self.conn.execute(
+                            "SELECT id, track_json FROM transits WHERE id IN (?, ?)",
+                            (int(curr["id"]), int(nxt["id"])),
+                        )
+                        track_rows = {int(r["id"]): r["track_json"] for r in await track_cur.fetchall()}
+                        t_curr_raw = track_rows.get(int(curr["id"]))
+                        t_nxt_raw = track_rows.get(int(nxt["id"]))
+                    else:
+                        t_curr_raw = merged_track_json
+                        t_nxt_raw = nxt.get("track_json")
+
+                    if t_nxt_raw:
+                        try:
+                            t_curr = json.loads(t_curr_raw or "[]")
+                            t_nxt = json.loads(t_nxt_raw or "[]")
+                            combined_t = (t_curr + t_nxt)[-100:]
+                            merged_track_json = json.dumps(combined_t)
+                        except Exception:
+                            merged_track_json = t_curr_raw or t_nxt_raw
+                    else:
+                        merged_track_json = t_curr_raw
+
+                    merged_record = {
+                        "id": curr["id"],
+                        "mmsi": mmsi,
+                        "vessel_name": nxt.get("vessel_name") or curr.get("vessel_name"),
+                        "vessel_type": nxt.get("vessel_type") or curr.get("vessel_type"),
+                        "vessel_class": nxt.get("vessel_class") or curr.get("vessel_class"),
+                        "call_sign": nxt.get("call_sign") or curr.get("call_sign"),
+                        "imo_number": nxt.get("imo_number") or curr.get("imo_number"),
+                        "ship_length": nxt.get("ship_length") or curr.get("ship_length"),
+                        "destination": nxt.get("destination") or curr.get("destination"),
+                        "start_time": merged_start.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                        "end_time": merged_end.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                        "duration_seconds": merged_dur,
+                        "max_sog_knots": round(merged_max_sog, 2),
+                        "min_distance_km": round(merged_min_dist, 3) if merged_min_dist is not None else None,
+                        "was_moored": merged_was_moored,
+                        "moored_duration_seconds": merged_moored_sec,
+                        "is_active": merged_is_active,
+                        "track_json": merged_track_json,
+                    }
+
+                    merged_details.append({
+                        "mmsi": mmsi,
+                        "vessel_name": merged_record["vessel_name"] or "Unknown Vessel",
+                        "kept_id": curr["id"],
+                        "culled_id": nxt["id"],
+                        "gap_seconds": max(0, int(round(gap_seconds))),
+                        "original_starts": [curr["start_time"], nxt["start_time"]],
+                        "merged_duration_seconds": merged_dur,
+                    })
+
+                    if not dry_run:
+                        final_updates[int(curr["id"])] = merged_record
+                        ids_to_delete.add(int(nxt["id"]))
+
+                    # Update curr in-place with merged values and pop nxt so chained splits (3+ fragments) merge cleanly
+                    mmsi_rows[idx] = merged_record
+                    mmsi_rows.pop(idx + 1)
+                else:
+                    idx += 1
+
+        # Step 2: Acquire self._write_lock ONLY when writing updates/deletes to disk
+        if not dry_run and merged_details:
+            async with self._write_lock:
+                for kept_id, rec in final_updates.items():
+                    await self.conn.execute(
+                        """
+                        UPDATE transits SET
+                            vessel_name = ?,
+                            vessel_type = ?,
+                            vessel_class = ?,
+                            call_sign = ?,
+                            imo_number = ?,
+                            ship_length = ?,
+                            destination = ?,
+                            start_time = ?,
+                            end_time = ?,
+                            duration_seconds = ?,
+                            max_sog_knots = ?,
+                            min_distance_km = ?,
+                            was_moored = ?,
+                            moored_duration_seconds = ?,
+                            is_active = ?,
+                            track_json = ?
+                        WHERE id = ?
+                        """,
+                        (
+                            rec["vessel_name"],
+                            rec["vessel_type"],
+                            rec["vessel_class"],
+                            rec["call_sign"],
+                            rec["imo_number"],
+                            rec["ship_length"],
+                            rec["destination"],
+                            rec["start_time"],
+                            rec["end_time"],
+                            rec["duration_seconds"],
+                            rec["max_sog_knots"],
+                            rec["min_distance_km"],
+                            rec["was_moored"],
+                            rec["moored_duration_seconds"],
+                            rec["is_active"],
+                            rec["track_json"],
+                            kept_id,
+                        ),
+                    )
+                for culled_id in ids_to_delete:
+                    await self.conn.execute(
+                        "DELETE FROM transits WHERE id = ?",
+                        (culled_id,),
+                    )
+                await self.conn.commit()
+
+        culled_count = len(merged_details)
+        return {
+            "duplicates_found": culled_count,
+            "merged_transits": culled_count,
+            "total_records_before": total_records_before,
+            "total_records_after": total_records_before - culled_count,
+            "details": merged_details,
+            "dry_run": dry_run,
+        }
 
     async def record_concurrency_peak(
         self, concurrent_count: int, timestamp: datetime | None = None
@@ -677,6 +733,9 @@ class Database:
         preview_mmsi = int(prev_row["mmsi"]) if prev_row else None
         latest_end_time = str(prev_row["end_time"]) if prev_row else None
 
+        ui_cfg = await self.get_ui_settings()
+        wrapped_info = check_wrapped_availability(ui_cfg, now=ref)
+
         return {
             "today": today["transits"],
             "this_week": this_week["transits"],
@@ -688,6 +747,7 @@ class Database:
                 "preview_mmsi": preview_mmsi,
                 "latest_time": latest_end_time,
             },
+            "wrapped_preview": wrapped_info,
             "breakdown": {
                 "today": today,
                 "this_week": this_week,
@@ -714,6 +774,7 @@ class Database:
                 MAX(ship_length) AS ship_length,
                 MAX(destination) AS destination,
                 COUNT(*) AS transit_count,
+                COUNT(*) AS total_transits,
                 SUM(duration_seconds) AS total_duration_seconds,
                 MAX(max_sog_knots) AS top_speed_knots,
                 MIN(min_distance_km) AS closest_approach_km,
@@ -741,7 +802,8 @@ class Database:
                 min_distance_km,
                 duration_seconds,
                 start_time,
-                end_time
+                end_time,
+                (SELECT COUNT(*) FROM transits t2 WHERE t2.mmsi = transits.mmsi) AS total_transits
             FROM transits
             WHERE max_sog_knots IS NOT NULL AND max_sog_knots > 0
             ORDER BY max_sog_knots DESC, start_time DESC
@@ -786,8 +848,9 @@ class Database:
                 SUM(moored_duration_seconds) AS moored_duration_seconds,
                 SUM(duration_seconds) AS duration_seconds,
                 MIN(min_distance_km) AS min_distance_km,
-                MIN(start_time) AS start_time,
-                MAX(end_time) AS end_time
+                MAX(start_time) AS start_time,
+                MAX(end_time) AS end_time,
+                (SELECT COUNT(*) FROM transits t2 WHERE t2.mmsi = transits.mmsi) AS total_transits
             FROM transits
             WHERE was_moored = 1 AND moored_duration_seconds > 0
             GROUP BY mmsi
@@ -851,7 +914,8 @@ class Database:
                 min_distance_km,
                 duration_seconds,
                 start_time,
-                end_time
+                end_time,
+                (SELECT COUNT(*) FROM transits t2 WHERE t2.mmsi = ranked_longest.mmsi) AS total_transits
             FROM ranked_longest
             WHERE rn = 1
             ORDER BY ship_length DESC, end_time DESC
@@ -923,7 +987,8 @@ class Database:
                 min_distance_km,
                 duration_seconds,
                 start_time,
-                end_time
+                end_time,
+                (SELECT COUNT(*) FROM transits t2 WHERE t2.mmsi = ranked_cpa.mmsi) AS total_transits
             FROM ranked_cpa
             WHERE rn = 1
             ORDER BY min_distance_km ASC, end_time DESC
@@ -965,12 +1030,13 @@ class Database:
                 MAX(ship_length) AS ship_length,
                 MAX(destination) AS destination,
                 COUNT(*) AS transit_count,
+                COUNT(*) AS total_transits,
                 SUM(duration_seconds) AS total_duration_seconds,
                 SUM(duration_seconds) AS duration_seconds,
                 MAX(duration_seconds) AS max_duration_seconds,
                 MAX(max_sog_knots) AS top_speed_knots,
                 MIN(min_distance_km) AS closest_approach_km,
-                MIN(start_time) AS start_time,
+                MAX(start_time) AS start_time,
                 MAX(end_time) AS last_seen
             FROM transits
             WHERE duration_seconds IS NOT NULL AND duration_seconds > 0
@@ -1232,7 +1298,8 @@ class Database:
                 max_sog_knots,
                 min_distance_km,
                 was_moored,
-                moored_duration_seconds
+                moored_duration_seconds,
+                (SELECT COUNT(*) FROM transits t2 WHERE t2.mmsi = transits.mmsi) AS total_transits
             FROM transits
             ORDER BY start_time DESC, id DESC
             LIMIT ?
@@ -1261,7 +1328,8 @@ class Database:
                 max_sog_knots,
                 min_distance_km,
                 was_moored,
-                moored_duration_seconds
+                moored_duration_seconds,
+                (SELECT COUNT(*) FROM transits t2 WHERE t2.mmsi = transits.mmsi) AS total_transits
             FROM transits
             WHERE mmsi = ?
             ORDER BY end_time DESC, id DESC
@@ -1549,6 +1617,10 @@ class Database:
             "daily_report_ship_count": 5,
             "daily_report_largest_pool": 7,
             "daily_report_awards_enabled": True,
+            "wrapped_enabled": True,
+            "wrapped_start_month": 12,
+            "wrapped_start_day": 20,
+            "wrapped_duration_days": 14,
         }
         cur = await self.conn.execute("SELECT key, value FROM app_settings;")
         rows = await cur.fetchall()
@@ -1560,9 +1632,24 @@ class Database:
                     defaults[k] = max(1, min(50, int(v)))
                 except (ValueError, TypeError):
                     pass
-            elif k == "daily_report_awards_enabled":
+            elif k in ("daily_report_awards_enabled", "wrapped_enabled"):
                 s = str(v).strip().lower()
                 defaults[k] = s in ("1", "true", "yes", "on")
+            elif k == "wrapped_start_month":
+                try:
+                    defaults[k] = max(1, min(12, int(v)))
+                except (ValueError, TypeError):
+                    pass
+            elif k == "wrapped_start_day":
+                try:
+                    defaults[k] = max(1, min(31, int(v)))
+                except (ValueError, TypeError):
+                    pass
+            elif k == "wrapped_duration_days":
+                try:
+                    defaults[k] = max(1, min(90, int(v)))
+                except (ValueError, TypeError):
+                    pass
             else:
                 defaults[k] = v
         return defaults
@@ -1575,8 +1662,14 @@ class Database:
                     continue
                 if k in ("daily_report_ship_count", "daily_report_largest_pool"):
                     val_str = str(max(1, min(50, int(v))))
-                elif k == "daily_report_awards_enabled":
+                elif k in ("daily_report_awards_enabled", "wrapped_enabled"):
                     val_str = "true" if bool(v) else "false"
+                elif k == "wrapped_start_month":
+                    val_str = str(max(1, min(12, int(v))))
+                elif k == "wrapped_start_day":
+                    val_str = str(max(1, min(31, int(v))))
+                elif k == "wrapped_duration_days":
+                    val_str = str(max(1, min(90, int(v))))
                 else:
                     val_str = str(v)
                 await self.conn.execute(
@@ -1837,6 +1930,42 @@ class Database:
                     entry["was_moored"] = True
 
         all_unique = list(by_mmsi.values())
+
+        # Query all-time transit counts per MMSI
+        all_counts_cur = await self.conn.execute(
+            """
+            SELECT
+                mmsi,
+                SUM(CASE WHEN COALESCE(is_active, 0) = 0 THEN 1 ELSE 0 END) AS completed_cnt,
+                COUNT(*) AS total_cnt
+            FROM transits
+            GROUP BY mmsi
+            """
+        )
+        mmsi_completed_counts: dict[int, int] = {}
+        mmsi_total_counts: dict[int, int] = {}
+        for r_cnt in await all_counts_cur.fetchall():
+            m_id = int(r_cnt["mmsi"])
+            mmsi_completed_counts[m_id] = int(r_cnt["completed_cnt"] or 0)
+            mmsi_total_counts[m_id] = int(r_cnt["total_cnt"] or 0)
+
+        for ship in all_unique:
+            m_id = int(ship["mmsi"])
+            if ship.get("is_live"):
+                ship["total_transits"] = max(
+                    mmsi_total_counts.get(m_id, 0),
+                    mmsi_completed_counts.get(m_id, 0) + 1,
+                    int(ship.get("transit_count_today") or 1),
+                )
+            else:
+                ship["total_transits"] = max(
+                    mmsi_total_counts.get(m_id, 0),
+                    int(ship.get("transit_count_today") or 1),
+                )
+
+        for r in rows:
+            m_id = int(r["mmsi"])
+            r["total_transits"] = by_mmsi[m_id]["total_transits"] if m_id in by_mmsi else max(1, mmsi_total_counts.get(m_id, 1))
 
         # Step 1: Detect All-Time Records, Sighting Milestones, and First Flags
         all_time_max_length = 0
@@ -2161,6 +2290,24 @@ class Database:
                 else None,
             },
         }
+
+    async def get_wrapped_report(
+        self,
+        active_sessions: list[dict[str, Any]] | None = None,
+        year: int | None = None,
+        month: int | None = None,
+        simulate: bool = False,
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        """Build the Shipsy Wrapped report for a calendar year (or month), optionally in spoiler-free simulator mode."""
+        return await build_wrapped_report(
+            conn=self.conn,
+            active_sessions=active_sessions,
+            year=year,
+            month=month,
+            simulate=simulate,
+            now=now,
+        )
 
     async def purge_all(self) -> None:
         """Delete all historical transits and concurrency records from SQLite."""

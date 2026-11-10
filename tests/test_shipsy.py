@@ -8,10 +8,13 @@ from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
+from unittest.mock import MagicMock, patch
+import urllib.error
 
 from app.config import Settings, sync_to_env_file
 from app.database import Database
 from app.geofence import Geofence
+import app.geocoding as geocoding
 from app.ingestor import IngestionManager, extract_ais_messages
 from app.photos import PhotoManager
 from app.tides import TideManager
@@ -3074,6 +3077,325 @@ class TestShipsyCore(unittest.IsolatedAsyncioTestCase):
             finally:
                 await ingestor.stop()
                 await db.close()
+
+    async def test_shipsy_wrapped_report_and_availability_window(self) -> None:
+        """Verify Shipsy Wrapped availability window calculation, awards, inferred facts, quiz pool, and simulator mode."""
+        from app.wrapped import check_wrapped_availability
+
+        # 1. Verify availability window (Dec 20 for 14 days -> active on Dec 25 and Jan 2 of next year)
+        ui_cfg = {
+            "wrapped_enabled": True,
+            "wrapped_start_month": 12,
+            "wrapped_start_day": 20,
+            "wrapped_duration_days": 14,
+        }
+        active_dec = check_wrapped_availability(
+            ui_cfg, now=datetime(2026, 12, 25, 12, 0, tzinfo=timezone.utc)
+        )
+        self.assertTrue(active_dec["available"])
+        self.assertEqual(active_dec["year"], 2026)
+
+        active_jan = check_wrapped_availability(
+            ui_cfg, now=datetime(2027, 1, 2, 10, 0, tzinfo=timezone.utc)
+        )
+        self.assertTrue(active_jan["available"])
+        self.assertEqual(active_jan["year"], 2026)
+
+        inactive_summer = check_wrapped_availability(
+            ui_cfg, now=datetime(2026, 7, 15, 12, 0, tzinfo=timezone.utc)
+        )
+        self.assertFalse(inactive_summer["available"])
+
+        # 2. Verify Wrapped report compilation against SQLite & Spoiler-Free Simulator Mode
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_file = Path(tmpdir) / "test_wrapped.db"
+            db = Database(str(db_file))
+            await db.connect()
+            try:
+                await db.insert_transit(
+                    {
+                        "mmsi": 235055512,
+                        "vessel_name": "SVITZER HAWK",
+                        "vessel_type": "Tug",
+                        "vessel_class": "Class A",
+                        "imo_number": "9429194",
+                        "ship_length": 32,
+                        "destination": "AVONMOUTH",
+                        "start_time": "2026-06-10T02:15:00Z",
+                        "end_time": "2026-06-10T04:15:00Z",
+                        "duration_seconds": 7200,
+                        "max_sog_knots": 11.4,
+                        "min_distance_km": 0.25,
+                        "was_moored": True,
+                        "moored_duration_seconds": 3600,
+                    }
+                )
+                await db.insert_transit(
+                    {
+                        "mmsi": 353136000,
+                        "vessel_name": "EVER GIVEN",
+                        "vessel_type": "Cargo",
+                        "vessel_class": "Class A",
+                        "imo_number": "9811000",
+                        "ship_length": 399,
+                        "destination": "ROTTERDAM",
+                        "start_time": "2026-09-14T14:00:00Z",
+                        "end_time": "2026-09-14T15:00:00Z",
+                        "duration_seconds": 3600,
+                        "max_sog_knots": 18.2,
+                        "min_distance_km": 1.40,
+                        "was_moored": False,
+                        "moored_duration_seconds": 0,
+                    }
+                )
+
+                real_wrapped = await db.get_wrapped_report(year=2026, simulate=False)
+                self.assertFalse(real_wrapped["is_simulated"])
+                self.assertEqual(real_wrapped["totals"]["total_transits"], 2)
+                self.assertEqual(real_wrapped["totals"]["unique_vessels"], 2)
+                self.assertEqual(
+                    real_wrapped["awards"]["snail_vs_whale"]["shortest_ship"]["ship_length"],
+                    32,
+                )
+                self.assertEqual(
+                    real_wrapped["awards"]["snail_vs_whale"]["largest_ship"]["ship_length"],
+                    399,
+                )
+                self.assertGreaterEqual(len(real_wrapped["quiz_pool"]), 4)
+
+                sim_wrapped = await db.get_wrapped_report(year=2026, simulate=True)
+                self.assertTrue(sim_wrapped["is_simulated"])
+                self.assertGreater(sim_wrapped["totals"]["total_transits"], 10)
+                self.assertIsNotNone(sim_wrapped["awards"]["hardest_worker"])
+                self.assertIsNotNone(sim_wrapped["awards"]["slowpoke"])
+                self.assertIsNotNone(sim_wrapped["awards"]["call_me_colin"])
+                self.assertIsNotNone(sim_wrapped["awards"]["nosey_bird"])
+                self.assertIsNotNone(sim_wrapped["awards"]["three_am_creep"])
+                self.assertGreaterEqual(len(sim_wrapped["quiz_pool"]), 5)
+            finally:
+                await db.close()
+
+    async def test_phase1_database_pragmas_and_composite_indexes(self) -> None:
+        """Verify SQLite pragmas and composite index creation for Phase 1."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "test_phase1.db"
+            db = Database(str(db_path))
+            await db.connect()
+            try:
+                # Check busy timeout
+                cur = await db.conn.execute("PRAGMA busy_timeout;")
+                row = await cur.fetchone()
+                busy_timeout = row[0] if row else 0
+                self.assertEqual(busy_timeout, 5000)
+
+                # Check temp_store (2 = MEMORY)
+                cur = await db.conn.execute("PRAGMA temp_store;")
+                row = await cur.fetchone()
+                temp_store = row[0] if row else 0
+                self.assertEqual(temp_store, 2)
+
+                # Check index list for transits
+                cur = await db.conn.execute("PRAGMA index_list('transits');")
+                indexes = [r[1] for r in await cur.fetchall()]
+                self.assertIn("idx_transits_mmsi_end_time", indexes)
+                self.assertIn("idx_transits_active", indexes)
+
+                # Check columns in idx_transits_active
+                cur = await db.conn.execute("PRAGMA index_info('idx_transits_active');")
+                cols = [r[2] for r in await cur.fetchall()]
+                self.assertEqual(cols, ["is_active", "start_time"])
+
+                # Check columns in idx_transits_mmsi_end_time
+                cur = await db.conn.execute("PRAGMA index_info('idx_transits_mmsi_end_time');")
+                cols = [r[2] for r in await cur.fetchall()]
+                self.assertEqual(cols, ["mmsi", "end_time"])
+            finally:
+                await db.close()
+
+    def test_phase1_photo_download_429_guard(self) -> None:
+        """Verify HTTP 429 errors are not retried with unverified SSL."""
+        with patch("urllib.request.urlopen") as mock_urlopen, patch("ssl._create_unverified_context") as mock_unv_ctx:
+            mock_urlopen.side_effect = urllib.error.HTTPError(
+                url="https://example.com/photo.jpg",
+                code=429,
+                msg="Too Many Requests",
+                hdrs={},
+                fp=None,
+            )
+            data = PhotoManager._download_url_bytes("https://example.com/photo.jpg")
+            self.assertIsNone(data)
+            # Should have called urlopen once, and never attempted unverified context retry
+            self.assertEqual(mock_urlopen.call_count, 1)
+            mock_unv_ctx.assert_not_called()
+
+    async def test_phase1_geocoding_negative_caching_and_pacing(self) -> None:
+        """Verify negative cache TTL is short (10s) and calls are paced."""
+        geocoding._GEOCODE_CACHE.clear()
+        with patch.object(geocoding, "_nominatim_search_sync") as mock_search:
+            mock_search.return_value = []
+            res1 = await geocoding.geocode_address("nonexistent place xyz")
+            self.assertEqual(res1, [])
+
+            # Check cache TTL
+            expire_at, cached = geocoding._GEOCODE_CACHE["nonexistent place xyz"]
+            self.assertEqual(cached, [])
+            now = geocoding.time.monotonic()
+            # TTL should be ~10s, definitely far less than 3600s
+            remaining_ttl = expire_at - now
+            self.assertLessEqual(remaining_ttl, 11.0)
+            self.assertGreater(remaining_ttl, 0.0)
+
+    async def test_phase2_duplicate_culling_lookback_and_track_merging(self) -> None:
+        """Verify duplicate culling lookback_days filtering and on-demand track merging."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = str(Path(tmpdir) / "test_phase2_cull.db")
+            db = Database(db_path)
+            await db.connect()
+            try:
+                # Seed an old split pair (20 days ago) and a recent split pair (1 day ago)
+                now_utc = datetime.now(timezone.utc)
+                old_time = now_utc - timedelta(days=20)
+                recent_time = now_utc - timedelta(days=1)
+
+                # Old pair (MMSI 111111111)
+                await db.insert_transit({
+                    "mmsi": 111111111,
+                    "vessel_name": "OLD VESSEL",
+                    "start_time": old_time.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    "end_time": (old_time + timedelta(minutes=10)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    "duration_seconds": 600,
+                    "track_json": json.dumps([[50.0, 1.0]]),
+                })
+                await db.insert_transit({
+                    "mmsi": 111111111,
+                    "vessel_name": "OLD VESSEL",
+                    "start_time": (old_time + timedelta(minutes=10, seconds=15)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    "end_time": (old_time + timedelta(minutes=20)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    "duration_seconds": 600,
+                    "track_json": json.dumps([[50.1, 1.1]]),
+                })
+
+                # Recent pair (MMSI 222222222)
+                await db.insert_transit({
+                    "mmsi": 222222222,
+                    "vessel_name": "RECENT VESSEL",
+                    "start_time": recent_time.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    "end_time": (recent_time + timedelta(minutes=10)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    "duration_seconds": 600,
+                    "track_json": json.dumps([[51.0, 1.5]]),
+                })
+                await db.insert_transit({
+                    "mmsi": 222222222,
+                    "vessel_name": "RECENT VESSEL",
+                    "start_time": (recent_time + timedelta(minutes=10, seconds=15)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    "end_time": (recent_time + timedelta(minutes=20)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    "duration_seconds": 600,
+                    "track_json": json.dumps([[51.2, 1.6]]),
+                })
+
+                # Cull with lookback_days=7: should only find and merge the recent pair
+                res = await db.cull_and_merge_duplicates(max_gap_seconds=900.0, dry_run=False, lookback_days=7)
+                self.assertEqual(res["duplicates_found"], 1)
+                self.assertEqual(res["details"][0]["mmsi"], 222222222)
+
+                # Check merged record for recent vessel has combined track_json
+                cur = await db.conn.execute("SELECT track_json FROM transits WHERE mmsi = 222222222")
+                row = await cur.fetchone()
+                tracks = json.loads(row["track_json"])
+                self.assertEqual(len(tracks), 2)
+                self.assertEqual(tracks[0], [51.0, 1.5])
+                self.assertEqual(tracks[1], [51.2, 1.6])
+            finally:
+                await db.close()
+
+    async def test_phase2_tracker_db_throttling_and_lock_decoupling(self) -> None:
+        """Verify position updates are throttled to at most once per 10s during approach."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = str(Path(tmpdir) / "test_phase2_tracker.db")
+            db = Database(db_path)
+            await db.connect()
+            try:
+                settings = Settings(
+                    GEOFENCE_MODE="RADIUS",
+                    HOME_LAT=51.0500,
+                    HOME_LON=1.5000,
+                    RADIUS_KM=10.0,
+                )
+                geo = Geofence(settings)
+                tracker = TransitTracker(settings=settings, database=db, geofence=geo)
+
+                t0 = datetime.now(timezone.utc)
+                # First ping enters geofence -> triggers initial save
+                m1 = {
+                    "mmsi": 987654321,
+                    "vessel_name": "FAST APPROACHER",
+                    "latitude": 51.0600,
+                    "longitude": 1.5000,
+                    "sog": 15.0,
+                    "timestamp": t0,
+                }
+                res1 = await tracker.process_normalized_message(m1)
+                self.assertEqual(res1, "entered")
+                session = tracker.active_transits[987654321]
+                self.assertIsNotNone(session.db_id)
+                self.assertEqual(session._last_db_save, t0)
+
+                # Second ping 2 seconds later (closer CPA) -> throttled, does not update _last_db_save
+                t1 = t0 + timedelta(seconds=2)
+                m2 = {
+                    "mmsi": 987654321,
+                    "vessel_name": "FAST APPROACHER",
+                    "latitude": 51.0550,
+                    "longitude": 1.5000,
+                    "sog": 16.0,
+                    "timestamp": t1,
+                }
+                res2 = await tracker.process_normalized_message(m2)
+                self.assertEqual(res2, "updated")
+                # _last_db_save should remain at t0 because 2s < 10s
+                self.assertEqual(session._last_db_save, t0)
+
+                # Third ping 11 seconds after t0 -> triggers throttled update
+                t2 = t0 + timedelta(seconds=11)
+                m3 = {
+                    "mmsi": 987654321,
+                    "vessel_name": "FAST APPROACHER",
+                    "latitude": 51.0520,
+                    "longitude": 1.5000,
+                    "sog": 16.5,
+                    "timestamp": t2,
+                }
+                res3 = await tracker.process_normalized_message(m3)
+                self.assertEqual(res3, "updated")
+                self.assertEqual(session._last_db_save, t2)
+            finally:
+                await db.close()
+
+    async def test_phase2_tide_stale_while_revalidate(self) -> None:
+        """Verify stale tidal forecasts are retained and extended by 30 mins on network failure."""
+        tides = TideManager()
+        lat, lon = 51.0500, 1.5000
+        cache_key = f"{lat:.3f}:{lon:.3f}:AUTO:auto:CHART_DATUM"
+        now_mono = geocoding.time.monotonic()
+
+        # Seed expired cache with valid external forecast
+        cached_forecast = tides._build_harmonic_fallback(lat, lon, station_name="Dover Harbour")
+        cached_forecast["source"] = "ukho_api"
+        expired_cached = {
+            "data": cached_forecast,
+            "expires_at": now_mono - 10.0,  # Expired
+        }
+        tides._prediction_cache[cache_key] = expired_cached
+
+        # When network fetch fails, stale-while-revalidate should extend TTL and preserve ukho_api data
+        with patch.object(tides, "_find_candidate_uk_stations", return_value=[]), \
+             patch.object(tides, "_fetch_open_meteo", side_effect=Exception("503 Service Unavailable")):
+            res = await tides.get_tide_data(lat, lon, provider="AUTO", allow_network=True)
+            self.assertEqual(res["source"], "ukho_api")
+            self.assertEqual(res["station_name"], "Dover Harbour")
+            # Cache should now be extended by ~1800s
+            updated_cache = tides._prediction_cache[cache_key]
+            self.assertGreater(updated_cache["expires_at"], now_mono + 1700.0)
 
 
 if __name__ == "__main__":

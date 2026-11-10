@@ -146,7 +146,11 @@ export function formatClock(isoStr?: string | null, timeZone?: string): string {
   const tz = timeZone || activeTimezone;
   try {
     const d = new Date(isoStr);
-    if (isNaN(d.getTime())) return "--:--";
+    if (isNaN(d.getTime())) {
+      const clean = String(isoStr).replace("T", " ").replace("Z", "");
+      const match = clean.match(/(\d{2}:\d{2})/);
+      return match ? match[1] : "--:--";
+    }
     return new Intl.DateTimeFormat("en-GB", {
       timeZone: tz,
       hour: "2-digit",
@@ -155,6 +159,33 @@ export function formatClock(isoStr?: string | null, timeZone?: string): string {
     }).format(d);
   } catch {
     return "--:--";
+  }
+}
+
+export function formatShortDate(isoStr?: string | null, timeZone?: string): string {
+  if (!isoStr) return "—";
+  const tz = timeZone || activeTimezone;
+  try {
+    const d = new Date(isoStr);
+    if (isNaN(d.getTime())) {
+      const clean = String(isoStr).replace("T", " ").replace("Z", "");
+      const match = clean.match(/^(\d{4})-(\d{2})-(\d{2})/);
+      if (match) {
+        return `${match[3]}/${match[2]}/${match[1].slice(-2)}`;
+      }
+      return "—";
+    }
+    const formatter = new Intl.DateTimeFormat("en-GB", {
+      timeZone: tz,
+      day: "2-digit",
+      month: "2-digit",
+      year: "2-digit",
+    });
+    const parts = formatter.formatToParts(d);
+    const get = (type: string) => parts.find((p) => p.type === type)?.value || "";
+    return `${get("day")}/${get("month")}/${get("year")}`;
+  } catch {
+    return "—";
   }
 }
 

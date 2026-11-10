@@ -397,15 +397,22 @@ class PhotoManager:
             # Genuine ships attempt online photo scraping (VesselFinder, Wikimedia Commons, ShipSpotting)
             downloaded_blobs: list[tuple[bytes, str, str, str, str]] = []
             if allow_network and not debug_flag:
-                raw_blobs = await asyncio.to_thread(
-                    self._fetch_online_images_sync,
-                    mmsi_int,
-                    imo_number,
-                    vessel_name,
-                    vessel_type,
-                    blacklisted_hashes,
-                    blacklisted_urls,
-                )
+                try:
+                    raw_blobs = await asyncio.wait_for(
+                        asyncio.to_thread(
+                            self._fetch_online_images_sync,
+                            mmsi_int,
+                            imo_number,
+                            vessel_name,
+                            vessel_type,
+                            blacklisted_hashes,
+                            blacklisted_urls,
+                        ),
+                        timeout=12.0,
+                    )
+                except asyncio.TimeoutError:
+                    _LOGGER.warning("Online photo scraping timed out after 12s for MMSI %s", mmsi_int)
+                    raw_blobs = []
                 for item in raw_blobs:
                     if len(item) == 5:
                         downloaded_blobs.append(item)
@@ -1012,6 +1019,9 @@ class PhotoManager:
             with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
                 if resp.status == 200:
                     return resp.read(3 * 1024 * 1024)
+        except urllib.error.HTTPError as err:
+            _LOGGER.debug("HTTP error %s downloading photo from %s", err.code, url)
+            return None
         except (ssl.SSLCertVerificationError, urllib.error.URLError):
             try:
                 ctx_unv = ssl._create_unverified_context()

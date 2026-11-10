@@ -254,6 +254,9 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
         counts["story_preview"]["has_live"] = has_live
         counts["story_preview"]["preview_photo_url"] = preview_photo_url
         counts["story_preview_photo"] = preview_photo_url
+        if not settings.enable_wrapped and "wrapped_preview" in counts:
+            counts["wrapped_preview"]["available"] = False
+            counts["wrapped_preview"]["enabled"] = False
         return counts
 
     @app.get("/api/stats/leaderboards")
@@ -375,21 +378,120 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
             target_date=date,
         )
 
-        # Ensure stored photos exist for every featured vessel in the report
+        # Schedule or resolve photos for featured vessels in the daily report without blocking the request
         for ship in report.get("ships", []):
             mmsi = int(ship["mmsi"])
             is_dbg = photo_manager.is_debug_vessel(mmsi, ship.get("vessel_name"))
             if not photo_manager.has_resolved_photos(mmsi, is_debug=is_dbg):
-                await photo_manager.ensure_photos_for_vessel(
-                    mmsi=mmsi,
-                    imo_number=ship.get("imo_number"),
-                    vessel_name=ship.get("vessel_name"),
-                    vessel_type=ship.get("vessel_type"),
-                    ship_length=ship.get("ship_length"),
-                    is_debug=is_dbg,
-                )
+                if is_dbg:
+                    # Debug vector SVGs are generated locally in milliseconds
+                    await photo_manager.ensure_photos_for_vessel(
+                        mmsi=mmsi,
+                        imo_number=ship.get("imo_number"),
+                        vessel_name=ship.get("vessel_name"),
+                        vessel_type=ship.get("vessel_type"),
+                        ship_length=ship.get("ship_length"),
+                        is_debug=True,
+                    )
+                else:
+                    # Genuine vessels are scheduled in the background to prevent hanging the HTTP response
+                    photo_manager.schedule_ensure_photos(
+                        mmsi=mmsi,
+                        imo_number=ship.get("imo_number"),
+                        vessel_name=ship.get("vessel_name"),
+                        vessel_type=ship.get("vessel_type"),
+                        ship_length=ship.get("ship_length"),
+                        is_debug=False,
+                    )
             ship["photo_urls"] = photo_manager.get_photo_urls(mmsi)
 
+        return report
+
+    @app.get("/api/report/wrapped")
+    @app.get("/api/wrapped")
+    async def get_wrapped_ship_report(
+        year: int | None = Query(default=None, description="Target calendar year (e.g. 2026)"),
+        month: int | None = Query(default=None, ge=1, le=12, description="Optional target month (1-12) for monthly review"),
+        simulate: bool = Query(default=False, description="Generate spoiler-free simulated Wrapped using DB ships"),
+    ) -> dict[str, Any]:
+        """Return Shipsy Wrapped (Year or Month in Review) with funny awards, inferred facts, and quiz pool."""
+        if not settings.enable_wrapped:
+            raise HTTPException(
+                status_code=403,
+                detail="Shipsy Wrapped is disabled. Set ENABLE_WRAPPED=true in environment variables.",
+            )
+        active_list = [
+            s.to_live_dict() for s in list(tracker.active_transits.values())
+        ]
+        ui_cfg = await database.get_ui_settings()
+        from .wrapped import check_wrapped_availability
+
+        avail = check_wrapped_availability(ui_cfg)
+        effective_year = year if year is not None else int(avail.get("year") or datetime.now(timezone.utc).year)
+
+        report = await database.get_wrapped_report(
+            active_sessions=active_list,
+            year=effective_year,
+            month=month,
+            simulate=simulate,
+        )
+
+        # Ensure photos exist on disk for every ship referenced in awards or quizzes
+        referenced_ships: dict[int, dict[str, Any]] = {}
+        awards_dict = report.get("awards") or {}
+        for aw_val in awards_dict.values():
+            if not isinstance(aw_val, dict):
+                continue
+            for k in ("ship", "shortest_ship", "largest_ship"):
+                s_obj = aw_val.get(k)
+                if isinstance(s_obj, dict) and s_obj.get("mmsi"):
+                    referenced_ships[int(s_obj["mmsi"])] = s_obj
+
+        for q in report.get("quiz_pool") or []:
+            hs = q.get("hero_ship")
+            if isinstance(hs, dict) and hs.get("mmsi"):
+                referenced_ships[int(hs["mmsi"])] = hs
+            for opt in q.get("options") or []:
+                if q.get("type") == "ship_options" and opt.get("id"):
+                    try:
+                        m_id = int(opt["id"])
+                        referenced_ships.setdefault(
+                            m_id,
+                            {
+                                "mmsi": m_id,
+                                "vessel_name": opt.get("label"),
+                                "vessel_type": opt.get("sublabel"),
+                            },
+                        )
+                    except (ValueError, TypeError):
+                        pass
+
+        for mmsi, s_meta in referenced_ships.items():
+            if simulate:
+                photo_manager.mark_debug_vessel(mmsi)
+            is_dbg = simulate or photo_manager.is_debug_vessel(mmsi, s_meta.get("vessel_name"))
+            if not photo_manager.has_resolved_photos(mmsi, is_debug=is_dbg):
+                if is_dbg or simulate:
+                    await photo_manager.ensure_photos_for_vessel(
+                        mmsi=mmsi,
+                        imo_number=s_meta.get("imo_number"),
+                        vessel_name=s_meta.get("vessel_name"),
+                        vessel_type=s_meta.get("vessel_type"),
+                        ship_length=s_meta.get("ship_length"),
+                        allow_network=False,
+                        is_debug=True,
+                    )
+                else:
+                    photo_manager.schedule_ensure_photos(
+                        mmsi=mmsi,
+                        imo_number=s_meta.get("imo_number"),
+                        vessel_name=s_meta.get("vessel_name"),
+                        vessel_type=s_meta.get("vessel_type"),
+                        ship_length=s_meta.get("ship_length"),
+                        is_debug=False,
+                    )
+
+        report["availability"] = avail
         return report
 
     @app.get("/api/vessels/{mmsi}")
@@ -436,6 +538,7 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
             "was_moored": bool(transit.get("was_moored")),
             "moored_seconds": transit.get("moored_duration_seconds", 0),
             "ping_count": 1,
+            "total_transits": max(1, int(transit.get("total_transits") or 1)),
             "is_live": False,
             "photo_urls": photo_manager.get_photo_urls(int(mmsi)),
         }
@@ -469,17 +572,29 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
                 file_path = photo_manager.find_photo_file(mmsi, 1, is_debug=is_dbg)
 
         if file_path is None and not photo_manager.has_resolved_photos(mmsi, is_debug=is_dbg):
-            # Look up metadata from active session or DB and generate/fetch immediately
+            # Look up metadata from active session or DB
             meta = await _lookup_vessel_meta(mmsi)
             is_dbg = photo_manager.is_debug_vessel(mmsi, meta.get("vessel_name"))
-            await photo_manager.ensure_photos_for_vessel(
-                mmsi=mmsi,
-                imo_number=meta.get("imo_number"),
-                vessel_name=meta.get("vessel_name"),
-                vessel_type=meta.get("vessel_type"),
-                ship_length=meta.get("ship_length"),
-                is_debug=is_dbg,
-            )
+            if is_dbg:
+                await photo_manager.ensure_photos_for_vessel(
+                    mmsi=mmsi,
+                    imo_number=meta.get("imo_number"),
+                    vessel_name=meta.get("vessel_name"),
+                    vessel_type=meta.get("vessel_type"),
+                    ship_length=meta.get("ship_length"),
+                    is_debug=True,
+                )
+            else:
+                photo_manager.schedule_ensure_photos(
+                    mmsi=mmsi,
+                    imo_number=meta.get("imo_number"),
+                    vessel_name=meta.get("vessel_name"),
+                    vessel_type=meta.get("vessel_type"),
+                    ship_length=meta.get("ship_length"),
+                    is_debug=False,
+                )
+                # Wait briefly (up to 3.0s) for first image chunk to resolve before falling back to 404/placeholder
+                await photo_manager.wait_for_in_flight(mmsi, timeout=3.0)
             file_path = photo_manager.find_photo_file(mmsi, idx, is_debug=is_dbg)
             if file_path is None and idx != 1:
                 file_path = photo_manager.find_photo_file(mmsi, 1, is_debug=is_dbg)
@@ -697,6 +812,7 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
                 "timezone": settings.timezone,
                 "ingest_mode": settings.ingest_mode.upper(),
                 "enable_debug": settings.enable_debug,
+                "enable_wrapped": settings.enable_wrapped,
                 "tides_enabled": settings.tides_enabled,
                 "tide_provider": settings.tide_provider,
                 "tide_station_id": settings.tide_station_id,
@@ -720,6 +836,7 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
                 "timezone": settings.timezone,
                 "ingest_mode": settings.ingest_mode.upper(),
                 "enable_debug": settings.enable_debug,
+                "enable_wrapped": settings.enable_wrapped,
                 "tides_enabled": settings.tides_enabled,
                 "tide_provider": settings.tide_provider,
                 "tide_station_id": settings.tide_station_id,
@@ -749,6 +866,20 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
         if "daily_report_awards_enabled" in payload:
             ui_updates["daily_report_awards_enabled"] = bool(
                 payload["daily_report_awards_enabled"]
+            )
+        if "wrapped_enabled" in payload:
+            ui_updates["wrapped_enabled"] = bool(payload["wrapped_enabled"])
+        if "wrapped_start_month" in payload:
+            ui_updates["wrapped_start_month"] = max(
+                1, min(12, int(payload["wrapped_start_month"]))
+            )
+        if "wrapped_start_day" in payload:
+            ui_updates["wrapped_start_day"] = max(
+                1, min(31, int(payload["wrapped_start_day"]))
+            )
+        if "wrapped_duration_days" in payload:
+            ui_updates["wrapped_duration_days"] = max(
+                1, min(90, int(payload["wrapped_duration_days"]))
             )
         if ui_updates:
             await database.update_ui_settings(ui_updates)
@@ -819,6 +950,7 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
                 "timezone": settings.timezone,
                 "ingest_mode": settings.ingest_mode.upper(),
                 "enable_debug": settings.enable_debug,
+                "enable_wrapped": settings.enable_wrapped,
                 "tides_enabled": settings.tides_enabled,
                 "tide_provider": settings.tide_provider,
                 "tide_station_id": settings.tide_station_id,
@@ -842,6 +974,7 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
                 "timezone": settings.timezone,
                 "ingest_mode": settings.ingest_mode.upper(),
                 "enable_debug": settings.enable_debug,
+                "enable_wrapped": settings.enable_wrapped,
                 "tides_enabled": settings.tides_enabled,
                 "tide_provider": settings.tide_provider,
                 "tide_station_id": settings.tide_station_id,
@@ -892,6 +1025,7 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
                 "timezone": settings.timezone,
                 "ingest_mode": settings.ingest_mode.upper(),
                 "enable_debug": settings.enable_debug,
+                "enable_wrapped": settings.enable_wrapped,
                 "tides_enabled": settings.tides_enabled,
                 "tide_provider": settings.tide_provider,
                 "tide_station_id": settings.tide_station_id,
@@ -915,6 +1049,7 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
                 "timezone": settings.timezone,
                 "ingest_mode": settings.ingest_mode.upper(),
                 "enable_debug": settings.enable_debug,
+                "enable_wrapped": settings.enable_wrapped,
                 "tides_enabled": settings.tides_enabled,
                 "tide_provider": settings.tide_provider,
                 "tide_station_id": settings.tide_station_id,

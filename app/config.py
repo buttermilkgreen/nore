@@ -77,6 +77,7 @@ class _SettingsMixin:
     port: int
     log_level: str
     enable_debug: bool
+    enable_wrapped: bool
     tides_enabled: bool
     tide_provider: str
     tide_station_id: str | None
@@ -424,6 +425,7 @@ if _HAS_PYDANTIC_SETTINGS:
         port: int = Field(default=8000, validation_alias="PORT")
         log_level: str = Field(default="INFO", validation_alias="LOG_LEVEL")
         enable_debug: bool = Field(default=False, validation_alias="ENABLE_DEBUG")
+        enable_wrapped: bool = Field(default=True, validation_alias="ENABLE_WRAPPED")
 
         @field_validator(
             "mqtt_username",
@@ -457,10 +459,10 @@ if _HAS_PYDANTIC_SETTINGS:
                 return ""
             return str(v).strip()
 
-        @field_validator("include_class_b", "enable_debug", "tides_enabled", mode="before")
+        @field_validator("include_class_b", "enable_debug", "enable_wrapped", "tides_enabled", mode="before")
         @classmethod
         def _normalize_bools(cls, v: Any, info: Any) -> bool:
-            default = True if info.field_name in ("include_class_b", "tides_enabled") else False
+            default = True if info.field_name in ("include_class_b", "tides_enabled", "enable_wrapped") else False
             return _parse_bool(v, default=default)
 
 else:
@@ -552,4 +554,7 @@ else:
             self.log_level = str(_get("log_level", "LOG_LEVEL", "INFO"))
             self.enable_debug = _parse_bool(
                 _get("enable_debug", "ENABLE_DEBUG", False), False
+            )
+            self.enable_wrapped = _parse_bool(
+                _get("enable_wrapped", "ENABLE_WRAPPED", True), True
             )

@@ -104,6 +104,7 @@ To prevent flash storage degradation and database lock contention caused by high
   - **Startup Hydration**: On application boot (prior to starting AIS ingest), active in-flight transit sessions from SQLite (`is_active = 1`) are restored back into memory with full continuity (preserving `first_seen`, CPA distance, max speed, moored time, and map breadcrumbs).
   - **Anti-Split Resumption Guard**: When an incoming AIS position packet arrives for an untracked MMSI, Shipsy checks for any recently ended or open transit in SQLite within `SESSION_TIMEOUT_MINUTES`. If found, it re-adopts and resumes the existing transit row rather than inserting a duplicate.
   - **Self-Healing Auto-Deduplication**: On boot and on-demand via the Web UI Settings, Shipsy detects and merges split transit fragments caused by past restarts or temporary signal loss, healing all-time and daily counts.
+  - **Throttled Persistence & Mutex Decoupling**: Position updates during active vessel tracking are throttled to at most once every 10–15 seconds per vessel, and database disk commits are executed outside the tracker's primary mutex (`_lock`) to preserve ultra-low latency for WebSocket broadcasts and live API queries.
 
 ```mermaid
 stateDiagram-v2
@@ -137,7 +138,7 @@ stateDiagram-v2
 ```
 
 ### 2.4 Persistence Layer (`app/database.py`)
-Shipsy utilizes SQLite with Write-Ahead Logging (`PRAGMA journal_mode=WAL`), `PRAGMA synchronous=NORMAL`, and an internal `asyncio.Lock` (`_write_lock`) to serialize write transactions while allowing non-blocking concurrent reads.
+Shipsy utilizes SQLite with Write-Ahead Logging (`PRAGMA journal_mode=WAL`), `PRAGMA synchronous=NORMAL`, `PRAGMA busy_timeout = 5000`, `PRAGMA cache_size = -16000` (16MB), `PRAGMA temp_store = MEMORY`, and an internal `asyncio.Lock` (`_write_lock`) to serialize write transactions while allowing non-blocking concurrent reads. Composite indexes (`idx_transits_mmsi_end_time`, `idx_transits_active`) optimize frequent recent transit lookups and active vessel queries. Startup duplicate culling is window-scoped to a 7-day rolling window and lazily loads `track_json` only for candidate merging pairs, acquiring `_write_lock` solely during final write operations.
 - **`transits` table**: Historical transits record with calculated duration, max speed, minimum distance, moored durations, and vessel metadata.
 - **`hourly_concurrency` table**: Tracks peak concurrent vessel loads by hour.
 - **`app_settings` table**: Dynamic runtime configuration overrides (geofence coordinates, radius, thresholds) applied via the UI without requiring container restarts.
@@ -150,7 +151,7 @@ Enriches vessel entries with up to 3 persistent images stored on `/data/photos`:
    - Direct MMSI/IMO lookup against Shipspotting or MarineTraffic thumbnail CDNs.
    - Wikimedia Commons Search by vessel name (`"<vessel_name>" ship`).
    - Category Fallback to generic stock photography matching `vessel_type` (Tanker, Tug, Cargo, Passenger, etc.).
-2. **Local Caching & In-Flight Synchronization**: Images are SHA256 hashed and stored under `/data/photos/{mmsi}/` with thumbnail references in SQLite. Concurrent requests for in-flight image downloads are non-blockingly awaited by `/api/photos/{mmsi}/{index}` to prevent initial 404 race conditions, and real-time `photos_ready` WebSocket events immediately hydrate frontend live thumbnails.
+2. **Local Caching & In-Flight Synchronization**: Images are SHA256 hashed and stored under `/data/photos/{mmsi}/` with thumbnail references in SQLite. Online photo scraping is decoupled into non-blocking background tasks bounded by 12s timeouts, ensuring report endpoints (`/api/report/daily`) never block on external image downloads. Concurrent requests for in-flight image downloads are non-blockingly awaited by `/api/photos/{mmsi}/{index}` to prevent initial 404 race conditions, and real-time `photos_ready` WebSocket events immediately hydrate frontend live thumbnails.
 3. **Interactive Moderation & Actions**:
    - Thumbs-down button on vessel photos opens a 3-way action menu:
      - **Refresh**: Re-queries alternative photo sources while blacklisting the current image hash.
@@ -182,7 +183,7 @@ Provides real-time local tidal curves and water level predictions with global pr
    - Intelligent auto-calculation (`GET /api/tides/auto-offset`) that determines tidal wave propagation lead/lag between the user's home location and the reference port (e.g., -15 min for Portishead relative to Avonmouth in the Severn Estuary).
    - Computes current water height, min/max range, and next upcoming High (`H: HH:MM`) and Low (`L: HH:MM`) tide times in 24-hour format (with midnight as `00:MM`).
    - Exposes direct `verification_url` linking to the official UKHO or NOAA station tables.
-   - Caches live API data in-memory for 6 hours (15 minutes for offline harmonic model).
+   - Caches live API data in-memory for 6 hours (15 minutes for offline harmonic model), using stale-while-revalidate to retain and extend valid multi-day forecasts for 30 minutes if an upstream refresh fails.
 3. **API Serving & Presentation**:
    - Exposed via `GET /api/tides`, localized to configured coordinates and timezones.
    - Candidate station discovery via `GET /api/tides/stations?lat={lat}&lon={lon}&provider={provider}`.
@@ -192,13 +193,16 @@ Provides real-time local tidal curves and water level predictions with global pr
 
 ### 2.7 Interactive Live Map Subsystem (`LiveVesselsMap.tsx`)
 Provides edge-rendered real-time spatial visualization using Leaflet and OpenStreetMap:
-1. **Geofence Rendering**: Dynamically draws the active monitoring boundary as a blue circle overlay (`GEOFENCE_MODE=RADIUS`) or polygon bounding box (`GEOFENCE_MODE=BOUNDING_BOX`).
-2. **Vessel Tracking**:
-   - Positions each vessel currently within the geofence on the map.
-   - Renders rotational heading/course-over-ground (`cog`) arrows.
-   - Draws dashed movement trail paths connecting recent AIS position reports.
+1. **Layer Group Separation**: Isolates static spatial geometry (geofence perimeter, home base marker, radial range circles) in an immutable static layer group rendered once upon initialization, separate from real-time vessel entities.
+2. **Non-Destructive Marker & Polyline Diffing**:
+   - Eliminates layer teardowns (`clearLayers()`) on incoming telemetry by caching marker and polyline references by MMSI in a ref map.
+   - Positions are updated smoothly in-place via `marker.setLatLng()` and movement trails via `polyline.setLatLngs()`.
+   - DivIcon DOM elements are preserved across standard position updates, preventing CSS pulse animation resets and DOM churn.
+   - Renders rotational heading/course-over-ground (`cog`) arrows, reconstructing icons only when heading bucket, moored state, or theme changes.
+   - Departed vessels are cleanly culled and removed from the dynamic layer group.
 3. **Interactivity & Integration**:
    - Tapping or clicking any ship marker or trail opens the `VesselInspectorDialog` for immediate vessel details and photo gallery.
+   - Map selection handlers are memoized to avoid triggering unnecessary layer group reinitializations.
 4. **Adaptive UI**:
    - Displays in a 50/50 responsive split alongside the "Currently in View" table on desktop with synchronized equal card heights and `ResizeObserver` canvas invalidation.
    - Stacks below the table on mobile devices with compact height.
@@ -216,12 +220,12 @@ Shipsy is engineered to run seamlessly as a standalone container, behind reverse
 
 ### 2.9 Frontend & API Layer (`app/main.py`, `frontend/`)
 - **FastAPI Backend**:
-  - **Core Telemetry & Transits**: `/api/live`, `/api/recent`, `/api/vessels/{mmsi}`, `/api/stats/counts`, `/api/stats/leaderboards`, `/api/daily-report`.
+  - **Core Telemetry & Transits**: `/api/live`, `/api/recent`, `/api/vessels/{mmsi}`, `/api/stats/counts`, `/api/stats/leaderboards`, `/api/report/daily`, `/api/report/wrapped` (`app/wrapped.py`).
   - **Tides**: `/api/tides`, `/api/tides/stations`, `/api/tides/auto-offset`.
   - **Photo Subsystem**: `/api/photos/{mmsi}`, `/api/photos/{mmsi}/{index}`, `/api/photos/{mmsi}/blacklist`, `/api/photos/{mmsi}/refresh`, `/api/photos/{mmsi}/upload`, `DELETE /api/photos/{mmsi}`, `/api/photos/blacklist/clear`, `DELETE /api/photos/custom`, `/api/photos/backfill`, `/api/photos/purge`.
   - **System & Integrations**: `/api/settings` (GET/POST), `/api/settings/reset` (POST), `/api/changelog`, `/api/ha/state` (Home Assistant `ais_ship_tracker` endpoint).
   - **WebSocket Channel**: Real-time broadcast channel at `/ws/live` streaming live vessel coordinate changes, transit entries/exits, and statistics updates with concurrent receive-disconnect monitoring and bounded send timeouts.
-  - **URL Deep-Linking**: Client-side hash routing supporting `#<mmsi>` (e.g. `#235055512`, `#ship/<mmsi>`) to inspect any active or historical vessel, and `#story` (`#daily`, `#wrapped`) to open the 24-Hour Maritime Story modal with automated URL synchronization and error toast notifications for invalid/unfound MMSIs.
+  - **URL Deep-Linking**: Client-side hash routing supporting `#<mmsi>` (e.g. `#235055512`, `#ship/<mmsi>`) to inspect any active or historical vessel, `#story` (`#daily`) to open the 24-Hour Maritime Story modal, and `#wrapped` to open the Shipsy Wrapped Year-in-Review modal.
 - **Frontend SPA (`frontend/`)**:
   - Developed with **React 19**, **TypeScript**, **Vite**, **Tailwind CSS**, and **shadcn/ui** (Radix UI primitives + Lucide icons).
   - **Component Structure**:
@@ -234,15 +238,20 @@ Shipsy is engineered to run seamlessly as a standalone container, behind reverse
       - `LiveVesselsMap`: Interactive Leaflet map displaying active vessels, heading arrows, movement trails, and geofence boundaries.
       - `LeaderboardsGrid`: Ranked leaderboards for most frequent vessels, fastest vessels, longest vessels, closest CPA, time in zone (cumulative duration in bounding box), longest moored vessels, flags, vessel categories, peak concurrency, and busiest days of the week.
       - `RecentTransitsPanel`: Searchable and filterable history of completed transits.
-      - `VesselInspectorDialog`: Deep-dive modal with floating over-image flag and live status badges, celebratory awards, unified 6-cell telemetry grid (speed with current SOG and max knots, distance, dimensions, duration, destination, and exit/entry times), and photo carousel with moderation controls.
+      - `VesselInspectorDialog`: Deep-dive modal with floating over-image flag, live status, and recent 24h entry time badges, celebratory awards, live-only navigational status badges, telemetry grid (ordered as Current Speed when live, Max Speed, Closest Distance, Length, wrapping Destination, Transit Duration, Entered Zone, Exited Zone when completed, and Total Transits), and photo carousel with moderation controls.
     - `src/components/settings/`:
       - `SettingsView`: Geofence coordinate editor, ingestion mode selectors, threshold sliders, and telemetry simulator.
       - `ReleaseNotesDialog`: Modal changelog viewer fetching release history from `/api/changelog`.
     - `src/components/wrapped/`:
-      - `DailyReportModal`: 24-Hour Maritime Story modal with vessel highlight cards, over-image nationality flag and 24h zone entry time badges, live speed tracking alongside max speed, unified 6-cell telemetry grid, award badges (all-time records, sighting count milestones, new flags), canvas confetti bursts, category breakdowns, jump-to-card navigation, and layered vessel inspection overlays for non-story ships.
+      - `DailyReportModal`: 24-Hour Maritime Story modal with vessel highlight cards, over-image nationality flag and 24h zone entry time badges, unified attribute boxes (Current Speed when live, Max Speed, Closest Distance, Length, wrapping Destination, Transit Duration, Entered Zone, Exited Zone when completed, and Total Transits), award badges (all-time records, sighting count milestones, new flags), canvas confetti bursts, category breakdowns, jump-to-card navigation, and layered vessel inspection overlays for non-story ships.
+      - `WrappedModal`: Annual Shipsy Wrapped modal deck featuring fireworks and confetti animations, 7 funny awards (*Hardest Worker*, *Couch Potato*, *The Slowpoke Award*, *Call me Colin*, *Nosey Bird*, *The 3AM Creep*, and *Snail vs Whale*), inferred maritime comparisons, randomized multiple-choice quizzes with ship thumbnails and *Below Deck* score ranks, and a spoiler-free simulator preview mode.
     - `src/components/layout/`:
-      - `Header`: Responsive application header with status popovers, live story indicator ring, theme switcher, and navigation tabs.
+      - `Header`: Responsive application header with status popovers, live story indicator ring, annual Shipsy Wrapped trigger pill during active release windows, theme switcher, and navigation tabs.
   - **Theming & Color System**: Supports persistent Light and Dark themes via `useTheme` and HSL CSS variables in `index.css`. UI components use semantic Tailwind tokens (`bg-card`, `text-foreground`, `border-border`) ensuring consistent contrast across modes without hardcoded colors.
+  - **Dynamic Code-Splitting & Lazy Loading**: Heavy views and modals (`SettingsView`, `DailyReportModal`, `WrappedModal`) as well as the Leaflet mapping canvas (`LiveVesselsMap`) are asynchronously chunked via `React.lazy()` and `<Suspense>`, reducing initial uncompressed bundle payload from ~838 KB to 490 KB (144 KB gzip).
+  - **Network & WebSocket Hygiene**:
+    - WebSocket connections strictly nullify event handlers and invoke `.close()` on preceding instances prior to reconnect attempts, preventing orphaned listeners and duplicate zombie connection cascades.
+    - REST polling in `use-dashboard-data` dynamically throttles to relaxed 30-second heartbeats while live WebSocket streaming is healthy, instantly falling back to 5-second polling if disconnected.
   - **Serving & Fallback**: Precompiled assets live in `frontend/dist`. If absent, Shipsy falls back seamlessly to server-rendered Jinja2 templates (`app/templates/index.html`).
 
 ---
@@ -336,7 +345,7 @@ erDiagram
 ```
 
 ### Configuration Hierarchy & Precedence
-1. **Infrastructure Settings (Environment Variables / `.env` only)**: Server ports (`PORT`), bind address (`HOST`), database location (`DB_PATH`), logging verbosity (`LOG_LEVEL`), and debugging toggles (`ENABLE_DEBUG`) are defined exclusively via environment variables before the ASGI server initializes.
+1. **Infrastructure Settings (Environment Variables / `.env` only)**: Server ports (`PORT`), bind address (`HOST`), database location (`DB_PATH`), logging verbosity (`LOG_LEVEL`), debugging toggles (`ENABLE_DEBUG`), and Wrapped feature gating (`ENABLE_WRAPPED`) are defined exclusively via environment variables before the ASGI server initializes.
 2. **Initial Seed Defaults (Environment Variables / `.env`)**: Operational parameters (geofencing mode, coordinates, radius, vessel watchlists, session timeouts, and tide providers) serve as baseline defaults on fresh installations.
 3. **Persistent Database Overrides (`app_settings` table)**: When settings are saved via the Web UI, they are persisted into SQLite (`app_settings`). These overrides take authoritative precedence over environment defaults and persist seamlessly across container restarts without mutating host configuration files.
 4. **Environment Reset Capability (`POST /api/settings/reset`)**: Users can clear database overrides at any time from the Web UI, restoring all operational settings back to their baseline environment variable values without affecting vessel transit history or photo storage.

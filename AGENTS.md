@@ -3,22 +3,23 @@ Whenever you finish implementing or modifying a feature:
 - Create a markdown file inside `.changes/` named with a short slug (e.g., `.changes/add-dark-mode-toggle.md`).
 - Write 1 to 3 punchy, high-signal bullet points suitable for non-technical users.
 - **Strict Brevity & Style**:
-  - Maximum 1 sentence per bullet point (target 15–25 words).
-  - Start directly with an active verb (*Added*, *Fixed*, *Updated*, *Moved*, *Removed*).
-  - Focus strictly on the user-facing outcome—no implementation details, code names, or narrative backstory.
+  - Maximum 1 sentence per bullet point (target 8–18 words).
+  - Start directly with an active verb (*Added*, *Fixed*, *Updated*, *Moved*, *Removed*, *Improved*).
+  - Focus strictly on the user-facing outcome—zero technical jargon, implementation details, code names, or narrative backstory.
   - Group tightly coupled sub-tweaks into a single bullet rather than splitting them into separate sentences.
 - Do not touch other files in `.changes/`.
 - Do not include internal build/refactor fixes unless they impact end-user behavior.
 
 ### Release & Changelog Compilation Rule
 When preparing a version release and updating `CHANGELOG.md`:
-- **Synthesize & Condense**: Collate and condense points from `.changes/` into clean, distinct bullet points (1 sentence each, target 15–25 words).
+- **Synthesize & Condense**: Collate and condense points from `.changes/` into clean, distinct bullet points (1 sentence each, target 8–18 words).
+- **Zero Technical Jargon**: Translate all low-level technical changes into plain-English user value (e.g. write "Faster startup and page load times" instead of database/indexing details; write "Reduced crashes during connection drops" instead of timeout/socket error details). Never mention internal code mechanisms (such as "retry loops", "idempotent resolution", "indexes", or "code splitting").
 - **Proportional Granularity**: Match the bullet count to the scale of the change. A minor tweak or single visual adjustment must collapse into exactly 1 high-level bullet describing the end outcome—never enumerate technical sub-aspects (e.g., insets, container heights, side pillars) as separate bullets.
-- **Category Grouping**: Group feature points into logical thematic headings (e.g., `### Live Map & Dashboard`, `### Tides & Water Levels`, `### Vessel Photos`, `### Settings & Configuration`).
+- **Category Grouping**: Group feature points into 2–4 logical thematic headings (e.g., `### Live Map & Dashboard`, `### Tides & Water Levels`, `### Vessel Photos`, `### Settings & Configuration`). Omit empty headings.
 - **Dedicated Fixes Heading**: Always isolate bug fixes, styling corrections, or broken behaviors under their own dedicated `### Fixes` heading at the bottom of the release.
 - **Strict Brevity & Style**:
-  - Start directly with an active verb (*Added*, *Fixed*, *Updated*, *Streamlined*, *Removed*).
-  - Focus strictly on high-signal user-facing outcomes—no narrative fluff or low-level implementation details.
+  - Start directly with an active verb (*Added*, *Fixed*, *Updated*, *Streamlined*, *Improved*, *Removed*).
+  - Focus strictly on high-signal user-facing outcomes—simple, concise, and understandable by everyday users.
 
 ### Frontend & UI Architecture Rule
 When building, modifying, or extending user interface features:

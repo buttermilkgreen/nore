@@ -12,7 +12,9 @@ import {
   Upload,
   Trash2,
   Compass,
+  LogIn,
   LogOut,
+  RotateCcw,
 } from "lucide-react";
 import {
   Dialog,
@@ -24,8 +26,10 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { NavStatusBadge } from "@/components/dashboard/NavStatusBadge";
 import {
+  formatClock,
+  formatClockUtc,
   formatDuration,
-  formatShortTime,
+  formatShortDate,
   formatVesselName,
   formatVesselType,
   getFlagForMmsi,
@@ -73,6 +77,19 @@ export const VesselInspectorDialog: React.FC<VesselInspectorDialogProps> = ({
   if (!vessel) return null;
 
   const flagInfo = getFlagForMmsi(vessel.mmsi);
+  const isLiveOrRecent24h =
+    Boolean(vessel.is_live) ||
+    Boolean(vessel.in_story) ||
+    (() => {
+      const candidates = [vessel.first_seen, vessel.last_seen, vessel.spotted_time].filter(Boolean);
+      for (const ts of candidates) {
+        const ms = new Date(ts as string).getTime();
+        if (!isNaN(ms) && Date.now() - ms <= 24 * 60 * 60 * 1000) {
+          return true;
+        }
+      }
+      return false;
+    })();
 
   const basePhotoUrls =
     customPhotoUrls !== null
@@ -415,8 +432,8 @@ export const VesselInspectorDialog: React.FC<VesselInspectorDialogProps> = ({
             </div>
           )}
 
-          {/* Top-left Over-Photo Flag & Live Status Badges */}
-          <div className="absolute left-3 top-3 z-10 flex flex-wrap items-center gap-1.5 max-w-[calc(100%-24px)] pointer-events-none">
+          {/* Top-left Over-Photo Badges: Flag, Entered Time (Live or 24h/Story), and Live Status */}
+          <div className="absolute left-3 top-3 z-10 flex flex-wrap items-center gap-1.5 max-w-[calc(100%-60px)] pointer-events-none">
             {flagInfo && flagInfo.country !== "Unknown" && (
               <Badge
                 variant="secondary"
@@ -444,6 +461,18 @@ export const VesselInspectorDialog: React.FC<VesselInspectorDialogProps> = ({
                 <span className="truncate max-w-[150px] font-semibold text-foreground">
                   {flagInfo.country}
                 </span>
+              </Badge>
+            )}
+
+            {/* Over-Photo Entered Time Badge (Live, Last 24h, or Story) */}
+            {isLiveOrRecent24h && vessel.first_seen && (
+              <Badge
+                variant="secondary"
+                className="shadow-md font-mono text-xs bg-background/90 backdrop-blur-md border border-border/80 text-foreground font-semibold px-2.5 py-1 flex items-center gap-1.5 pointer-events-auto"
+                title={`Entered zone at ${formatClockUtc(vessel.first_seen)}`}
+              >
+                <Clock className="h-3 w-3 text-sky-500 dark:text-sky-400 shrink-0" />
+                <span>{formatClockUtc(vessel.first_seen)}</span>
               </Badge>
             )}
             {vessel.is_live && (
@@ -485,133 +514,133 @@ export const VesselInspectorDialog: React.FC<VesselInspectorDialogProps> = ({
                 <Badge variant="secondary">
                   {formatVesselType(vessel.vessel_type)}
                 </Badge>
-                {vessel.nav_status_string && vessel.nav_status_string !== "Not defined" && (
-                  <NavStatusBadge
-                    navStatusString={vessel.nav_status_string}
-                    isMoored={vessel.was_moored || (vessel.sog !== null && vessel.sog < 0.5)}
-                    mooredSeconds={vessel.moored_seconds}
-                  />
-                )}
+                {vessel.is_live &&
+                  vessel.nav_status_string &&
+                  vessel.nav_status_string !== "Not defined" && (
+                    <NavStatusBadge
+                      navStatusString={vessel.nav_status_string}
+                      isMoored={vessel.was_moored || (vessel.sog !== null && vessel.sog < 0.5)}
+                      mooredSeconds={vessel.moored_seconds}
+                    />
+                  )}
               </div>
             </div>
           </DialogHeader>
 
-          {/* 6-Cell Primary Telemetry Grid */}
+          {/* Primary Telemetry Grid */}
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-            {/* Card 1: Speed (SOG) */}
-            <div className="rounded-lg border border-border bg-muted/40 p-2.5">
-              <div className="flex items-center justify-between text-[10px] font-semibold uppercase text-muted-foreground">
-                <span className="flex items-center gap-1.5">
+            {/* 1. Current Speed (Live only) */}
+            {vessel.is_live && (
+              <div className="rounded-lg border border-border bg-muted/40 p-2.5">
+                <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase text-muted-foreground">
                   <Navigation className="h-3 w-3 text-sky-600 dark:text-sky-400" />
-                  Speed (SOG)
-                </span>
-                {vessel.is_live && (
-                  <span className="text-[9px] font-mono text-emerald-500 font-bold uppercase tracking-wider">
-                    Live
-                  </span>
-                )}
+                  Current Speed
+                </div>
+                <div className="mt-1 font-mono text-sm font-bold text-sky-600 dark:text-sky-400">
+                  {vessel.sog !== null && vessel.sog !== undefined
+                    ? `${Number(vessel.sog).toFixed(1)} kn`
+                    : "—"}
+                </div>
               </div>
-              <div className="mt-1 flex items-baseline justify-between gap-1 font-mono">
-                <div>
-                  <div className="text-[9px] text-muted-foreground uppercase font-sans font-medium">
-                    Current
-                  </div>
-                  <div className="text-sm font-bold text-sky-600 dark:text-sky-400">
-                    {vessel.is_live && vessel.sog !== null
-                      ? `${Number(vessel.sog).toFixed(1)} kn`
-                      : "—"}
-                  </div>
-                </div>
-                <div className="text-right">
-                  <div className="text-[9px] text-muted-foreground uppercase font-sans font-medium">
-                    Max
-                  </div>
-                  <div className="text-sm font-bold text-foreground">
-                    {Number(vessel.max_sog_knots || 0).toFixed(1)} kn
-                  </div>
-                </div>
+            )}
+
+            {/* 2. Max Speed */}
+            <div className="rounded-lg border border-border bg-muted/40 p-2.5">
+              <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase text-muted-foreground">
+                <Navigation className="h-3 w-3 text-sky-600 dark:text-sky-400" />
+                Max Speed
+              </div>
+              <div className="mt-1 font-mono text-sm font-bold text-foreground">
+                {Number(vessel.max_sog_knots || 0).toFixed(1)} kn
               </div>
             </div>
 
-            {/* Card 2: Distance */}
+            {/* 3. Closest Distance */}
             <div className="rounded-lg border border-border bg-muted/40 p-2.5">
               <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase text-muted-foreground">
                 <MapPin className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />
-                Distance
+                Closest Distance
               </div>
               <div className="mt-1 font-mono text-sm font-bold text-foreground">
-                {Number(vessel.current_distance_km || 0).toFixed(2)} km
-              </div>
-              <div className="font-mono text-[10px] text-muted-foreground mt-0.5">
-                Min {Number(vessel.min_distance_km || 0).toFixed(2)} km
+                {vessel.min_distance_km !== null && vessel.min_distance_km !== undefined
+                  ? `${Number(vessel.min_distance_km).toFixed(2)} km`
+                  : "—"}
               </div>
             </div>
 
-            {/* Card 3: Dimensions */}
+            {/* 4. Length */}
             <div className="rounded-lg border border-border bg-muted/40 p-2.5">
               <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase text-muted-foreground">
                 <Ruler className="h-3 w-3 text-purple-600 dark:text-purple-400" />
-                Dimensions
+                Length
               </div>
               <div className="mt-1 font-mono text-sm font-bold text-foreground">
                 {vessel.ship_length ? `${vessel.ship_length} m` : "—"}
               </div>
-              <div className="font-mono text-[10px] text-muted-foreground mt-0.5">
-                {vessel.ping_count} AIS pings
-              </div>
             </div>
 
-            {/* Card 4: Zone Time */}
-            <div className="rounded-lg border border-border bg-muted/40 p-2.5">
-              <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase text-muted-foreground">
-                <Clock className="h-3 w-3 text-amber-600 dark:text-amber-400" />
-                Zone Time
-              </div>
-              <div className="mt-1 font-mono text-sm font-bold text-foreground">
-                {formatDuration(vessel.duration_seconds)}
-              </div>
-              <div className="font-mono text-[10px] text-muted-foreground mt-0.5">
-                Ping {formatDuration(vessel.idle_seconds)} ago
-              </div>
-            </div>
-
-            {/* Card 5: Destination */}
+            {/* 5. Destination */}
             <div className="rounded-lg border border-border bg-muted/40 p-2.5 min-w-0">
               <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase text-muted-foreground">
                 <Compass className="h-3 w-3 text-indigo-600 dark:text-indigo-400" />
                 Destination
               </div>
-              <div
-                className="mt-1 font-mono text-sm font-bold text-foreground truncate"
-                title={vessel.destination || "Not broadcast"}
-              >
+              <div className="mt-1 font-mono text-xs font-bold text-foreground leading-snug break-words">
                 {vessel.destination || "Not broadcast"}
-              </div>
-              <div className="font-mono text-[10px] text-muted-foreground mt-0.5 truncate">
-                {vessel.vessel_class || "Class A"}
               </div>
             </div>
 
-            {/* Card 6: Exited Zone */}
-            <div className="rounded-lg border border-border bg-muted/40 p-2.5 min-w-0">
+            {/* 6. Transit Duration */}
+            <div className="rounded-lg border border-border bg-muted/40 p-2.5">
               <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase text-muted-foreground">
-                <LogOut className="h-3 w-3 text-rose-600 dark:text-rose-400" />
-                Exited Zone
+                <Clock className="h-3 w-3 text-amber-600 dark:text-amber-400" />
+                Transit Duration
               </div>
-              <div className="mt-1 font-mono text-sm font-bold text-foreground truncate">
-                {vessel.is_live ? (
-                  <span className="text-emerald-500 flex items-center gap-1 font-sans">
-                    <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
-                    Live
-                  </span>
-                ) : (
-                  formatShortTime(vessel.last_seen)
-                )}
-              </div>
-              <div className="font-mono text-[10px] text-muted-foreground mt-0.5 truncate">
-                Entered {formatShortTime(vessel.first_seen)}
+              <div className="mt-1 font-mono text-sm font-bold text-foreground">
+                {formatDuration(vessel.duration_seconds)}
               </div>
             </div>
+
+            {/* 7. Total Transits */}
+            <div className="rounded-lg border border-border bg-muted/40 p-2.5 min-w-0">
+              <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase text-muted-foreground">
+                <RotateCcw className="h-3 w-3 text-teal-600 dark:text-teal-400" />
+                Total Transits
+              </div>
+              <div className="mt-1 font-mono text-sm font-bold text-foreground">
+                {vessel.total_transits || 1}
+              </div>
+            </div>
+
+            {/* 8. Entered Zone */}
+            <div className="rounded-lg border border-border bg-muted/40 p-2.5 min-w-0">
+              <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase text-muted-foreground">
+                <LogIn className="h-3 w-3 text-sky-600 dark:text-sky-400" />
+                Entered Zone
+              </div>
+              <div className="mt-1 font-mono text-sm font-bold text-foreground truncate">
+                {formatClock(vessel.first_seen)}
+              </div>
+              <div className="font-mono text-[10px] text-muted-foreground mt-0.5 truncate">
+                {formatShortDate(vessel.first_seen)}
+              </div>
+            </div>
+
+            {/* 9. Exited Zone (Shown only after vessel has left the zone) */}
+            {!vessel.is_live && (
+              <div className="rounded-lg border border-border bg-muted/40 p-2.5 min-w-0">
+                <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase text-muted-foreground">
+                  <LogOut className="h-3 w-3 text-rose-600 dark:text-rose-400" />
+                  Exited Zone
+                </div>
+                <div className="mt-1 font-mono text-sm font-bold text-foreground truncate">
+                  {formatClock(vessel.last_seen)}
+                </div>
+                <div className="font-mono text-[10px] text-muted-foreground mt-0.5 truncate">
+                  {formatShortDate(vessel.last_seen)}
+                </div>
+              </div>
+            )}
           </div>
         </div>
       </DialogContent>
