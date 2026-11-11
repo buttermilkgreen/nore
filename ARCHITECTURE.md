@@ -91,8 +91,11 @@ Filters high-volume marine traffic down to the user's localized zone of interest
 To prevent flash storage degradation and database lock contention caused by high-rate position reports, Shipsy buffers active transits entirely in RAM.
 - **`TransitSession`**:
   - `first_seen`, `last_seen`: Start and latest timestamps.
-  - `max_sog`: Highest Speed Over Ground recorded (in knots).
-  - `min_distance_km`: Closest Point of Approach (CPA) to home coordinates.
+  - `max_sog`, `avg_sog`, `min_underway_sog`: Speed Over Ground profile (peak speed, running average, minimum underway speed above moored threshold in knots).
+  - `min_distance_km`, `cpa_time`, `cpa_lat`, `cpa_lon`, `cpa_sog`: Closest Point of Approach telemetry bundle (distance, timestamp, coordinates, and speed at CPA).
+  - `distance_travelled_km`: Cumulative track distance traversed through the geofence.
+  - `entry_cog`, `exit_cog`: Initial entry bearing and final exit course over ground.
+  - `ship_width`, `draught`, `eta`, `nav_status_string`: Preserved static dimensions and voyage properties.
   - `moored_seconds`: Cumulative seconds spent below `MOORED_SOG_THRESHOLD_KNOTS` (default: 0.5 kn).
   - `ping_count`: Running total of AIS pings received during this session.
 - **Metadata Correlation**: Position reports (Types 1, 2, 3, 18, 19) are merged with asynchronous static voyage data (Types 5, 24) containing `shipname`, `imo`, `callsign`, `destination`, `shiptype`, and dimensions (`to_bow`, `to_stern`, `to_port`, `to_starboard`). Shipsy retains an LRU cache (`MAX_STATIC_CACHE_SIZE = 5000`) of static vessel profiles so name and dimensions are immediately populated even if a static broadcast occurs prior to zone entry.
@@ -105,6 +108,7 @@ To prevent flash storage degradation and database lock contention caused by high
   - **Anti-Split Resumption Guard**: When an incoming AIS position packet arrives for an untracked MMSI, Shipsy checks for any recently ended or open transit in SQLite within `SESSION_TIMEOUT_MINUTES`. If found, it re-adopts and resumes the existing transit row rather than inserting a duplicate.
   - **Self-Healing Auto-Deduplication**: On boot and on-demand via the Web UI Settings, Shipsy detects and merges split transit fragments caused by past restarts or temporary signal loss, healing all-time and daily counts.
   - **Throttled Persistence & Mutex Decoupling**: Position updates during active vessel tracking are throttled to at most once every 10–15 seconds per vessel, and database disk commits are executed outside the tracker's primary mutex (`_lock`) to preserve ultra-low latency for WebSocket broadcasts and live API queries.
+- **Simulator & Telemetry Synthesis**: When running in simulator or debug mode (`action=spawn` or `action=seed_history`), Shipsy generates architecturally accurate beam-to-length ratios, water drafts, call signs, ETAs, navigational status strings, CPA approach coordinates, and polyline tracks passing smoothly through the geofence to ensure full realism across all Tier 1–3 telemetry columns.
 
 ```mermaid
 stateDiagram-v2
@@ -139,9 +143,9 @@ stateDiagram-v2
 
 ### 2.4 Persistence Layer (`app/database.py`)
 Shipsy utilizes SQLite with Write-Ahead Logging (`PRAGMA journal_mode=WAL`), `PRAGMA synchronous=NORMAL`, `PRAGMA busy_timeout = 5000`, `PRAGMA cache_size = -16000` (16MB), `PRAGMA temp_store = MEMORY`, and an internal `asyncio.Lock` (`_write_lock`) to serialize write transactions while allowing non-blocking concurrent reads. Composite indexes (`idx_transits_mmsi_end_time`, `idx_transits_active`) optimize frequent recent transit lookups and active vessel queries. Startup duplicate culling is window-scoped to a 7-day rolling window and lazily loads `track_json` only for candidate merging pairs, acquiring `_write_lock` solely during final write operations.
-- **`transits` table**: Historical transits record with calculated duration, max speed, minimum distance, moored durations, and vessel metadata.
+- **`transits` table**: Historical transits record with calculated duration, peak, average, and minimum underway speeds, closest approach telemetry bundle (distance, timestamp, coordinates, speed), cumulative track distance, entry/exit bearings, moored durations, static dimensions (length, beam, draft), voyage ETA, navigational status, ping volume, and breadcrumb tracks.
 - **`hourly_concurrency` table**: Tracks peak concurrent vessel loads by hour.
-- **`app_settings` table**: Dynamic runtime configuration overrides (geofence coordinates, radius, thresholds) applied via the UI without requiring container restarts.
+- **`app_settings` table**: Dynamic runtime configuration overrides (geofence coordinates, radius, thresholds, dashboard layouts, and ship card relative passage direction with prioritisation and observer facing bearing) applied via the UI without requiring container restarts.
 - **`vessel_photos` table**: Metadata index of locally cached vessel photography (`/data/photos/<mmsi>/*`) with SHA256 image hashes and source URLs.
 - **`blacklisted_photos` table**: Stores rejected photo image hashes and source URLs per MMSI to permanently prevent discarded images from being re-fetched or re-cached.
 
@@ -236,14 +240,17 @@ Shipsy is engineered to run seamlessly as a standalone container, behind reverse
       - `LiveVesselsPanel`: Condensed active vessels table with fixed proportional column widths, sticky header, internal scrolling, and synchronized desktop height matching the live map.
       - `NavStatusBadge`: Interactive navigational status badge formatting long status titles into concise tags with hover/tap popovers revealing full official ITU-R status names.
       - `LiveVesselsMap`: Interactive Leaflet map displaying active vessels, heading arrows, movement trails, and geofence boundaries.
-      - `LeaderboardsGrid`: Ranked leaderboards for most frequent vessels, fastest vessels, longest vessels, closest CPA, time in zone (cumulative duration in bounding box), longest moored vessels, flags, vessel categories, peak concurrency, and busiest days of the week.
-      - `RecentTransitsPanel`: Searchable and filterable history of completed transits.
-      - `VesselInspectorDialog`: Deep-dive modal with floating over-image flag, live status, and recent 24h entry time badges, celebratory awards, live-only navigational status badges, telemetry grid (ordered as Current Speed when live, Max Speed, Closest Distance, Length, wrapping Destination, Transit Duration, Entered Zone, Exited Zone when completed, and Total Transits), and photo carousel with moderation controls.
+      - `LeaderboardsGrid`: Ranked leaderboards (frequent, fastest, longest, closest, time in zone, longest moored, flag, category, peak concurrency, day of the week) and recent transits, dynamically rendered based on user-configured ordering and visibility layout settings.
+      - `RecentTransitsPanel`: Searchable and filterable history of completed transits, embeddable as a full-width card in the dynamic table layout.
+      - `VesselInspectorDialog`: Deep-dive modal with floating over-image flag, live status, and recent 24h entry time badges, celebratory awards, live-only navigational status badges, telemetry grid (ordered as Current Speed when live, Max Speed, Closest Distance, Length, Width, Draught, Compass Heading, wrapping Destination, Transit Duration, Total Transits, Entered Zone, and Exited Zone when completed), and photo carousel with moderation controls.
+    - `src/lib/dashboard-layout.ts`:
+      - Dashboard layout registry, metadata, and migration manager. New tables are placed above `recent_transits` by default (keeping Recent Passings at the bottom). For users with existing saved configurations, `parseDashboardLayout` inserts new tables directly above `recent_transits` if it remains at the bottom, or appends to the end if moved elsewhere.
     - `src/components/settings/`:
-      - `SettingsView`: Geofence coordinate editor, ingestion mode selectors, threshold sliders, and telemetry simulator.
+      - `SettingsView`: Geofence coordinate editor, ingestion mode selectors, threshold sliders, telemetry simulator, dashboard customization, and Ship Cards settings (relative passage direction toggle, passage prioritisation toggle, and observer facing bearing).
+      - `DashboardLayoutSettings`: Home Assistant-style draggable table reordering interface with parallel-lines drag handles, visible/hidden eye toggles, and zero-flash local/server synchronization.
       - `ReleaseNotesDialog`: Modal changelog viewer fetching release history from `/api/changelog`.
     - `src/components/wrapped/`:
-      - `DailyReportModal`: 24-Hour Maritime Story modal with vessel highlight cards, over-image nationality flag and 24h zone entry time badges, unified attribute boxes (Current Speed when live, Max Speed, Closest Distance, Length, wrapping Destination, Transit Duration, Entered Zone, Exited Zone when completed, and Total Transits), award badges (all-time records, sighting count milestones, new flags), canvas confetti bursts, category breakdowns, jump-to-card navigation, and layered vessel inspection overlays for non-story ships.
+      - `DailyReportModal`: 24-Hour Maritime Story modal with vessel highlight cards, over-image nationality flag and 24h zone entry time badges, unified attribute boxes (Current Speed when live, Max Speed, Closest Distance, Length, Width, Draught, Compass Heading, wrapping Destination, Transit Duration, Total Transits, Entered Zone, and Exited Zone when completed), award badges (all-time records, sighting count milestones, new flags), canvas confetti bursts, category breakdowns, jump-to-card navigation, and layered vessel inspection overlays for non-story ships.
       - `WrappedModal`: Annual Shipsy Wrapped modal deck featuring fireworks and confetti animations, 7 funny awards (*Hardest Worker*, *Couch Potato*, *The Slowpoke Award*, *Call me Colin*, *Nosey Bird*, *The 3AM Creep*, and *Snail vs Whale*), inferred maritime comparisons, randomized multiple-choice quizzes with ship thumbnails and *Below Deck* score ranks, and a spoiler-free simulator preview mode.
     - `src/components/layout/`:
       - `Header`: Responsive application header with status popovers, live story indicator ring, annual Shipsy Wrapped trigger pill during active release windows, theme switcher, and navigation tabs.
@@ -269,16 +276,32 @@ erDiagram
         string call_sign
         string imo_number
         int ship_length
+        int ship_width
+        real draught
         string destination
+        string eta
+        string nav_status_string
         string start_time
         string end_time
         int duration_seconds
         real max_sog_knots
+        real avg_sog_knots
+        real min_underway_sog_knots
         real min_distance_km
+        real distance_travelled_km
+        string cpa_time
+        real cpa_lat
+        real cpa_lon
+        real cpa_sog
+        real entry_cog
+        real exit_cog
         int was_moored
         int moored_duration_seconds
+        int ping_count
         int is_active
         string track_json
+        real heading
+        real cog
     }
 
     hourly_concurrency {

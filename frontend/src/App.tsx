@@ -24,9 +24,14 @@ const SettingsView = React.lazy(() =>
 );
 import { useDashboardData } from "@/hooks/use-dashboard-data";
 import { useTheme } from "@/hooks/use-theme";
-import { setActiveTimezone } from "@/lib/formatters";
+import { setActiveTimezone, setRelativeHeadingConfig } from "@/lib/formatters";
 import { getBasePath, apiUrl, resolvePhotoUrl } from "@/lib/api";
-import type { LiveVessel } from "@/types/shipsy";
+import {
+  loadInitialDashboardLayout,
+  parseDashboardLayout,
+  saveDashboardLayoutToStorage,
+} from "@/lib/dashboard-layout";
+import type { DashboardTableConfig, LiveVessel } from "@/types/shipsy";
 
 export function App() {
   const { theme, toggleTheme } = useTheme();
@@ -57,7 +62,38 @@ export function App() {
   const [wrappedOpen, setWrappedOpen] = useState(false);
   const [wrappedSimulate, setWrappedSimulate] = useState(false);
   const [inspectedVessel, setInspectedVessel] = useState<LiveVessel | null>(null);
+  const [dashboardLayout, setDashboardLayout] = useState<DashboardTableConfig[]>(() => {
+    return loadInitialDashboardLayout();
+  });
   const suppressHashChangeRef = useRef(false);
+
+  useEffect(() => {
+    const serverLayout = settingsData?.ui_settings?.dashboard_layout;
+    if (serverLayout) {
+      const parsed = parseDashboardLayout(serverLayout);
+      setDashboardLayout(parsed);
+      saveDashboardLayoutToStorage(parsed);
+    }
+  }, [settingsData?.ui_settings?.dashboard_layout]);
+
+  useEffect(() => {
+    const handleLayoutChange = (e: Event) => {
+      const custom = e as CustomEvent<DashboardTableConfig[]>;
+      if (custom.detail) {
+        setDashboardLayout(custom.detail);
+      }
+    };
+    window.addEventListener(
+      "shipsy_dashboard_layout_changed",
+      handleLayoutChange
+    );
+    return () => {
+      window.removeEventListener(
+        "shipsy_dashboard_layout_changed",
+        handleLayoutChange
+      );
+    };
+  }, []);
 
   const clearHash = useCallback(() => {
     if (typeof window !== "undefined" && window.location.hash) {
@@ -85,10 +121,23 @@ export function App() {
 
   const handleOpenVessel = useCallback(
     (vessel: LiveVessel) => {
-      setInspectedVessel(vessel);
+      const recentMatch = (recentTransits?.transits || []).find((t) => t.mmsi === vessel.mmsi);
+      const enriched: LiveVessel = recentMatch
+        ? {
+            ...vessel,
+            ship_width: vessel.ship_width ?? recentMatch.ship_width,
+            draught: vessel.draught ?? recentMatch.draught,
+            heading: vessel.heading ?? recentMatch.heading ?? null,
+            cog: vessel.cog ?? recentMatch.cog ?? null,
+            call_sign: vessel.call_sign ?? recentMatch.call_sign ?? null,
+            destination: vessel.destination ?? recentMatch.destination ?? null,
+            imo_number: vessel.imo_number ?? recentMatch.imo_number ?? null,
+          }
+        : vessel;
+      setInspectedVessel(enriched);
       setHash(String(vessel.mmsi));
     },
-    [setHash]
+    [recentTransits, setHash]
   );
 
   const handleCloseVessel = useCallback(() => {
@@ -186,8 +235,8 @@ export function App() {
           latitude: 0,
           longitude: 0,
           sog: recentMatch.is_live ? recentMatch.max_sog_knots : null,
-          cog: null,
-          heading: null,
+          cog: recentMatch.cog ?? null,
+          heading: recentMatch.heading ?? null,
           nav_status_string: recentMatch.is_live ? (recentMatch.was_moored ? "Moored" : "Under way") : "",
           icon: "mdi:ferry",
           first_seen: recentMatch.start_time,
@@ -204,6 +253,8 @@ export function App() {
           destination: recentMatch.destination,
           imo_number: recentMatch.imo_number,
           ship_length: recentMatch.ship_length,
+          ship_width: recentMatch.ship_width,
+          draught: recentMatch.draught,
           total_transits: recentMatch.total_transits || 1,
           is_live: Boolean(recentMatch.is_live),
           photo_urls:
@@ -288,6 +339,12 @@ export function App() {
       (settingsData?.ui_settings?.timezone as string) ||
       "Europe/London";
     setActiveTimezone(tz);
+
+    setRelativeHeadingConfig({
+      enabled: Boolean(settingsData?.ui_settings?.relative_heading_enabled),
+      prioritise: Boolean(settingsData?.ui_settings?.relative_heading_prioritised),
+      facingBearing: Number(settingsData?.ui_settings?.observer_facing_bearing ?? 180),
+    });
   }, [settingsData]);
 
   return (
@@ -323,9 +380,12 @@ export function App() {
 
             <MetricsGrid counts={counts} tides={tides} />
 
-            <LeaderboardsGrid leaderboards={leaderboards} onSelectVessel={handleOpenVessel} />
-
-            <RecentTransitsPanel recentTransits={recentTransits} onSelectVessel={handleOpenVessel} />
+            <LeaderboardsGrid
+              leaderboards={leaderboards}
+              recentTransits={recentTransits}
+              layout={dashboardLayout}
+              onSelectVessel={handleOpenVessel}
+            />
           </>
         ) : (
           <Suspense fallback={<div className="h-96 w-full animate-pulse rounded-xl border border-border bg-card" />}>

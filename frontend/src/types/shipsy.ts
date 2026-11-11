@@ -26,6 +26,17 @@ export interface LiveVessel {
   call_sign?: string | null;
   imo_number?: string | null;
   ship_length?: number | null;
+  ship_width?: number | null;
+  draught?: number | null;
+  avg_sog_knots?: number | null;
+  min_underway_sog_knots?: number | null;
+  distance_travelled_km?: number | null;
+  cpa_time?: string | null;
+  cpa_lat?: number | null;
+  cpa_lon?: number | null;
+  cpa_sog?: number | null;
+  entry_cog?: number | null;
+  exit_cog?: number | null;
   total_transits?: number;
   photo_urls?: string[];
   track?: [number, number][];
@@ -310,19 +321,36 @@ export interface CompletedTransit {
   vessel_name: string;
   vessel_type: string;
   vessel_class: string;
+  call_sign?: string | null;
   imo_number?: string | null;
   ship_length?: number | null;
+  ship_width?: number | null;
+  draught?: number | null;
   destination?: string | null;
+  eta?: string | null;
+  nav_status_string?: string | null;
   start_time: string;
   end_time: string;
   duration_seconds: number;
   max_sog_knots: number | null;
+  avg_sog_knots?: number | null;
+  min_underway_sog_knots?: number | null;
   min_distance_km: number | null;
+  distance_travelled_km?: number | null;
+  cpa_time?: string | null;
+  cpa_lat?: number | null;
+  cpa_lon?: number | null;
+  cpa_sog?: number | null;
+  entry_cog?: number | null;
+  exit_cog?: number | null;
+  ping_count?: number;
   was_moored: number | boolean;
   moored_duration_seconds: number;
   total_transits?: number;
   photo_urls?: string[];
   is_live?: boolean;
+  heading?: number | null;
+  cog?: number | null;
 }
 
 export interface RecentTransitsResponse {
@@ -345,6 +373,8 @@ export interface DailyReportShip {
   call_sign?: string | null;
   imo_number?: string | null;
   ship_length: number;
+  ship_width?: number | null;
+  draught?: number | null;
   destination?: string | null;
   first_start_time?: string;
   start_time: string;
@@ -352,6 +382,8 @@ export interface DailyReportShip {
   duration_seconds: number;
   max_sog_knots: number;
   sog?: number | null;
+  heading?: number | null;
+  cog?: number | null;
   min_distance_km: number | null;
   was_moored: boolean;
   moored_duration_seconds: number;
@@ -411,6 +443,8 @@ export interface WrappedShipCard {
   imo_number?: string | null;
   call_sign?: string | null;
   ship_length: number;
+  ship_width?: number | null;
+  draught?: number | null;
   destination?: string | null;
   transit_count: number;
   night_transits: number;
@@ -424,6 +458,8 @@ export interface WrappedShipCard {
   photo_url: string;
   flag_country: string;
   flag_emoji: string;
+  heading?: number | null;
+  cog?: number | null;
   flag_iso: string;
 }
 
@@ -543,6 +579,24 @@ export interface WrappedReportResponse {
   quiz_pool: WrappedQuizQuestion[];
 }
 
+export type DashboardTableId =
+  | "recent_transits"
+  | "frequent"
+  | "fastest"
+  | "longest"
+  | "closest"
+  | "time_in_zone"
+  | "longest_moored"
+  | "flag"
+  | "category"
+  | "peak_ships"
+  | "day_of_week";
+
+export interface DashboardTableConfig {
+  id: DashboardTableId;
+  visible: boolean;
+}
+
 export interface SettingsResponse {
   ui_settings: {
     daily_report_ship_count: number;
@@ -552,6 +606,10 @@ export interface SettingsResponse {
     wrapped_start_month?: number;
     wrapped_start_day?: number;
     wrapped_duration_days?: number;
+    dashboard_layout?: DashboardTableConfig[] | string;
+    relative_heading_enabled?: boolean;
+    relative_heading_prioritised?: boolean;
+    observer_facing_bearing?: number;
     [key: string]: unknown;
   };
   has_custom_overrides?: boolean;

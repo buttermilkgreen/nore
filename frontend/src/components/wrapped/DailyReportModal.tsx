@@ -18,6 +18,9 @@ import {
   Compass,
   LogIn,
   LogOut,
+  Milestone,
+  MoveHorizontal,
+  Waves,
 } from "lucide-react";
 import {
   Dialog,
@@ -37,6 +40,7 @@ import {
   formatVesselName,
   formatVesselType,
   getFlagForMmsi,
+  parseHeading,
 } from "@/lib/formatters";
 import { VesselInspectorDialog } from "@/components/dashboard/VesselInspectorDialog";
 import type { DailyReportResponse, DailyReportShip, LiveVessel } from "@/types/shipsy";
@@ -188,8 +192,8 @@ export const DailyReportModal: React.FC<DailyReportModalProps> = ({
       latitude: 0,
       longitude: 0,
       sog: item.is_live ? (item.sog ?? item.max_sog_knots ?? null) : null,
-      cog: null,
-      heading: null,
+      cog: item.cog ?? null,
+      heading: item.heading ?? null,
       nav_status_string: item.is_live ? (item.was_moored ? "Moored" : "Under way") : "",
       icon: "mdi:ferry",
       first_seen: item.start_time || item.first_start_time || "",
@@ -207,6 +211,8 @@ export const DailyReportModal: React.FC<DailyReportModalProps> = ({
       call_sign: item.call_sign || null,
       imo_number: item.imo_number || null,
       ship_length: item.ship_length ?? null,
+      ship_width: item.ship_width ?? null,
+      draught: item.draught ?? null,
       total_transits: item.total_transits || item.transit_count_today || 1,
       is_live: Boolean(item.is_live),
       in_story: true,
@@ -1120,10 +1126,81 @@ export const DailyReportModal: React.FC<DailyReportModalProps> = ({
                     </div>
                   </div>
 
-                  {/* 5. Destination */}
+                  {/* Width */}
+                  <div className="rounded-lg border border-border bg-muted/40 p-2.5">
+                    <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase text-muted-foreground">
+                      <MoveHorizontal className="h-3 w-3 text-blue-600 dark:text-blue-400" />
+                      Width
+                    </div>
+                    <div className="mt-1 font-mono text-sm font-bold text-foreground">
+                      {currentShip.ship_width ? `${currentShip.ship_width} m` : "—"}
+                    </div>
+                  </div>
+
+                  {/* Draught */}
+                  <div className="rounded-lg border border-border bg-muted/40 p-2.5">
+                    <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase text-muted-foreground">
+                      <Waves className="h-3 w-3 text-cyan-600 dark:text-cyan-400" />
+                      Draught
+                    </div>
+                    <div className="mt-1 font-mono text-sm font-bold text-foreground">
+                      {currentShip.draught && currentShip.draught > 0
+                        ? `${Number(currentShip.draught).toFixed(1)} m`
+                        : "—"}
+                    </div>
+                  </div>
+
+                  {/* 5. Heading */}
                   <div className="rounded-lg border border-border bg-muted/40 p-2.5 min-w-0">
                     <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase text-muted-foreground">
-                      <Compass className="h-3 w-3 text-indigo-600 dark:text-indigo-400" />
+                      <Compass className="h-3 w-3 text-sky-600 dark:text-sky-400" />
+                      Heading
+                    </div>
+                    {(() => {
+                      const hInfo = parseHeading(currentShip.heading, currentShip.cog);
+                      if (!hInfo) {
+                        return (
+                          <div className="mt-1 font-mono text-sm font-bold text-foreground truncate">
+                            —
+                          </div>
+                        );
+                      }
+                      if (hInfo.isPrioritised && hInfo.relativeLabel) {
+                        return (
+                          <>
+                            <div className="mt-1 font-mono text-sm font-bold text-foreground truncate">
+                              {hInfo.relativeLabel}
+                            </div>
+                            <div className="font-mono text-[10px] text-muted-foreground mt-0.5 truncate">
+                              {hInfo.cardinal} ({hInfo.degrees}°)
+                            </div>
+                          </>
+                        );
+                      }
+                      if (hInfo.relativeEnabled && hInfo.relativeLabel) {
+                        return (
+                          <>
+                            <div className="mt-1 font-mono text-sm font-bold text-foreground truncate">
+                              {hInfo.cardinal} ({hInfo.degrees}°)
+                            </div>
+                            <div className="font-mono text-[10px] text-muted-foreground mt-0.5 truncate">
+                              {hInfo.relativeLabel}
+                            </div>
+                          </>
+                        );
+                      }
+                      return (
+                        <div className="mt-1 font-mono text-sm font-bold text-foreground truncate">
+                          {hInfo.cardinal} ({hInfo.degrees}°)
+                        </div>
+                      );
+                    })()}
+                  </div>
+
+                  {/* 6. Destination */}
+                  <div className="rounded-lg border border-border bg-muted/40 p-2.5 min-w-0">
+                    <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase text-muted-foreground">
+                      <Milestone className="h-3 w-3 text-indigo-600 dark:text-indigo-400" />
                       Destination
                     </div>
                     <div className="mt-1 font-mono text-xs font-bold text-foreground leading-snug break-words">

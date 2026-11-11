@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.1.0] - 2026-11-11
+
+### Dashboard & Layout
+- Added drag-and-drop reordering and visibility toggles in Settings to customise dashboard tables.
+
+### Vessel Details & Telemetry
+- Added vessel width, draught, and compass travel bearings across ship cards and stories.
+- Added left or right passage direction indicators with an option to prioritise them over compass degrees.
+
 ## [1.0.93] - 2026-11-10
 
 ### Performance & Speed

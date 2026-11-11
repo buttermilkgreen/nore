@@ -1,2 +1,2 @@
 """Shipsy — AIS Vessel Tracker & Analytics ."""
-__version__ = "1.0.93"
+__version__ = "1.1.0"

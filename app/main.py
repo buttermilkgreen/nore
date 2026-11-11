@@ -26,7 +26,7 @@ from . import __version__
 from .config import Settings
 from .database import Database
 from .geocoding import geocode_address
-from .geofence import Geofence
+from .geofence import Geofence, haversine_km
 from .ingestor import IngestionManager
 from .photos import PhotoManager
 from .tides import TideManager
@@ -40,18 +40,18 @@ templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 
 # Curated realistic vessel fleet for the Debug Simulator (with varied lengths & IMOs for Daily Report testing)
 _SAMPLE_FLEET: list[dict[str, Any]] = [
-    {"mmsi": 235081100, "imo": "9460887", "name": "SEVERN SPIRIT", "shiptype": 60, "type": "Passenger Ship", "length": 213, "dest": "BRISTOL", "sog": 14.2},
-    {"mmsi": 235092211, "imo": "9811012", "name": "AVONMOUTH TRADER", "shiptype": 70, "type": "Cargo Ship", "length": 294, "dest": "AVONMOUTH", "sog": 11.8},
-    {"mmsi": 235014455, "imo": "9324510", "name": "SVITZER BRISTOL", "shiptype": 52, "type": "Tug", "length": 32, "dest": "PORTBURY", "sog": 8.5},
-    {"mmsi": 235067788, "imo": "9743108", "name": "CELTIC PIONEER", "shiptype": 80, "type": "Tanker", "length": 336, "dest": "MILFORD HAVEN", "sog": 12.6},
-    {"mmsi": 235033399, "imo": "9102245", "name": "BRISTOL PILOT", "shiptype": 50, "type": "Pilot Vessel", "length": 19, "dest": "CHANNEL OPS", "sog": 21.4},
-    {"mmsi": 235055512, "imo": "9650014", "name": "ATLANTIC EXPRESS", "shiptype": 40, "type": "High-Speed Craft", "length": 118, "dest": "CARDIFF", "sog": 32.5},
-    {"mmsi": 235044401, "imo": "9214802", "name": "WESTERN STAR", "shiptype": 30, "type": "Fishing", "length": 44, "dest": "FISHING GROUNDS", "sog": 6.4},
-    {"mmsi": 235078890, "imo": "9001123", "name": "BLUE HORIZON", "shiptype": 37, "type": "Pleasure Craft", "length": 26, "dest": "PORTISHEAD", "sog": 7.2},
-    {"mmsi": 211456780, "imo": "9892341", "name": "NORDIC CARRIER", "shiptype": 70, "type": "Cargo Ship", "length": 366, "dest": "ANTWERP", "sog": 15.1},
-    {"mmsi": 244890123, "imo": "9518204", "name": "DUTCH DREDGER", "shiptype": 33, "type": "Dredging", "length": 148, "dest": "ESTUARY OPS", "sog": 4.8},
-    {"mmsi": 257610000, "imo": "9784522", "name": "SCANDIC VOYAGER", "shiptype": 70, "type": "Cargo Ship", "length": 245, "dest": "ROTTERDAM", "sog": 16.4},
-    {"mmsi": 228394000, "imo": "9612098", "name": "ARMORIQUE EXPRESS", "shiptype": 60, "type": "Passenger Ship", "length": 185, "dest": "ROSSLARE", "sog": 19.2},
+    {"mmsi": 235081100, "imo": "9460887", "name": "SEVERN SPIRIT", "shiptype": 60, "type": "Passenger Ship", "length": 213, "width": 30, "draught": 7.2, "callsign": "2HSS4", "dest": "BRISTOL", "sog": 14.2},
+    {"mmsi": 235092211, "imo": "9811012", "name": "AVONMOUTH TRADER", "shiptype": 70, "type": "Cargo Ship", "length": 294, "width": 44, "draught": 13.5, "callsign": "2ATB8", "dest": "AVONMOUTH", "sog": 11.8},
+    {"mmsi": 235014455, "imo": "9324510", "name": "SVITZER BRISTOL", "shiptype": 52, "type": "Tug", "length": 32, "width": 11, "draught": 4.8, "callsign": "MGBR2", "dest": "PORTBURY", "sog": 8.5},
+    {"mmsi": 235067788, "imo": "9743108", "name": "CELTIC PIONEER", "shiptype": 80, "type": "Tanker", "length": 336, "width": 60, "draught": 16.2, "callsign": "2CPI6", "dest": "MILFORD HAVEN", "sog": 12.6},
+    {"mmsi": 235033399, "imo": "9102245", "name": "BRISTOL PILOT", "shiptype": 50, "type": "Pilot Vessel", "length": 19, "width": 5, "draught": 1.8, "callsign": "2BPL9", "dest": "CHANNEL OPS", "sog": 21.4},
+    {"mmsi": 235055512, "imo": "9650014", "name": "ATLANTIC EXPRESS", "shiptype": 40, "type": "High-Speed Craft", "length": 118, "width": 26, "draught": 3.8, "callsign": "2AEX1", "dest": "CARDIFF", "sog": 32.5},
+    {"mmsi": 235044401, "imo": "9214802", "name": "WESTERN STAR", "shiptype": 30, "type": "Fishing", "length": 44, "width": 9, "draught": 3.5, "callsign": "MWST3", "dest": "FISHING GROUNDS", "sog": 6.4},
+    {"mmsi": 235078890, "imo": "9001123", "name": "BLUE HORIZON", "shiptype": 37, "type": "Pleasure Craft", "length": 26, "width": 6, "draught": 2.1, "callsign": "2BLH7", "dest": "PORTISHEAD", "sog": 7.2},
+    {"mmsi": 211456780, "imo": "9892341", "name": "NORDIC CARRIER", "shiptype": 70, "type": "Cargo Ship", "length": 366, "width": 51, "draught": 15.4, "callsign": "DJNC5", "dest": "ANTWERP", "sog": 15.1},
+    {"mmsi": 244890123, "imo": "9518204", "name": "DUTCH DREDGER", "shiptype": 33, "type": "Dredging", "length": 148, "width": 28, "draught": 8.2, "callsign": "PBDD8", "dest": "ESTUARY OPS", "sog": 4.8},
+    {"mmsi": 257610000, "imo": "9784522", "name": "SCANDIC VOYAGER", "shiptype": 70, "type": "Cargo Ship", "length": 245, "width": 36, "draught": 11.6, "callsign": "LCSV4", "dest": "ROTTERDAM", "sog": 16.4},
+    {"mmsi": 228394000, "imo": "9612098", "name": "ARMORIQUE EXPRESS", "shiptype": 60, "type": "Passenger Ship", "length": 185, "width": 27, "draught": 6.5, "callsign": "FNAR7", "dest": "ROSSLARE", "sog": 19.2},
 ]
 
 
@@ -519,13 +519,15 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
             "call_sign": transit.get("call_sign"),
             "imo_number": transit.get("imo_number"),
             "ship_length": transit.get("ship_length"),
+            "ship_width": transit.get("ship_width"),
+            "draught": transit.get("draught"),
             "destination": transit.get("destination"),
             "latitude": 0.0,
             "longitude": 0.0,
             "sog": transit.get("max_sog_knots"),
-            "cog": None,
-            "heading": None,
-            "nav_status_string": "Moored during transit" if transit.get("was_moored") else "Under way",
+            "cog": transit.get("cog"),
+            "heading": transit.get("heading"),
+            "nav_status_string": transit.get("nav_status_string") or ("Moored during transit" if transit.get("was_moored") else "Under way"),
             "icon": "mdi:ferry",
             "first_seen": transit["start_time"],
             "last_seen": transit["end_time"],
@@ -881,6 +883,24 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
             ui_updates["wrapped_duration_days"] = max(
                 1, min(90, int(payload["wrapped_duration_days"]))
             )
+        if "relative_heading_enabled" in payload:
+            ui_updates["relative_heading_enabled"] = bool(payload["relative_heading_enabled"])
+        if "relative_heading_prioritised" in payload:
+            ui_updates["relative_heading_prioritised"] = bool(payload["relative_heading_prioritised"])
+        if "observer_facing_bearing" in payload:
+            try:
+                ui_updates["observer_facing_bearing"] = max(
+                    0, min(359, int(float(payload["observer_facing_bearing"])))
+                )
+            except (ValueError, TypeError):
+                pass
+        if "dashboard_layout" in payload:
+            raw_layout = payload["dashboard_layout"]
+            if isinstance(raw_layout, (str, list)):
+                import json
+                ui_updates["dashboard_layout"] = (
+                    raw_layout if isinstance(raw_layout, str) else json.dumps(raw_layout)
+                )
         if ui_updates:
             await database.update_ui_settings(ui_updates)
 
@@ -1255,16 +1275,20 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
                     suffix = random.randint(10, 99)
                     name = f"{template['name']} {suffix}"
                     imo = str(random.randint(9100000, 9989999))
+                    callsign = f"2{random.choice('ABCDEF')}{random.choice('GHJKLMN')}{random.randint(10, 99)}"
                 else:
                     mmsi = int(template["mmsi"])
                     name = str(template["name"])
                     imo = str(template["imo"])
+                    callsign = str(template.get("callsign") or "2HSS4")
 
                 lat, lon = geofence.sample_point(inside=True)
                 sog = round(float(template["sog"]) * random.uniform(0.85, 1.2), 1)
                 status = 0
                 shiptype = int(template["shiptype"])
                 length = max(12, int(float(template["length"]) * random.uniform(0.9, 1.1)))
+                width = max(4, int(float(template.get("width", max(5, length // 6))) * random.uniform(0.95, 1.05)))
+                draught = round(float(template.get("draught", 5.0)) * random.uniform(0.92, 1.08), 1)
 
                 if preset == "moored":
                     sog = round(random.uniform(0.0, 0.3), 1)
@@ -1273,6 +1297,9 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
                     sog = round(random.uniform(28.0, 41.5), 1)
                     shiptype = 40
                     name = f"HSC {name}"
+                    width = max(8, int(length / 4.5))
+                    draught = round(random.uniform(2.8, 4.2), 1)
+                    callsign = f"2HSC{random.randint(10, 99)}"
                 elif preset == "award":
                     # Generate an award-winning vessel:
                     # Rare/new flag (e.g. 503 = Australia, 316 = Canada, 518 = Cook Islands, 375 = Saint Vincent),
@@ -1282,17 +1309,27 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
                     mmsi = int(f"{chosen_mid}{random.randint(100000, 999999)}")
                     sog = round(random.uniform(34.0, 44.0), 1)
                     length = random.randint(395, 415)
+                    width = random.randint(58, 62)
+                    draught = round(random.uniform(15.5, 16.5), 1)
+                    callsign = f"C6{random.choice('ABCDEF')}{random.randint(10, 99)}"
                     name = f"GLOBAL TITAN {random.randint(1, 99)}"
                     imo = str(random.randint(9800000, 9999999))
                     shiptype = 70
 
                 course_deg = round(random.uniform(0.0, 359.0), 1)
+                eta_dt = datetime.now(timezone.utc) + timedelta(hours=random.randint(3, 36))
+                eta_str = eta_dt.strftime("%d/%m %H:%M UTC")
+
                 packet = {
                     "mmsi": mmsi,
                     "imo": imo,
                     "shipname": name,
                     "shiptype": shiptype,
                     "length": length,
+                    "width": width,
+                    "draught": draught,
+                    "callsign": callsign,
+                    "eta": eta_str,
                     "lat": lat,
                     "lon": lon,
                     "speed": sog,
@@ -1320,6 +1357,7 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
                         session.first_seen -= timedelta(minutes=15)
                         session.moored_seconds += 900.0
                         session.was_moored = True
+                        session.nav_status_string = "Moored"
                     elif sog > 0.5:
                         # Seed a short wake trail behind the vessel scaled to the active bounding box
                         bbox_vals = geofence.get_bbox()
@@ -1329,14 +1367,35 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
                         rev_rad = math.radians((course_deg + 180.0) % 360.0)
                         cos_lat = max(0.1, math.cos(math.radians(lat)))
                         wake_pts: list[list[float]] = []
+                        total_dist = 0.0
+                        prev_wlat: float | None = None
+                        prev_wlon: float | None = None
                         for step_idx in (3, 2, 1):
                             d_deg = step_idx * step_deg
                             w_lat = round(lat + d_deg * math.cos(rev_rad), 6)
                             w_lon = round(lon + (d_deg * math.sin(rev_rad)) / cos_lat, 6)
                             wake_pts.append([w_lat, w_lon])
+                            if prev_wlat is not None and prev_wlon is not None:
+                                total_dist += haversine_km(prev_wlat, prev_wlon, w_lat, w_lon)
+                            prev_wlat, prev_wlon = w_lat, w_lon
                         wake_pts.append([round(lat, 6), round(lon, 6)])
+                        if prev_wlat is not None and prev_wlon is not None:
+                            total_dist += haversine_km(prev_wlat, prev_wlon, round(lat, 6), round(lon, 6))
+
                         session.track = wake_pts
                         session.ping_count = len(wake_pts)
+                        session.distance_travelled_km = round(total_dist, 2)
+                        session.first_seen -= timedelta(minutes=len(wake_pts) * 3)
+                        session.sog_count = len(wake_pts)
+                        session.sog_sum = round(sog * session.sog_count, 1)
+                        session.min_underway_sog = round(sog * 0.95, 1)
+                        session.entry_cog = round(course_deg, 1)
+                        session.exit_cog = round(course_deg, 1)
+
+                    if session.db_id is not None and tracker.db is not None:
+                        await tracker.db.update_transit(
+                            session.db_id, session.to_db_row(is_active=1)
+                        )
                 spawned.append(f"{name} ({mmsi}, {length}m)")
 
             return {
@@ -1373,6 +1432,10 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
                 180, 220, 260, 310, 360, 400, 450, 520,            # This Month
             ]
             seeded_mmsis: set[int] = set()
+            home_lat = geofence.home_lat
+            home_lon = geofence.home_lon
+            cos_home = max(0.1, math.cos(math.radians(home_lat)))
+
             for idx, h_ago in enumerate(offsets_hours):
                 vessel = _SAMPLE_FLEET[idx % len(_SAMPLE_FLEET)]
                 end_dt = now - timedelta(hours=h_ago, minutes=random.randint(1, 25))
@@ -1381,7 +1444,52 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
                 is_moored = (idx % 3 == 0)
                 moored_sec = int(dur_sec * random.uniform(0.4, 0.85)) if is_moored else 0
                 max_sog = round(float(vessel["sog"]) * random.uniform(0.9, 1.35), 1)
+                avg_sog = round(max_sog * (random.uniform(0.2, 0.5) if is_moored else random.uniform(0.82, 0.95)), 1)
+                min_u_sog = round(avg_sog * random.uniform(0.65, 0.85), 1) if not is_moored else (round(random.uniform(0.5, 1.8), 1) if (dur_sec - moored_sec) > 300 else None)
                 cpa_km = round(random.uniform(0.12, 3.80), 2)
+                dist_km = round(max(0.5, (avg_sog * 1.852) * (dur_sec / 3600.0)), 2)
+
+                # Realistic naval dimensions & static metadata
+                ship_length = int(vessel["length"])
+                ship_width = int(vessel.get("width") or max(5, ship_length // 6))
+                draught = round(float(vessel.get("draught", 5.0)) * random.uniform(0.94, 1.06), 1)
+                call_sign = str(vessel.get("callsign") or f"2{random.choice('ABCDEF')}{random.randint(10, 99)}")
+                eta_dt = start_dt + timedelta(hours=random.randint(4, 48))
+                eta_str = eta_dt.strftime("%d/%m %H:%M UTC")
+
+                if is_moored:
+                    nav_status = "Moored"
+                elif idx % 6 == 0:
+                    nav_status = "At anchor"
+                else:
+                    nav_status = "Under way using engine"
+
+                # Navigation course & CPA position
+                entry_cog = round(random.uniform(10.0, 350.0), 1)
+                exit_cog = round((entry_cog + random.uniform(-18.0, 18.0)) % 360.0, 1)
+                heading = int(exit_cog)
+                cog = exit_cog
+
+                cpa_dt = start_dt + timedelta(seconds=int(dur_sec * random.uniform(0.35, 0.65)))
+                cpa_time_str = cpa_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+                cpa_sog = round(avg_sog * random.uniform(0.95, 1.05), 1)
+
+                cpa_angle_rad = math.radians(random.uniform(0.0, 360.0))
+                cpa_lat = round(home_lat + (cpa_km * math.cos(cpa_angle_rad)) / 111.32, 6)
+                cpa_lon = round(home_lon + (cpa_km * math.sin(cpa_angle_rad)) / (111.32 * cos_home), 6)
+
+                # Generate track points passing through CPA
+                num_pts = random.randint(5, 9)
+                track_pts: list[list[float]] = []
+                half_dist = dist_km / 2.0
+                entry_rad = math.radians(entry_cog)
+                for p_i in range(num_pts):
+                    dist_from_cpa = -half_dist + (p_i / max(1, num_pts - 1)) * (half_dist * 2.0)
+                    p_lat = round(cpa_lat + (dist_from_cpa * math.cos(entry_rad)) / 111.32, 6)
+                    p_lon = round(cpa_lon + (dist_from_cpa * math.sin(entry_rad)) / (111.32 * cos_home), 6)
+                    track_pts.append([p_lat, p_lon])
+                track_json = json.dumps(track_pts)
+                ping_count = max(len(track_pts), int(dur_sec / random.randint(20, 60)))
 
                 await database.insert_transit(
                     {
@@ -1389,16 +1497,35 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
                         "vessel_name": vessel["name"],
                         "vessel_type": vessel["type"],
                         "vessel_class": "Class B" if vessel["shiptype"] == 37 else "Class A",
+                        "call_sign": call_sign,
                         "imo_number": vessel["imo"],
-                        "ship_length": vessel["length"],
+                        "ship_length": ship_length,
+                        "ship_width": ship_width,
+                        "draught": draught,
                         "destination": vessel["dest"],
+                        "eta": eta_str,
+                        "nav_status_string": nav_status,
                         "start_time": start_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
                         "end_time": end_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
                         "duration_seconds": dur_sec,
                         "max_sog_knots": max_sog,
+                        "avg_sog_knots": avg_sog,
+                        "min_underway_sog_knots": min_u_sog,
                         "min_distance_km": cpa_km,
+                        "distance_travelled_km": dist_km,
+                        "cpa_time": cpa_time_str,
+                        "cpa_lat": cpa_lat,
+                        "cpa_lon": cpa_lon,
+                        "cpa_sog": cpa_sog,
+                        "entry_cog": entry_cog,
+                        "exit_cog": exit_cog,
                         "was_moored": is_moored,
                         "moored_duration_seconds": moored_sec,
+                        "ping_count": ping_count,
+                        "is_active": 0,
+                        "track_json": track_json,
+                        "heading": heading,
+                        "cog": cog,
                     }
                 )
                 await database.record_concurrency_peak(

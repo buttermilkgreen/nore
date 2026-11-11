@@ -33,3 +33,14 @@ Whenever a new feature, backend service, data model, API endpoint, or major arch
 - Review and update `ARCHITECTURE.md` to reflect the changes.
 - Update relevant Mermaid diagrams (data flow, state machines, schemas) if components, flows, or tables were altered.
 - Keep component lists (e.g., core subsystems, frontend component breakdown) aligned with the active codebase.
+
+### Dashboard Tables & Layout Extensibility Rule
+Whenever a new dashboard table or leaderboard is introduced, modified, or removed:
+- **Type Registration**: Add the table identifier to `DashboardTableId` in `frontend/src/types/shipsy.ts`.
+- **Metadata Registration**: Add table metadata (label, description, icon name, semantic accent color) to `DASHBOARD_TABLE_METADATA` in `frontend/src/lib/dashboard-layout.ts`.
+- **Default Order Placement**: Add the new table ID to `DEFAULT_DASHBOARD_TABLE_ORDER` in `frontend/src/lib/dashboard-layout.ts`.
+  - Maintain `recent_transits` (Recent Passings) at the bottom by default; place new tables directly above it.
+- **Dynamic Render Dispatch**: Add the card's render method and switch case branch inside `frontend/src/components/dashboard/LeaderboardsGrid.tsx`.
+- **Automatic Migration & Placement**: Ensure `parseDashboardLayout` in `dashboard-layout.ts` adopts the table for existing saved user layouts:
+  - If `recent_transits` is currently positioned at the bottom of a user's layout, insert new tables directly above it so `recent_transits` stays at the bottom.
+  - If `recent_transits` has been moved elsewhere, append new tables to the end.

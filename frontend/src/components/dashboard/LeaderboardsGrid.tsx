@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import {
   RotateCcw,
   Zap,
@@ -12,6 +12,7 @@ import {
   ChevronDown,
   ChevronUp,
   Clock,
+  LayoutDashboard,
 } from "lucide-react";
 import {
   Card,
@@ -30,23 +31,64 @@ import {
 } from "@/components/ui/table";
 import { Button } from "@/components/ui/button";
 import { VesselInspectorDialog } from "@/components/dashboard/VesselInspectorDialog";
+import { RecentTransitsPanel } from "@/components/dashboard/RecentTransitsPanel";
 import {
   formatDuration,
   formatShortTime,
   formatVesselName,
   formatVesselType,
 } from "@/lib/formatters";
-import type { LeaderboardsData, LiveVessel } from "@/types/shipsy";
+import type {
+  DashboardTableConfig,
+  DashboardTableId,
+  LeaderboardsData,
+  LiveVessel,
+  RecentTransitsResponse,
+} from "@/types/shipsy";
+import { loadInitialDashboardLayout } from "@/lib/dashboard-layout";
 
-interface LeaderboardsGridProps {
+export interface LeaderboardsGridProps {
   leaderboards: LeaderboardsData | null;
+  recentTransits?: RecentTransitsResponse | null;
+  layout?: DashboardTableConfig[];
   onSelectVessel?: (vessel: LiveVessel) => void;
 }
 
 export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
   leaderboards,
+  recentTransits,
+  layout,
   onSelectVessel,
 }) => {
+  const [activeLayout, setActiveLayout] = useState<DashboardTableConfig[]>(() => {
+    return layout || loadInitialDashboardLayout();
+  });
+
+  useEffect(() => {
+    if (layout) {
+      setActiveLayout(layout);
+    }
+  }, [layout]);
+
+  useEffect(() => {
+    const handleLayoutChange = (e: Event) => {
+      const custom = e as CustomEvent<DashboardTableConfig[]>;
+      if (custom.detail) {
+        setActiveLayout(custom.detail);
+      }
+    };
+    window.addEventListener(
+      "shipsy_dashboard_layout_changed",
+      handleLayoutChange
+    );
+    return () => {
+      window.removeEventListener(
+        "shipsy_dashboard_layout_changed",
+        handleLayoutChange
+      );
+    };
+  }, []);
+
   const [internalSelectedVessel, setInternalSelectedVessel] = useState<LiveVessel | null>(null);
   const [expandedCards, setExpandedCards] = useState<Record<string, boolean>>({});
 
@@ -99,36 +141,42 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
     totalTransits?: number | null
   ) => {
     const fallbackNow = new Date().toISOString();
+    const recentMatch = recentTransits?.transits?.find((t) => t.mmsi === mmsi);
     const vessel: LiveVessel = {
       mmsi,
-      vessel_name: name,
-      vessel_type: type,
-      vessel_class: "Class A",
+      vessel_name: name || recentMatch?.vessel_name || "Unknown Vessel",
+      vessel_type: type || recentMatch?.vessel_type || "Unknown",
+      vessel_class: recentMatch?.vessel_class || "Class A",
       latitude: 0,
       longitude: 0,
       sog: null,
-      cog: null,
-      heading: null,
-      nav_status_string: "",
-      icon: wasMoored ? "mdi:anchor" : "mdi:ferry",
-      first_seen: firstSeen || lastSeen || fallbackNow,
-      last_seen: lastSeen || firstSeen || fallbackNow,
-      spotted_time: lastSeen || firstSeen || fallbackNow,
-      duration_seconds: durationSeconds ?? 0,
+      cog: recentMatch?.cog ?? null,
+      heading: recentMatch?.heading ?? null,
+      nav_status_string: recentMatch?.nav_status_string || "",
+      icon: (wasMoored || recentMatch?.was_moored) ? "mdi:anchor" : "mdi:ferry",
+      first_seen: firstSeen || recentMatch?.start_time || fallbackNow,
+      last_seen: lastSeen || recentMatch?.end_time || fallbackNow,
+      spotted_time: lastSeen || recentMatch?.end_time || fallbackNow,
+      duration_seconds: durationSeconds ?? recentMatch?.duration_seconds ?? 0,
       idle_seconds: 0,
-      max_sog_knots: sog ?? 0,
-      min_distance_km: cpa ?? 0,
-      current_distance_km: cpa ?? 0,
-      was_moored: wasMoored ?? false,
-      moored_seconds: mooredSeconds ?? 0,
+      max_sog_knots: sog ?? recentMatch?.max_sog_knots ?? 0,
+      min_distance_km: cpa ?? recentMatch?.min_distance_km ?? 0,
+      current_distance_km: cpa ?? recentMatch?.min_distance_km ?? 0,
+      was_moored: wasMoored ?? Boolean(recentMatch?.was_moored),
+      moored_seconds: mooredSeconds ?? recentMatch?.moored_duration_seconds ?? 0,
       ping_count: 1,
-      destination: destination ?? null,
-      ship_length: length,
-      total_transits: totalTransits ?? 1,
+      destination: destination ?? recentMatch?.destination ?? null,
+      call_sign: recentMatch?.call_sign ?? null,
+      imo_number: recentMatch?.imo_number ?? null,
+      ship_length: length ?? recentMatch?.ship_length ?? null,
+      ship_width: recentMatch?.ship_width ?? null,
+      draught: recentMatch?.draught ?? null,
+      total_transits: totalTransits ?? recentMatch?.total_transits ?? 1,
       is_live: false,
-      photo_urls: [
-        resolvePhotoUrl(`/api/photos/${mmsi}/1`),
-      ],
+      photo_urls:
+        recentMatch?.photo_urls && recentMatch.photo_urls.length > 0
+          ? recentMatch.photo_urls.map(resolvePhotoUrl)
+          : [resolvePhotoUrl(`/api/photos/${mmsi}/1`)],
     };
     if (onSelectVessel) {
       onSelectVessel(vessel);
@@ -186,11 +234,8 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
     );
   };
 
-  return (
-    <>
-      <section className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3 w-full min-w-0 max-w-full">
-        {/* 1. Most Frequent Vessels */}
-        <Card className="w-full min-w-0 max-w-full overflow-hidden">
+  const renderCardFrequent = () => (
+    <Card key="frequent" className="w-full min-w-0 max-w-full overflow-hidden">
           <CardHeader className="border-b border-border/60 py-3 px-4">
             <CardTitle className="flex items-center gap-2 text-sm font-semibold">
               <RotateCcw className="h-4 w-4 text-sky-400" />
@@ -265,9 +310,10 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
           </CardContent>
           {renderShowMoreButton("frequent", frequent.length)}
         </Card>
+  );
 
-        {/* 2. Fastest Ships */}
-        <Card className="w-full min-w-0 max-w-full overflow-hidden">
+  const renderCardFastest = () => (
+    <Card key="fastest" className="w-full min-w-0 max-w-full overflow-hidden">
           <CardHeader className="border-b border-border/60 py-3 px-4">
             <CardTitle className="flex items-center gap-2 text-sm font-semibold">
               <Zap className="h-4 w-4 text-amber-400" />
@@ -342,9 +388,10 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
           </CardContent>
           {renderShowMoreButton("fastest", fastest.length)}
         </Card>
+  );
 
-        {/* 3. Longest Ships */}
-        <Card className="w-full min-w-0 max-w-full overflow-hidden">
+  const renderCardLongest = () => (
+    <Card key="longest" className="w-full min-w-0 max-w-full overflow-hidden">
           <CardHeader className="border-b border-border/60 py-3 px-4">
             <CardTitle className="flex items-center gap-2 text-sm font-semibold">
               <Ruler className="h-4 w-4 text-purple-400" />
@@ -419,9 +466,10 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
           </CardContent>
           {renderShowMoreButton("longest", longest.length)}
         </Card>
+  );
 
-        {/* 4. Closest Distance */}
-        <Card className="w-full min-w-0 max-w-full overflow-hidden">
+  const renderCardClosest = () => (
+    <Card key="closest" className="w-full min-w-0 max-w-full overflow-hidden">
           <CardHeader className="border-b border-border/60 py-3 px-4">
             <CardTitle className="flex items-center gap-2 text-sm font-semibold">
               <Crosshair className="h-4 w-4 text-emerald-400" />
@@ -496,9 +544,10 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
           </CardContent>
           {renderShowMoreButton("cpa", cpaList.length)}
         </Card>
+  );
 
-        {/* 5. Time in Zone */}
-        <Card className="w-full min-w-0 max-w-full overflow-hidden">
+  const renderCardTimeInZone = () => (
+    <Card key="time_in_zone" className="w-full min-w-0 max-w-full overflow-hidden">
           <CardHeader className="border-b border-border/60 py-3 px-4">
             <CardTitle className="flex items-center gap-2 text-sm font-semibold">
               <Clock className="h-4 w-4 text-teal-400" />
@@ -570,9 +619,10 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
           </CardContent>
           {renderShowMoreButton("timeInZone", timeInZone.length)}
         </Card>
+  );
 
-        {/* 6. Longest Moored */}
-        <Card className="w-full min-w-0 max-w-full overflow-hidden">
+  const renderCardLongestMoored = () => (
+    <Card key="longest_moored" className="w-full min-w-0 max-w-full overflow-hidden">
           <CardHeader className="border-b border-border/60 py-3 px-4">
             <CardTitle className="flex items-center gap-2 text-sm font-semibold">
               <Anchor className="h-4 w-4 text-emerald-400" />
@@ -640,9 +690,10 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
           </CardContent>
           {renderShowMoreButton("moored", moored.length)}
         </Card>
+  );
 
-        {/* 7. Flag */}
-        <Card className="w-full min-w-0 max-w-full overflow-hidden">
+  const renderCardFlag = () => (
+    <Card key="flag" className="w-full min-w-0 max-w-full overflow-hidden">
           <CardHeader className="border-b border-border/60 py-3 px-4">
             <CardTitle className="flex items-center gap-2 text-sm font-semibold">
               <Flag className="h-4 w-4 text-rose-400" />
@@ -689,9 +740,10 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
           </CardContent>
           {renderShowMoreButton("flags", flags.length)}
         </Card>
+  );
 
-        {/* 8. Vessel Category */}
-        <Card className="w-full min-w-0 max-w-full overflow-hidden">
+  const renderCardCategory = () => (
+    <Card key="category" className="w-full min-w-0 max-w-full overflow-hidden">
           <CardHeader className="border-b border-border/60 py-3 px-4">
             <CardTitle className="flex items-center gap-2 text-sm font-semibold">
               <Layers className="h-4 w-4 text-cyan-400" />
@@ -737,9 +789,10 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
           </CardContent>
           {renderShowMoreButton("categories", categories.length)}
         </Card>
+  );
 
-        {/* 9. Peak Ships */}
-        <Card className="w-full min-w-0 max-w-full overflow-hidden">
+  const renderCardPeakShips = () => (
+    <Card key="peak_ships" className="w-full min-w-0 max-w-full overflow-hidden">
           <CardHeader className="border-b border-border/60 py-3 px-4">
             <CardTitle className="flex items-center gap-2 text-sm font-semibold">
               <TrendingUp className="h-4 w-4 text-indigo-400" />
@@ -787,9 +840,10 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
           </CardContent>
           {renderShowMoreButton("peaks", peaks.length)}
         </Card>
+  );
 
-        {/* 10. Day of the Week */}
-        <Card className="w-full min-w-0 max-w-full overflow-hidden">
+  const renderCardDayOfWeek = () => (
+    <Card key="day_of_week" className="w-full min-w-0 max-w-full overflow-hidden">
           <CardHeader className="border-b border-border/60 py-3 px-4">
             <CardTitle className="flex items-center gap-2 text-sm font-semibold">
               <Calendar className="h-4 w-4 text-amber-400" />
@@ -835,9 +889,62 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
           </CardContent>
           {renderShowMoreButton("days", daysOfWeek.length)}
         </Card>
+  );
+
+  const renderCardRecentTransits = () => (
+    <div key="recent_transits" className="col-span-1 md:col-span-2 xl:col-span-3 w-full min-w-0 max-w-full">
+      <RecentTransitsPanel recentTransits={recentTransits || null} onSelectVessel={onSelectVessel} />
+    </div>
+  );
+
+  const renderCard = (id: DashboardTableId) => {
+    switch (id) {
+      case "recent_transits":
+        return renderCardRecentTransits();
+      case "frequent":
+        return renderCardFrequent();
+      case "fastest":
+        return renderCardFastest();
+      case "longest":
+        return renderCardLongest();
+      case "closest":
+        return renderCardClosest();
+      case "time_in_zone":
+        return renderCardTimeInZone();
+      case "longest_moored":
+        return renderCardLongestMoored();
+      case "flag":
+        return renderCardFlag();
+      case "category":
+        return renderCardCategory();
+      case "peak_ships":
+        return renderCardPeakShips();
+      case "day_of_week":
+        return renderCardDayOfWeek();
+      default:
+        return null;
+    }
+  };
+
+  const visibleItems = activeLayout.filter((i) => i.visible);
+
+  return (
+    <>
+      <section className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3 w-full min-w-0 max-w-full">
+        {visibleItems.length === 0 ? (
+          <div className="col-span-1 md:col-span-2 xl:col-span-3 rounded-lg border border-dashed border-border/80 bg-card/40 p-8 text-center">
+            <LayoutDashboard className="mx-auto h-8 w-8 text-muted-foreground/60 mb-2" />
+            <div className="text-sm font-medium text-foreground">All dashboard tables are hidden</div>
+            <p className="text-xs text-muted-foreground mt-1">
+              You can customize which tables are displayed in Settings &gt; Dashboard Layout.
+            </p>
+          </div>
+        ) : (
+          visibleItems.map((item) => renderCard(item.id))
+        )}
       </section>
 
-      {!onSelectVessel && (
+{!onSelectVessel && (
         <VesselInspectorDialog
           vessel={internalSelectedVessel}
           open={Boolean(internalSelectedVessel)}

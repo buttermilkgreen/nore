@@ -531,3 +531,163 @@ export function getFlagForMmsi(mmsi?: number | string | null): {
   }
   return { country: "Unknown", flag: "🏳️", iso: "" };
 }
+
+export const COMPASS_POINTS_16 = [
+  "N",
+  "NNE",
+  "NE",
+  "ENE",
+  "E",
+  "ESE",
+  "SE",
+  "SSE",
+  "S",
+  "SSW",
+  "SW",
+  "WSW",
+  "W",
+  "WNW",
+  "NW",
+  "NNW",
+] as const;
+
+export interface RelativeHeadingConfig {
+  enabled: boolean;
+  prioritise: boolean;
+  facingBearing: number; // 0-359
+}
+
+let relativeHeadingConfig: RelativeHeadingConfig = {
+  enabled: false,
+  prioritise: false,
+  facingBearing: 180,
+};
+
+export function setRelativeHeadingConfig(
+  config?: Partial<RelativeHeadingConfig> | null
+): void {
+  if (!config) return;
+  if (typeof config.enabled === "boolean") {
+    relativeHeadingConfig.enabled = config.enabled;
+  }
+  if (typeof config.prioritise === "boolean") {
+    relativeHeadingConfig.prioritise = config.prioritise;
+  }
+  if (
+    typeof config.facingBearing === "number" &&
+    !isNaN(config.facingBearing)
+  ) {
+    relativeHeadingConfig.facingBearing =
+      ((Math.round(config.facingBearing) % 360) + 360) % 360;
+  }
+}
+
+export function getRelativeHeadingConfig(): RelativeHeadingConfig {
+  return { ...relativeHeadingConfig };
+}
+
+export function computeRelativePassageDirection(
+  shipBearing: number,
+  facingBearing: number
+): { direction: "Left" | "Right" | "Ahead" | "Inbound"; arrow: string; label: string } {
+  const rad = ((shipBearing - facingBearing) * Math.PI) / 180;
+  const sinVal = Math.sin(rad);
+  const cosVal = Math.cos(rad);
+
+  if (Math.abs(sinVal) < 0.08) {
+    if (cosVal > 0) {
+      return { direction: "Ahead", arrow: "↑", label: "Ahead ↑" };
+    }
+    return { direction: "Inbound", arrow: "↓", label: "Inbound ↓" };
+  }
+  if (sinVal > 0) {
+    return { direction: "Right", arrow: "→", label: "Right →" };
+  }
+  return { direction: "Left", arrow: "←", label: "← Left" };
+}
+
+export interface HeadingInfo {
+  cardinal: string;
+  degrees: number;
+  label: string;
+  relativeDirection?: "Left" | "Right" | "Ahead" | "Inbound" | null;
+  relativeArrow?: string | null;
+  relativeLabel?: string | null;
+  isPrioritised?: boolean;
+  relativeEnabled?: boolean;
+}
+
+export function parseHeading(
+  heading?: number | null,
+  cog?: number | null
+): HeadingInfo | null {
+  let deg: number | null = null;
+  // AIS true heading is 0-359. 511 indicates unavailable.
+  if (
+    heading !== null &&
+    heading !== undefined &&
+    !isNaN(Number(heading)) &&
+    Number(heading) >= 0 &&
+    Number(heading) < 360
+  ) {
+    deg = Number(heading);
+  } else if (
+    cog !== null &&
+    cog !== undefined &&
+    !isNaN(Number(cog)) &&
+    Number(cog) >= 0 &&
+    Number(cog) < 360
+  ) {
+    deg = Number(cog);
+  }
+
+  if (deg === null) return null;
+
+  const normalized = ((deg % 360) + 360) % 360;
+  const roundedDeg = Math.round(normalized) % 360;
+  const index = Math.round(roundedDeg / 22.5) % 16;
+  const cardinal = COMPASS_POINTS_16[index];
+
+  let relativeDirection: "Left" | "Right" | "Ahead" | "Inbound" | null = null;
+  let relativeArrow: string | null = null;
+  let relativeLabel: string | null = null;
+
+  if (relativeHeadingConfig.enabled) {
+    const rel = computeRelativePassageDirection(
+      roundedDeg,
+      relativeHeadingConfig.facingBearing
+    );
+    relativeDirection = rel.direction;
+    relativeArrow = rel.arrow;
+    relativeLabel = rel.label;
+  }
+
+  const baseLabel = `${cardinal} (${roundedDeg}°)`;
+  const isPrioritised = Boolean(relativeHeadingConfig.enabled && relativeHeadingConfig.prioritise);
+  const relativeEnabled = Boolean(relativeHeadingConfig.enabled);
+  const fullLabel = relativeLabel
+    ? isPrioritised
+      ? `${relativeLabel} • ${baseLabel}`
+      : `${baseLabel} • ${relativeLabel}`
+    : baseLabel;
+
+  return {
+    cardinal,
+    degrees: roundedDeg,
+    label: fullLabel,
+    relativeDirection,
+    relativeArrow,
+    relativeLabel,
+    isPrioritised,
+    relativeEnabled,
+  };
+}
+
+export function formatHeading(
+  heading?: number | null,
+  cog?: number | null
+): string {
+  const parsed = parseHeading(heading, cog);
+  return parsed ? parsed.label : "—";
+}
+

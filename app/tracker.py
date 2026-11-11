@@ -50,6 +50,18 @@ class TransitSession:
     call_sign: str | None = None
     imo_number: str | None = None
     ship_length: int | None = None
+    ship_width: int | None = None
+    draught: float | None = None
+    sog_sum: float = 0.0
+    sog_count: int = 0
+    min_underway_sog: float | None = None
+    distance_travelled_km: float = 0.0
+    cpa_time: datetime | None = None
+    cpa_lat: float | None = None
+    cpa_lon: float | None = None
+    cpa_sog: float | None = None
+    entry_cog: float | None = None
+    exit_cog: float | None = None
     total_transits: int = 1
     track: list[list[float]] = field(default_factory=list)
     db_id: int | None = None
@@ -71,6 +83,13 @@ class TransitSession:
         if self.sog is not None and self.sog < 0.5:
             live_moored += max(0.0, (ref - self.last_seen).total_seconds())
 
+        avg_sog = (
+            round(self.sog_sum / self.sog_count, 1)
+            if self.sog_count > 0
+            else (round(self.max_sog, 1) if self.max_sog else None)
+        )
+        cpa_iso = self.cpa_time.strftime("%Y-%m-%dT%H:%M:%SZ") if self.cpa_time else None
+
         return {
             "mmsi": self.mmsi,
             "vessel_name": self.vessel_name or "Unknown Vessel",
@@ -89,8 +108,17 @@ class TransitSession:
             "duration_seconds": live_duration,
             "idle_seconds": idle_seconds,
             "max_sog_knots": round(self.max_sog, 1),
+            "avg_sog_knots": avg_sog,
+            "min_underway_sog_knots": self.min_underway_sog,
             "min_distance_km": round(self.min_distance_km, 2),
             "current_distance_km": round(self.current_distance_km, 2),
+            "distance_travelled_km": round(self.distance_travelled_km, 2),
+            "cpa_time": cpa_iso,
+            "cpa_lat": self.cpa_lat,
+            "cpa_lon": self.cpa_lon,
+            "cpa_sog": self.cpa_sog,
+            "entry_cog": self.entry_cog,
+            "exit_cog": self.exit_cog,
             "was_moored": self.was_moored,
             "moored_seconds": int(round(live_moored)),
             "ping_count": self.ping_count,
@@ -99,6 +127,8 @@ class TransitSession:
             "call_sign": self.call_sign,
             "imo_number": self.imo_number,
             "ship_length": self.ship_length,
+            "ship_width": self.ship_width,
+            "draught": round(self.draught, 1) if self.draught is not None else None,
             "total_transits": max(1, int(self.total_transits)),
             "is_live": True,
             "photo_urls": [],
@@ -131,13 +161,18 @@ class TransitSession:
             "destination",
             "eta",
             "ship_length",
+            "ship_width",
+            "draught",
             "imo_number",
             "call_sign",
             "vessel_type",
+            "distance_travelled_km",
         ):
             val = getattr(self, key, None)
             if val not in (None, ""):
                 payload[key] = val
+        if self.sog_count > 0:
+            payload["avg_sog_knots"] = round(self.sog_sum / self.sog_count, 1)
         return payload
 
     def to_db_row(self, is_active: int = 1) -> dict[str, Any]:
@@ -146,6 +181,12 @@ class TransitSession:
             0, int(round((self.last_seen - self.first_seen).total_seconds()))
         )
         track_payload = json.dumps(self.track[-100:]) if self.track else "[]"
+        avg_sog = (
+            round(self.sog_sum / self.sog_count, 1)
+            if self.sog_count > 0
+            else (round(self.max_sog, 1) if self.max_sog else None)
+        )
+        cpa_iso = self.cpa_time.strftime("%Y-%m-%dT%H:%M:%SZ") if self.cpa_time else None
         return {
             "mmsi": self.mmsi,
             "vessel_name": self.vessel_name,
@@ -154,16 +195,32 @@ class TransitSession:
             "call_sign": self.call_sign,
             "imo_number": self.imo_number,
             "ship_length": self.ship_length,
+            "ship_width": self.ship_width,
+            "draught": round(self.draught, 1) if self.draught is not None else None,
             "destination": self.destination,
+            "eta": self.eta,
+            "nav_status_string": self.nav_status_string,
             "start_time": self.first_seen.strftime("%Y-%m-%dT%H:%M:%SZ"),
             "end_time": self.last_seen.strftime("%Y-%m-%dT%H:%M:%SZ"),
             "duration_seconds": duration_sec,
             "max_sog_knots": round(self.max_sog, 2),
+            "avg_sog_knots": avg_sog,
+            "min_underway_sog_knots": self.min_underway_sog,
             "min_distance_km": round(self.min_distance_km, 3),
+            "distance_travelled_km": round(self.distance_travelled_km, 2),
+            "cpa_time": cpa_iso,
+            "cpa_lat": self.cpa_lat,
+            "cpa_lon": self.cpa_lon,
+            "cpa_sog": self.cpa_sog,
+            "entry_cog": self.entry_cog,
+            "exit_cog": self.exit_cog,
             "was_moored": self.was_moored,
             "moored_duration_seconds": int(round(self.moored_seconds)),
+            "ping_count": self.ping_count,
             "is_active": int(is_active),
             "track_json": track_payload,
+            "heading": self.heading,
+            "cog": round(self.cog, 1) if self.cog is not None else None,
         }
 
 
@@ -300,6 +357,8 @@ class TransitTracker:
                 "call_sign",
                 "imo_number",
                 "ship_length",
+                "ship_width",
+                "draught",
             ):
                 if clean_updates.get(field_name) is not None:
                     setattr(session, field_name, clean_updates[field_name])
@@ -349,6 +408,8 @@ class TransitTracker:
                 "call_sign": msg.get("call_sign"),
                 "imo_number": msg.get("imo_number"),
                 "ship_length": msg.get("ship_length"),
+                "ship_width": msg.get("ship_width"),
+                "draught": msg.get("draught"),
             }
             known_static = self.merge_static_metadata(mmsi, static_fields)
 
@@ -441,6 +502,36 @@ class TransitTracker:
                         if moored_time_thresh_sec == 0.0:
                             was_moored = True
 
+                    res_cpa_time = None
+                    if resumable.get("cpa_time"):
+                        try:
+                            res_cpa_time = datetime.fromisoformat(str(resumable["cpa_time"]).replace("Z", "+00:00")).astimezone(timezone.utc)
+                        except Exception:
+                            res_cpa_time = None
+
+                    cpa_time_val = now_utc if distance_km < prev_min_dist else (res_cpa_time or now_utc)
+                    cpa_lat_val = round(lat_f, 6) if distance_km < prev_min_dist else (resumable.get("cpa_lat") or round(lat_f, 6))
+                    cpa_lon_val = round(lon_f, 6) if distance_km < prev_min_dist else (resumable.get("cpa_lon") or round(lon_f, 6))
+                    cpa_sog_val = (round(sog, 1) if sog is not None else None) if distance_km < prev_min_dist else resumable.get("cpa_sog")
+
+                    prev_pings = int(resumable.get("ping_count") or len(track_pts) or 1)
+                    prev_avg_sog = float(resumable.get("avg_sog_knots") or resumable.get("max_sog_knots") or 0.0)
+                    sog_sum_val = (prev_avg_sog * prev_pings) + (sog if sog is not None else 0.0)
+                    sog_count_val = prev_pings + (1 if sog is not None else 0)
+
+                    min_u_sog = (
+                        float(resumable["min_underway_sog_knots"])
+                        if resumable.get("min_underway_sog_knots") is not None
+                        else None
+                    )
+                    if sog is not None and sog >= moored_threshold:
+                        if min_u_sog is None or sog < min_u_sog:
+                            min_u_sog = round(sog, 1)
+
+                    prev_dist = float(resumable.get("distance_travelled_km") or 0.0)
+                    if len(track_pts) >= 2:
+                        prev_dist += haversine_km(track_pts[-2][0], track_pts[-2][1], lat_f, lon_f)
+
                     session = TransitSession(
                         mmsi=mmsi,
                         vessel_name=known_static.get("vessel_name") or resumable.get("vessel_name"),
@@ -460,12 +551,24 @@ class TransitTracker:
                         current_distance_km=distance_km,
                         moored_seconds=moored_sec,
                         was_moored=was_moored,
-                        ping_count=len(track_pts),
+                        ping_count=prev_pings + 1,
                         destination=known_static.get("destination") or resumable.get("destination"),
-                        eta=known_static.get("eta"),
+                        eta=known_static.get("eta") or resumable.get("eta"),
                         call_sign=known_static.get("call_sign") or resumable.get("call_sign"),
                         imo_number=known_static.get("imo_number") or resumable.get("imo_number"),
                         ship_length=known_static.get("ship_length") or resumable.get("ship_length"),
+                        ship_width=known_static.get("ship_width") or resumable.get("ship_width"),
+                        draught=known_static.get("draught") or (float(resumable["draught"]) if resumable.get("draught") is not None else None),
+                        sog_sum=sog_sum_val,
+                        sog_count=sog_count_val,
+                        min_underway_sog=min_u_sog,
+                        distance_travelled_km=round(prev_dist, 2),
+                        cpa_time=cpa_time_val,
+                        cpa_lat=cpa_lat_val,
+                        cpa_lon=cpa_lon_val,
+                        cpa_sog=cpa_sog_val,
+                        entry_cog=resumable.get("entry_cog") or (round(cog, 1) if cog is not None else None),
+                        exit_cog=round(cog, 1) if cog is not None else resumable.get("exit_cog"),
                         track=track_pts,
                         db_id=int(resumable["id"]),
                         _last_db_save=now_utc,
@@ -539,6 +642,18 @@ class TransitTracker:
                     call_sign=known_static.get("call_sign"),
                     imo_number=known_static.get("imo_number"),
                     ship_length=known_static.get("ship_length"),
+                    ship_width=known_static.get("ship_width"),
+                    draught=known_static.get("draught"),
+                    sog_sum=sog if sog is not None else 0.0,
+                    sog_count=1 if sog is not None else 0,
+                    min_underway_sog=round(sog, 1) if (sog is not None and sog >= moored_threshold) else None,
+                    distance_travelled_km=0.0,
+                    cpa_time=now_utc,
+                    cpa_lat=round(lat_f, 6),
+                    cpa_lon=round(lon_f, 6),
+                    cpa_sog=round(sog, 1) if sog is not None else None,
+                    entry_cog=round(cog, 1) if cog is not None else None,
+                    exit_cog=round(cog, 1) if cog is not None else None,
                     track=[[round(lat_f, 6), round(lon_f, 6)]],
                 )
                 try:
@@ -602,16 +717,26 @@ class TransitTracker:
                 session.track.append([round(lat_f, 6), round(lon_f, 6)])
             else:
                 last_pt = session.track[-1]
-                if haversine_km(last_pt[0], last_pt[1], lat_f, lon_f) >= 0.005:
+                delta_d = haversine_km(last_pt[0], last_pt[1], lat_f, lon_f)
+                session.distance_travelled_km += delta_d
+                if delta_d >= 0.005:
                     session.track.append([round(lat_f, 6), round(lon_f, 6)])
                     if len(session.track) > MAX_TRACK_POINTS:
                         session.track = session.track[-MAX_TRACK_POINTS:]
             if sog is not None:
                 session.sog = sog
+                session.sog_sum += sog
+                session.sog_count += 1
                 if sog > session.max_sog:
                     session.max_sog = sog
+                if sog >= moored_threshold:
+                    if session.min_underway_sog is None or sog < session.min_underway_sog:
+                        session.min_underway_sog = round(sog, 1)
             if cog is not None:
                 session.cog = cog
+                session.exit_cog = round(cog, 1)
+                if session.entry_cog is None:
+                    session.entry_cog = round(cog, 1)
             if heading is not None:
                 session.heading = heading
             if nav_status_string and nav_status_string != "Not defined":
@@ -621,6 +746,10 @@ class TransitTracker:
             session.current_distance_km = distance_km
             if distance_km < session.min_distance_km:
                 session.min_distance_km = distance_km
+                session.cpa_time = now_utc
+                session.cpa_lat = round(lat_f, 6)
+                session.cpa_lon = round(lon_f, 6)
+                session.cpa_sog = round(sog, 1) if sog is not None else None
 
             session.ping_count += 1
 
@@ -635,6 +764,8 @@ class TransitTracker:
                 "call_sign",
                 "imo_number",
                 "ship_length",
+                "ship_width",
+                "draught",
             ):
                 if known_static.get(field_name) is not None:
                     setattr(session, field_name, known_static[field_name])
@@ -809,10 +940,24 @@ class TransitTracker:
                         session.current_distance_km = dist_km
                         if dist_km < session.min_distance_km:
                             session.min_distance_km = dist_km
+                            session.cpa_time = now_utc
+                            session.cpa_lat = cand_lat
+                            session.cpa_lon = cand_lon
+                            session.cpa_sog = session.sog
+                        session.distance_travelled_km = round(session.distance_travelled_km + step_km, 2)
+                        session.exit_cog = session.cog
                         session.track.append([cand_lat, cand_lon])
                         if len(session.track) > MAX_TRACK_POINTS:
                             session.track = session.track[-MAX_TRACK_POINTS:]
+                if session.sog is not None:
+                    session.sog_sum += session.sog
+                    session.sog_count += 1
+                    if session.sog >= moored_threshold:
+                        if session.min_underway_sog is None or session.sog < session.min_underway_sog:
+                            session.min_underway_sog = round(session.sog, 1)
                 session.ping_count += 1
+                if session.db_id is not None and self.db is not None:
+                    await self.db.update_transit(session.db_id, session.to_db_row(is_active=1))
                 self._broadcast_ws("vessel_updated", self.get_live_dict_for_session(session, now_utc))
 
             return len(self.active_transits)
@@ -861,6 +1006,16 @@ class TransitTracker:
                 last_lat = track_pts[-1][0] if track_pts else self.geofence.home_lat
                 last_lon = track_pts[-1][1] if track_pts else self.geofence.home_lon
                 min_dist = float(r["min_distance_km"]) if r.get("min_distance_km") is not None else 0.0
+                p_count = int(r.get("ping_count") or len(track_pts) or 1)
+                avg_sog_val = float(r["avg_sog_knots"]) if r.get("avg_sog_knots") is not None else (
+                    float(r["max_sog_knots"]) if r.get("max_sog_knots") is not None else 0.0
+                )
+                cpa_dt = None
+                if r.get("cpa_time"):
+                    try:
+                        cpa_dt = datetime.fromisoformat(str(r["cpa_time"]).replace("Z", "+00:00")).astimezone(timezone.utc)
+                    except Exception:
+                        cpa_dt = None
 
                 session = TransitSession(
                     mmsi=mmsi,
@@ -872,20 +1027,33 @@ class TransitTracker:
                     latitude=last_lat,
                     longitude=last_lon,
                     sog=float(r["max_sog_knots"]) if r.get("max_sog_knots") is not None else 0.0,
-                    cog=0.0,
-                    heading=0,
-                    nav_status_string="Moored" if r.get("was_moored") else "Under way",
+                    cog=float(r["cog"]) if r.get("cog") is not None else 0.0,
+                    heading=float(r["heading"]) if r.get("heading") is not None else 0.0,
+                    nav_status_string=r.get("nav_status_string") or ("Moored" if r.get("was_moored") else "Under way"),
                     icon="mdi:ferry",
                     current_distance_km=min_dist,
                     min_distance_km=min_dist,
                     max_sog=float(r["max_sog_knots"]) if r.get("max_sog_knots") is not None else 0.0,
-                    ping_count=len(track_pts) or 1,
+                    ping_count=p_count,
                     was_moored=bool(r.get("was_moored")),
                     moored_seconds=float(r.get("moored_duration_seconds") or 0.0),
                     destination=r.get("destination"),
+                    eta=r.get("eta"),
                     call_sign=r.get("call_sign"),
                     imo_number=r.get("imo_number"),
                     ship_length=r.get("ship_length"),
+                    ship_width=r.get("ship_width"),
+                    draught=float(r["draught"]) if r.get("draught") is not None else None,
+                    sog_sum=avg_sog_val * p_count,
+                    sog_count=p_count,
+                    min_underway_sog=float(r["min_underway_sog_knots"]) if r.get("min_underway_sog_knots") is not None else None,
+                    distance_travelled_km=float(r.get("distance_travelled_km") or 0.0),
+                    cpa_time=cpa_dt or start_dt,
+                    cpa_lat=float(r["cpa_lat"]) if r.get("cpa_lat") is not None else last_lat,
+                    cpa_lon=float(r["cpa_lon"]) if r.get("cpa_lon") is not None else last_lon,
+                    cpa_sog=float(r["cpa_sog"]) if r.get("cpa_sog") is not None else None,
+                    entry_cog=float(r["entry_cog"]) if r.get("entry_cog") is not None else None,
+                    exit_cog=float(r["exit_cog"]) if r.get("exit_cog") is not None else None,
                     total_transits=max(1, int(r.get("total_transits") or 1)),
                     track=track_pts,
                     db_id=int(r["id"]),

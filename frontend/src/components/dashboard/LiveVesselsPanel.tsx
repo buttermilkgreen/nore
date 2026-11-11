@@ -27,6 +27,7 @@ import {
   formatNavStatus,
   formatVesselName,
   formatVesselType,
+  parseHeading,
 } from "@/lib/formatters";
 import { apiUrl, resolvePhotoUrl } from "@/lib/api";
 import type { LiveSnapshot, LiveVessel } from "@/types/shipsy";
@@ -371,6 +372,16 @@ export const LiveVesselsPanel: React.FC<LiveVesselsPanelProps> = ({
                           {v.ship_length}m
                         </Badge>
                       )}
+                      {v.ship_width && (
+                        <Badge variant="outline" className="font-mono" title={`Width: ${v.ship_width}m`}>
+                          ↔ {v.ship_width}m
+                        </Badge>
+                      )}
+                      {v.draught && v.draught > 0 && (
+                        <Badge variant="outline" className="font-mono" title={`Draught: ${Number(v.draught).toFixed(1)}m`}>
+                          ⚓ {Number(v.draught).toFixed(1)}m
+                        </Badge>
+                      )}
                       {!isMoored &&
                         v.nav_status_string &&
                         v.nav_status_string !== "Not defined" &&
@@ -398,6 +409,52 @@ export const LiveVesselsPanel: React.FC<LiveVesselsPanelProps> = ({
                       </div>
                       <div>
                         <div className="text-[10px] uppercase text-muted-foreground">
+                          Heading
+                        </div>
+                        {(() => {
+                          const hInfo = parseHeading(v.heading, v.cog);
+                          if (!hInfo) {
+                            return <div className="font-semibold text-foreground">—</div>;
+                          }
+                          if (hInfo.isPrioritised && hInfo.relativeLabel) {
+                            return (
+                              <>
+                                <div className="font-semibold text-foreground leading-tight truncate">
+                                  {hInfo.relativeLabel}
+                                </div>
+                                <div className="font-mono text-[10px] text-muted-foreground mt-0.5 truncate">
+                                  {hInfo.cardinal} ({hInfo.degrees}°)
+                                </div>
+                              </>
+                            );
+                          }
+                          if (hInfo.relativeEnabled && hInfo.relativeLabel) {
+                            return (
+                              <>
+                                <div className="font-semibold text-foreground leading-tight truncate">
+                                  {hInfo.cardinal}{" "}
+                                  <span className="text-[10px] font-normal text-muted-foreground">
+                                    ({hInfo.degrees}°)
+                                  </span>
+                                </div>
+                                <div className="font-mono text-[10px] text-muted-foreground mt-0.5 truncate">
+                                  {hInfo.relativeLabel}
+                                </div>
+                              </>
+                            );
+                          }
+                          return (
+                            <div className="font-semibold text-foreground leading-tight truncate">
+                              {hInfo.cardinal}{" "}
+                              <span className="text-[10px] font-normal text-muted-foreground">
+                                ({hInfo.degrees}°)
+                              </span>
+                            </div>
+                          );
+                        })()}
+                      </div>
+                      <div>
+                        <div className="text-[10px] uppercase text-muted-foreground">
                           Distance
                         </div>
                         <div className="font-semibold text-foreground">
@@ -415,7 +472,7 @@ export const LiveVesselsPanel: React.FC<LiveVesselsPanelProps> = ({
                           {formatDuration(v.duration_seconds)}
                         </div>
                       </div>
-                      <div>
+                      <div className="col-span-2">
                         <div className="text-[10px] uppercase text-muted-foreground">
                           Last Ping
                         </div>

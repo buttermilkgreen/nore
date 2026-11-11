@@ -33,16 +33,32 @@ CREATE TABLE IF NOT EXISTS transits (
     call_sign TEXT,
     imo_number TEXT,
     ship_length INTEGER,
+    ship_width INTEGER,
+    draught REAL,
     destination TEXT,
+    eta TEXT,
+    nav_status_string TEXT,
     start_time TEXT NOT NULL,
     end_time TEXT NOT NULL,
     duration_seconds INTEGER NOT NULL,
     max_sog_knots REAL,
+    avg_sog_knots REAL,
+    min_underway_sog_knots REAL,
     min_distance_km REAL,
+    distance_travelled_km REAL,
+    cpa_time TEXT,
+    cpa_lat REAL,
+    cpa_lon REAL,
+    cpa_sog REAL,
+    entry_cog REAL,
+    exit_cog REAL,
     was_moored INTEGER NOT NULL DEFAULT 0,
     moored_duration_seconds INTEGER NOT NULL DEFAULT 0,
+    ping_count INTEGER NOT NULL DEFAULT 1,
     is_active INTEGER NOT NULL DEFAULT 0,
-    track_json TEXT
+    track_json TEXT,
+    heading REAL,
+    cog REAL
 );
 
 CREATE INDEX IF NOT EXISTS idx_transits_mmsi ON transits(mmsi);
@@ -170,6 +186,22 @@ class Database:
             "ALTER TABLE vessel_photos ADD COLUMN image_hash TEXT;",
             "ALTER TABLE transits ADD COLUMN is_active INTEGER NOT NULL DEFAULT 0;",
             "ALTER TABLE transits ADD COLUMN track_json TEXT;",
+            "ALTER TABLE transits ADD COLUMN heading REAL;",
+            "ALTER TABLE transits ADD COLUMN cog REAL;",
+            "ALTER TABLE transits ADD COLUMN ship_width INTEGER;",
+            "ALTER TABLE transits ADD COLUMN draught REAL;",
+            "ALTER TABLE transits ADD COLUMN eta TEXT;",
+            "ALTER TABLE transits ADD COLUMN nav_status_string TEXT;",
+            "ALTER TABLE transits ADD COLUMN ping_count INTEGER NOT NULL DEFAULT 1;",
+            "ALTER TABLE transits ADD COLUMN avg_sog_knots REAL;",
+            "ALTER TABLE transits ADD COLUMN min_underway_sog_knots REAL;",
+            "ALTER TABLE transits ADD COLUMN distance_travelled_km REAL;",
+            "ALTER TABLE transits ADD COLUMN cpa_time TEXT;",
+            "ALTER TABLE transits ADD COLUMN cpa_lat REAL;",
+            "ALTER TABLE transits ADD COLUMN cpa_lon REAL;",
+            "ALTER TABLE transits ADD COLUMN cpa_sog REAL;",
+            "ALTER TABLE transits ADD COLUMN entry_cog REAL;",
+            "ALTER TABLE transits ADD COLUMN exit_cog REAL;",
         ):
             try:
                 await self._conn.execute(col_sql)
@@ -247,17 +279,33 @@ class Database:
                     call_sign,
                     imo_number,
                     ship_length,
+                    ship_width,
+                    draught,
                     destination,
+                    eta,
+                    nav_status_string,
                     start_time,
                     end_time,
                     duration_seconds,
                     max_sog_knots,
+                    avg_sog_knots,
+                    min_underway_sog_knots,
                     min_distance_km,
+                    distance_travelled_km,
+                    cpa_time,
+                    cpa_lat,
+                    cpa_lon,
+                    cpa_sog,
+                    entry_cog,
+                    exit_cog,
                     was_moored,
                     moored_duration_seconds,
+                    ping_count,
                     is_active,
-                    track_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    track_json,
+                    heading,
+                    cog
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     int(transit["mmsi"]),
@@ -267,20 +315,42 @@ class Database:
                     transit.get("call_sign"),
                     transit.get("imo_number"),
                     transit.get("ship_length"),
+                    transit.get("ship_width"),
+                    round(float(transit["draught"]), 1) if transit.get("draught") is not None else None,
                     transit.get("destination"),
+                    transit.get("eta"),
+                    transit.get("nav_status_string"),
                     transit["start_time"],
                     transit["end_time"],
                     int(transit["duration_seconds"]),
                     round(float(transit["max_sog_knots"]), 2)
                     if transit.get("max_sog_knots") is not None
                     else 0.0,
+                    round(float(transit["avg_sog_knots"]), 1)
+                    if transit.get("avg_sog_knots") is not None
+                    else None,
+                    round(float(transit["min_underway_sog_knots"]), 1)
+                    if transit.get("min_underway_sog_knots") is not None
+                    else None,
                     round(float(transit["min_distance_km"]), 3)
                     if transit.get("min_distance_km") is not None
                     else None,
+                    round(float(transit["distance_travelled_km"]), 2)
+                    if transit.get("distance_travelled_km") is not None
+                    else None,
+                    transit.get("cpa_time"),
+                    round(float(transit["cpa_lat"]), 6) if transit.get("cpa_lat") is not None else None,
+                    round(float(transit["cpa_lon"]), 6) if transit.get("cpa_lon") is not None else None,
+                    round(float(transit["cpa_sog"]), 1) if transit.get("cpa_sog") is not None else None,
+                    round(float(transit["entry_cog"]), 1) if transit.get("entry_cog") is not None else None,
+                    round(float(transit["exit_cog"]), 1) if transit.get("exit_cog") is not None else None,
                     1 if transit.get("was_moored") else 0,
                     int(round(float(transit.get("moored_duration_seconds", 0)))),
+                    int(transit.get("ping_count") or 1),
                     int(transit.get("is_active", 0)),
                     transit.get("track_json"),
+                    float(transit["heading"]) if transit.get("heading") is not None else None,
+                    float(transit["cog"]) if transit.get("cog") is not None else None,
                 ),
             )
             await self.conn.commit()
@@ -292,6 +362,63 @@ class Database:
         normalized_vtype = normalize_vessel_type(raw_vtype) if raw_vtype else None
         is_active_val = transit.get("is_active")
         track_json_val = transit.get("track_json")
+        heading_val = (
+            float(transit["heading"])
+            if transit.get("heading") is not None
+            else None
+        )
+        cog_val = (
+            float(transit["cog"])
+            if transit.get("cog") is not None
+            else None
+        )
+        avg_sog_val = (
+            round(float(transit["avg_sog_knots"]), 1)
+            if transit.get("avg_sog_knots") is not None
+            else None
+        )
+        min_u_sog_val = (
+            round(float(transit["min_underway_sog_knots"]), 1)
+            if transit.get("min_underway_sog_knots") is not None
+            else None
+        )
+        dist_km_val = (
+            round(float(transit["distance_travelled_km"]), 2)
+            if transit.get("distance_travelled_km") is not None
+            else None
+        )
+        cpa_time_val = transit.get("cpa_time")
+        cpa_lat_val = (
+            round(float(transit["cpa_lat"]), 6)
+            if transit.get("cpa_lat") is not None
+            else None
+        )
+        cpa_lon_val = (
+            round(float(transit["cpa_lon"]), 6)
+            if transit.get("cpa_lon") is not None
+            else None
+        )
+        cpa_sog_val = (
+            round(float(transit["cpa_sog"]), 1)
+            if transit.get("cpa_sog") is not None
+            else None
+        )
+        entry_cog_val = (
+            round(float(transit["entry_cog"]), 1)
+            if transit.get("entry_cog") is not None
+            else None
+        )
+        exit_cog_val = (
+            round(float(transit["exit_cog"]), 1)
+            if transit.get("exit_cog") is not None
+            else None
+        )
+        ping_count_val = int(transit["ping_count"]) if transit.get("ping_count") is not None else None
+        ship_width_val = transit.get("ship_width")
+        draught_val = round(float(transit["draught"]), 1) if transit.get("draught") is not None else None
+        eta_val = transit.get("eta")
+        nav_status_val = transit.get("nav_status_string")
+
         async with self._write_lock:
             await self.conn.execute(
                 """
@@ -302,15 +429,31 @@ class Database:
                     call_sign = COALESCE(?, call_sign),
                     imo_number = COALESCE(?, imo_number),
                     ship_length = COALESCE(?, ship_length),
+                    ship_width = COALESCE(?, ship_width),
+                    draught = COALESCE(?, draught),
                     destination = COALESCE(?, destination),
+                    eta = COALESCE(?, eta),
+                    nav_status_string = COALESCE(?, nav_status_string),
                     end_time = ?,
                     duration_seconds = ?,
                     max_sog_knots = ?,
+                    avg_sog_knots = COALESCE(?, avg_sog_knots),
+                    min_underway_sog_knots = COALESCE(?, min_underway_sog_knots),
                     min_distance_km = ?,
+                    distance_travelled_km = COALESCE(?, distance_travelled_km),
+                    cpa_time = COALESCE(?, cpa_time),
+                    cpa_lat = COALESCE(?, cpa_lat),
+                    cpa_lon = COALESCE(?, cpa_lon),
+                    cpa_sog = COALESCE(?, cpa_sog),
+                    entry_cog = COALESCE(?, entry_cog),
+                    exit_cog = COALESCE(?, exit_cog),
                     was_moored = ?,
                     moored_duration_seconds = ?,
+                    ping_count = COALESCE(?, ping_count),
                     is_active = COALESCE(?, is_active),
-                    track_json = COALESCE(?, track_json)
+                    track_json = COALESCE(?, track_json),
+                    heading = COALESCE(?, heading),
+                    cog = COALESCE(?, cog)
                 WHERE id = ?
                 """,
                 (
@@ -320,19 +463,35 @@ class Database:
                     transit.get("call_sign"),
                     transit.get("imo_number"),
                     transit.get("ship_length"),
+                    ship_width_val,
+                    draught_val,
                     transit.get("destination"),
+                    eta_val,
+                    nav_status_val,
                     transit["end_time"],
                     int(transit["duration_seconds"]),
                     round(float(transit["max_sog_knots"]), 2)
                     if transit.get("max_sog_knots") is not None
                     else 0.0,
+                    avg_sog_val,
+                    min_u_sog_val,
                     round(float(transit["min_distance_km"]), 3)
                     if transit.get("min_distance_km") is not None
                     else None,
+                    dist_km_val,
+                    cpa_time_val,
+                    cpa_lat_val,
+                    cpa_lon_val,
+                    cpa_sog_val,
+                    entry_cog_val,
+                    exit_cog_val,
                     1 if transit.get("was_moored") else 0,
                     int(round(float(transit.get("moored_duration_seconds", 0)))),
+                    ping_count_val,
                     int(is_active_val) if is_active_val is not None else None,
                     track_json_val,
+                    heading_val,
+                    cog_val,
                     int(row_id),
                 ),
             )
@@ -424,9 +583,12 @@ class Database:
         # Step 1: Scan for candidate records outside self._write_lock, excluding heavy track_json
         query = """
             SELECT id, mmsi, vessel_name, vessel_type, vessel_class, call_sign,
-                   imo_number, ship_length, destination, start_time, end_time,
-                   duration_seconds, max_sog_knots, min_distance_km, was_moored,
-                   moored_duration_seconds, is_active
+                   imo_number, ship_length, ship_width, draught, destination, eta,
+                   nav_status_string, start_time, end_time, duration_seconds,
+                   max_sog_knots, avg_sog_knots, min_underway_sog_knots, min_distance_km,
+                   distance_travelled_km, cpa_time, cpa_lat, cpa_lon, cpa_sog,
+                   entry_cog, exit_cog, was_moored, moored_duration_seconds,
+                   ping_count, is_active
             FROM transits
         """
         params: list[Any] = []
@@ -532,6 +694,35 @@ class Database:
                     else:
                         merged_track_json = t_curr_raw
 
+                    p_curr = int(curr.get("ping_count") or 1)
+                    p_nxt = int(nxt.get("ping_count") or 1)
+                    s_curr = float(curr.get("avg_sog_knots") or curr.get("max_sog_knots") or 0.0)
+                    s_nxt = float(nxt.get("avg_sog_knots") or nxt.get("max_sog_knots") or 0.0)
+                    merged_avg_sog = round((s_curr * p_curr + s_nxt * p_nxt) / (p_curr + p_nxt), 1) if (p_curr + p_nxt) > 0 else None
+
+                    u_vals = [float(v) for v in (curr.get("min_underway_sog_knots"), nxt.get("min_underway_sog_knots")) if v is not None]
+                    merged_min_u_sog = min(u_vals) if u_vals else None
+
+                    dist_curr = float(curr.get("distance_travelled_km") or 0.0)
+                    dist_nxt = float(nxt.get("distance_travelled_km") or 0.0)
+                    merged_dist = round(dist_curr + dist_nxt, 2)
+
+                    curr_cpa = float(curr["min_distance_km"]) if curr.get("min_distance_km") is not None else 999.0
+                    nxt_cpa = float(nxt["min_distance_km"]) if nxt.get("min_distance_km") is not None else 999.0
+                    if nxt_cpa < curr_cpa and nxt.get("cpa_time"):
+                        merged_cpa_time = nxt.get("cpa_time")
+                        merged_cpa_lat = nxt.get("cpa_lat")
+                        merged_cpa_lon = nxt.get("cpa_lon")
+                        merged_cpa_sog = nxt.get("cpa_sog")
+                    else:
+                        merged_cpa_time = curr.get("cpa_time") or nxt.get("cpa_time")
+                        merged_cpa_lat = curr.get("cpa_lat") if curr.get("cpa_lat") is not None else nxt.get("cpa_lat")
+                        merged_cpa_lon = curr.get("cpa_lon") if curr.get("cpa_lon") is not None else nxt.get("cpa_lon")
+                        merged_cpa_sog = curr.get("cpa_sog") if curr.get("cpa_sog") is not None else nxt.get("cpa_sog")
+
+                    merged_entry_cog = curr.get("entry_cog") if curr.get("entry_cog") is not None else nxt.get("entry_cog")
+                    merged_exit_cog = nxt.get("exit_cog") if nxt.get("exit_cog") is not None else curr.get("exit_cog")
+
                     merged_record = {
                         "id": curr["id"],
                         "mmsi": mmsi,
@@ -541,14 +732,28 @@ class Database:
                         "call_sign": nxt.get("call_sign") or curr.get("call_sign"),
                         "imo_number": nxt.get("imo_number") or curr.get("imo_number"),
                         "ship_length": nxt.get("ship_length") or curr.get("ship_length"),
+                        "ship_width": nxt.get("ship_width") or curr.get("ship_width"),
+                        "draught": nxt.get("draught") or curr.get("draught"),
                         "destination": nxt.get("destination") or curr.get("destination"),
+                        "eta": nxt.get("eta") or curr.get("eta"),
+                        "nav_status_string": nxt.get("nav_status_string") or curr.get("nav_status_string"),
                         "start_time": merged_start.strftime("%Y-%m-%dT%H:%M:%SZ"),
                         "end_time": merged_end.strftime("%Y-%m-%dT%H:%M:%SZ"),
                         "duration_seconds": merged_dur,
                         "max_sog_knots": round(merged_max_sog, 2),
+                        "avg_sog_knots": merged_avg_sog,
+                        "min_underway_sog_knots": merged_min_u_sog,
                         "min_distance_km": round(merged_min_dist, 3) if merged_min_dist is not None else None,
+                        "distance_travelled_km": merged_dist,
+                        "cpa_time": merged_cpa_time,
+                        "cpa_lat": merged_cpa_lat,
+                        "cpa_lon": merged_cpa_lon,
+                        "cpa_sog": merged_cpa_sog,
+                        "entry_cog": merged_entry_cog,
+                        "exit_cog": merged_exit_cog,
                         "was_moored": merged_was_moored,
                         "moored_duration_seconds": merged_moored_sec,
+                        "ping_count": p_curr + p_nxt,
                         "is_active": merged_is_active,
                         "track_json": merged_track_json,
                     }
@@ -586,14 +791,28 @@ class Database:
                             call_sign = ?,
                             imo_number = ?,
                             ship_length = ?,
+                            ship_width = ?,
+                            draught = ?,
                             destination = ?,
+                            eta = ?,
+                            nav_status_string = ?,
                             start_time = ?,
                             end_time = ?,
                             duration_seconds = ?,
                             max_sog_knots = ?,
+                            avg_sog_knots = ?,
+                            min_underway_sog_knots = ?,
                             min_distance_km = ?,
+                            distance_travelled_km = ?,
+                            cpa_time = ?,
+                            cpa_lat = ?,
+                            cpa_lon = ?,
+                            cpa_sog = ?,
+                            entry_cog = ?,
+                            exit_cog = ?,
                             was_moored = ?,
                             moored_duration_seconds = ?,
+                            ping_count = ?,
                             is_active = ?,
                             track_json = ?
                         WHERE id = ?
@@ -605,14 +824,28 @@ class Database:
                             rec["call_sign"],
                             rec["imo_number"],
                             rec["ship_length"],
+                            rec.get("ship_width"),
+                            rec.get("draught"),
                             rec["destination"],
+                            rec.get("eta"),
+                            rec.get("nav_status_string"),
                             rec["start_time"],
                             rec["end_time"],
                             rec["duration_seconds"],
                             rec["max_sog_knots"],
+                            rec.get("avg_sog_knots"),
+                            rec.get("min_underway_sog_knots"),
                             rec["min_distance_km"],
+                            rec.get("distance_travelled_km"),
+                            rec.get("cpa_time"),
+                            rec.get("cpa_lat"),
+                            rec.get("cpa_lon"),
+                            rec.get("cpa_sog"),
+                            rec.get("entry_cog"),
+                            rec.get("exit_cog"),
                             rec["was_moored"],
                             rec["moored_duration_seconds"],
+                            rec.get("ping_count") or 1,
                             rec["is_active"],
                             rec["track_json"],
                             kept_id,
@@ -663,7 +896,7 @@ class Database:
         """Look up the most recent static metadata for an MMSI from past transits."""
         cursor = await self.conn.execute(
             """
-            SELECT vessel_name, vessel_type, vessel_class, call_sign, imo_number, ship_length, destination
+            SELECT vessel_name, vessel_type, vessel_class, call_sign, imo_number, ship_length, ship_width, draught, destination
             FROM transits
             WHERE mmsi = ? AND (vessel_name IS NOT NULL OR vessel_type IS NOT NULL)
             ORDER BY end_time DESC
@@ -1291,7 +1524,10 @@ class Database:
                 vessel_class,
                 imo_number,
                 ship_length,
+                ship_width,
+                draught,
                 destination,
+                nav_status_string,
                 start_time,
                 end_time,
                 duration_seconds,
@@ -1299,6 +1535,8 @@ class Database:
                 min_distance_km,
                 was_moored,
                 moored_duration_seconds,
+                heading,
+                cog,
                 (SELECT COUNT(*) FROM transits t2 WHERE t2.mmsi = transits.mmsi) AS total_transits
             FROM transits
             ORDER BY start_time DESC, id DESC
@@ -1307,6 +1545,15 @@ class Database:
             (limit,),
         )
         return [dict(r) for r in await cur.fetchall()]
+
+    async def get_transit_by_id(self, transit_id: int) -> dict[str, Any] | None:
+        """Fetch a single completed transit by its primary key ID."""
+        cur = await self.conn.execute(
+            "SELECT * FROM transits WHERE id = ?",
+            (int(transit_id),),
+        )
+        row = await cur.fetchone()
+        return dict(row) if row else None
 
     async def get_latest_transit_by_mmsi(self, mmsi: int) -> dict[str, Any] | None:
         """Fetch the most recent completed transit for a specific MMSI."""
@@ -1321,7 +1568,10 @@ class Database:
                 call_sign,
                 imo_number,
                 ship_length,
+                ship_width,
+                draught,
                 destination,
+                nav_status_string,
                 start_time,
                 end_time,
                 duration_seconds,
@@ -1329,6 +1579,8 @@ class Database:
                 min_distance_km,
                 was_moored,
                 moored_duration_seconds,
+                heading,
+                cog,
                 (SELECT COUNT(*) FROM transits t2 WHERE t2.mmsi = transits.mmsi) AS total_transits
             FROM transits
             WHERE mmsi = ?
@@ -1621,6 +1873,9 @@ class Database:
             "wrapped_start_month": 12,
             "wrapped_start_day": 20,
             "wrapped_duration_days": 14,
+            "relative_heading_enabled": False,
+            "relative_heading_prioritised": False,
+            "observer_facing_bearing": 180,
         }
         cur = await self.conn.execute("SELECT key, value FROM app_settings;")
         rows = await cur.fetchall()
@@ -1632,9 +1887,19 @@ class Database:
                     defaults[k] = max(1, min(50, int(v)))
                 except (ValueError, TypeError):
                     pass
-            elif k in ("daily_report_awards_enabled", "wrapped_enabled"):
+            elif k in (
+                "daily_report_awards_enabled",
+                "wrapped_enabled",
+                "relative_heading_enabled",
+                "relative_heading_prioritised",
+            ):
                 s = str(v).strip().lower()
                 defaults[k] = s in ("1", "true", "yes", "on")
+            elif k == "observer_facing_bearing":
+                try:
+                    defaults[k] = max(0, min(359, int(float(v))))
+                except (ValueError, TypeError):
+                    pass
             elif k == "wrapped_start_month":
                 try:
                     defaults[k] = max(1, min(12, int(v)))
@@ -1662,8 +1927,18 @@ class Database:
                     continue
                 if k in ("daily_report_ship_count", "daily_report_largest_pool"):
                     val_str = str(max(1, min(50, int(v))))
-                elif k in ("daily_report_awards_enabled", "wrapped_enabled"):
+                elif k in (
+                    "daily_report_awards_enabled",
+                    "wrapped_enabled",
+                    "relative_heading_enabled",
+                    "relative_heading_prioritised",
+                ):
                     val_str = "true" if bool(v) else "false"
+                elif k == "observer_facing_bearing":
+                    try:
+                        val_str = str(max(0, min(359, int(float(v)))))
+                    except (ValueError, TypeError):
+                        val_str = "180"
                 elif k == "wrapped_start_month":
                     val_str = str(max(1, min(12, int(v))))
                 elif k == "wrapped_start_day":
@@ -1769,10 +2044,10 @@ class Database:
                 """
                 SELECT
                     id, mmsi, vessel_name, vessel_type, vessel_class,
-                    call_sign, imo_number, ship_length, destination,
+                    call_sign, imo_number, ship_length, ship_width, draught, destination,
                     start_time, end_time, duration_seconds,
                     max_sog_knots, min_distance_km, was_moored,
-                    moored_duration_seconds
+                    moored_duration_seconds, heading, cog
                 FROM transits
                 WHERE start_time LIKE ? OR end_time LIKE ?
                 ORDER BY start_time ASC
@@ -1789,10 +2064,10 @@ class Database:
                 """
                 SELECT
                     id, mmsi, vessel_name, vessel_type, vessel_class,
-                    call_sign, imo_number, ship_length, destination,
+                    call_sign, imo_number, ship_length, ship_width, draught, destination,
                     start_time, end_time, duration_seconds,
                     max_sog_knots, min_distance_km, was_moored,
-                    moored_duration_seconds
+                    moored_duration_seconds, heading, cog
                 FROM transits
                 WHERE end_time >= ? OR start_time >= ?
                 ORDER BY start_time ASC
@@ -1824,6 +2099,8 @@ class Database:
                         "call_sign": active.get("call_sign"),
                         "imo_number": active.get("imo_number"),
                         "ship_length": active.get("ship_length"),
+                        "ship_width": active.get("ship_width"),
+                        "draught": active.get("draught"),
                         "destination": active.get("destination"),
                         "start_time": first_seen,
                         "end_time": last_seen,
@@ -1846,6 +2123,8 @@ class Database:
                         "was_moored": 1 if active.get("was_moored") else 0,
                         "moored_duration_seconds": int(active.get("moored_seconds") or 0),
                         "is_live": True,
+                        "heading": active.get("heading"),
+                        "cog": active.get("cog"),
                     }
                 )
 
@@ -1877,6 +2156,8 @@ class Database:
                     "call_sign": r.get("call_sign"),
                     "imo_number": r.get("imo_number"),
                     "ship_length": length,
+                    "ship_width": r.get("ship_width"),
+                    "draught": r.get("draught"),
                     "destination": r.get("destination"),
                     "first_start_time": r["start_time"],
                     "start_time": r["start_time"],
@@ -1889,6 +2170,8 @@ class Database:
                     "moored_duration_seconds": moored_dur,
                     "is_live": is_live,
                     "transit_count_today": 1,
+                    "heading": r.get("heading"),
+                    "cog": r.get("cog"),
                 }
             else:
                 entry = by_mmsi[mmsi]
@@ -1898,10 +2181,18 @@ class Database:
                 if is_live:
                     entry["is_live"] = True
                     entry["sog"] = r.get("sog")
+                    if r.get("heading") is not None:
+                        entry["heading"] = r.get("heading")
+                    if r.get("cog") is not None:
+                        entry["cog"] = r.get("cog")
                     # If this vessel is currently LIVE, update its chronology to this latest entrance
                     entry["start_time"] = r["start_time"]
                     entry["end_time"] = r["end_time"]
                 elif not entry.get("is_live"):
+                    if entry.get("heading") is None and r.get("heading") is not None:
+                        entry["heading"] = r.get("heading")
+                    if entry.get("cog") is None and r.get("cog") is not None:
+                        entry["cog"] = r.get("cog")
                     if r["start_time"] < entry["start_time"]:
                         entry["start_time"] = r["start_time"]
                     if r["end_time"] > entry["end_time"]:
@@ -1918,6 +2209,10 @@ class Database:
                     entry["destination"] = r["destination"]
                 if length > int(entry.get("ship_length") or 0):
                     entry["ship_length"] = length
+                if r.get("ship_width") and not entry.get("ship_width"):
+                    entry["ship_width"] = r["ship_width"]
+                if r.get("draught") and not entry.get("draught"):
+                    entry["draught"] = r["draught"]
                 entry["duration_seconds"] += dur
                 entry["moored_duration_seconds"] += moored_dur
                 if sog > float(entry["max_sog_knots"] or 0.0):
@@ -2208,6 +2503,8 @@ class Database:
                 "call_sign": t.get("call_sign"),
                 "imo_number": t.get("imo_number"),
                 "ship_length": t.get("ship_length"),
+                "ship_width": t.get("ship_width"),
+                "draught": t.get("draught"),
                 "destination": t.get("destination"),
                 "start_time": t.get("start_time"),
                 "end_time": t.get("end_time"),
@@ -2217,6 +2514,8 @@ class Database:
                 "min_distance_km": round(float(t["min_distance_km"]), 2) if t.get("min_distance_km") is not None else None,
                 "was_moored": bool(t.get("was_moored")),
                 "is_live": bool(t.get("is_live")),
+                "heading": t.get("heading"),
+                "cog": t.get("cog"),
                 "in_story": is_in_story,
                 "story_slide_idx": story_mmsi_to_idx.get(mmsi),
                 "awards": v_awards,

@@ -15,6 +15,9 @@ import {
   LogIn,
   LogOut,
   RotateCcw,
+  Milestone,
+  MoveHorizontal,
+  Waves,
 } from "lucide-react";
 import {
   Dialog,
@@ -33,6 +36,7 @@ import {
   formatVesselName,
   formatVesselType,
   getFlagForMmsi,
+  parseHeading,
 } from "@/lib/formatters";
 import { apiUrl, resolvePhotoUrl } from "@/lib/api";
 import { cn } from "@/lib/utils";
@@ -47,7 +51,7 @@ interface VesselInspectorDialogProps {
 }
 
 export const VesselInspectorDialog: React.FC<VesselInspectorDialogProps> = ({
-  vessel,
+  vessel: rawVessel,
   open,
   onOpenChange,
   className,
@@ -59,6 +63,7 @@ export const VesselInspectorDialog: React.FC<VesselInspectorDialogProps> = ({
   const [cacheBuster, setCacheBuster] = useState<number>(0);
   const [photoActionBusy, setPhotoActionBusy] = useState(false);
   const [showPhotoActions, setShowPhotoActions] = useState(false);
+  const [enrichedDetails, setEnrichedDetails] = useState<Partial<LiveVessel> | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -68,13 +73,44 @@ export const VesselInspectorDialog: React.FC<VesselInspectorDialogProps> = ({
     setCacheBuster(0);
     setPhotoActionBusy(false);
     setShowPhotoActions(false);
-  }, [vessel?.mmsi, open]);
+    setEnrichedDetails(null);
+
+    if (!open || !rawVessel?.mmsi) return;
+
+    let cancelled = false;
+    // Immediately fetch full vessel profile from backend to ensure all telemetry fields (width, draught, heading, etc.) are populated
+    fetch(apiUrl(`/api/vessels/${rawVessel.mmsi}`))
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: LiveVessel | null) => {
+        if (!cancelled && data) {
+          setEnrichedDetails(data);
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [rawVessel?.mmsi, open]);
 
   const handleSelectPhoto = (idx: number) => {
     setActivePhotoIdx(idx);
   };
 
-  if (!vessel) return null;
+  if (!rawVessel) return null;
+
+  const vessel: LiveVessel = enrichedDetails
+    ? {
+        ...enrichedDetails,
+        ...rawVessel,
+        heading: (rawVessel.heading ?? enrichedDetails.heading) ?? null,
+        cog: (rawVessel.cog ?? enrichedDetails.cog) ?? null,
+        ship_width: rawVessel.ship_width ?? enrichedDetails.ship_width ?? null,
+        draught: rawVessel.draught ?? enrichedDetails.draught ?? null,
+        call_sign: rawVessel.call_sign ?? enrichedDetails.call_sign ?? null,
+        destination: rawVessel.destination ?? enrichedDetails.destination ?? null,
+      }
+    : rawVessel;
 
   const flagInfo = getFlagForMmsi(vessel.mmsi);
   const isLiveOrRecent24h =
@@ -579,10 +615,81 @@ export const VesselInspectorDialog: React.FC<VesselInspectorDialogProps> = ({
               </div>
             </div>
 
-            {/* 5. Destination */}
+            {/* Width */}
+            <div className="rounded-lg border border-border bg-muted/40 p-2.5">
+              <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase text-muted-foreground">
+                <MoveHorizontal className="h-3 w-3 text-blue-600 dark:text-blue-400" />
+                Width
+              </div>
+              <div className="mt-1 font-mono text-sm font-bold text-foreground">
+                {vessel.ship_width ? `${vessel.ship_width} m` : "—"}
+              </div>
+            </div>
+
+            {/* Draught */}
+            <div className="rounded-lg border border-border bg-muted/40 p-2.5">
+              <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase text-muted-foreground">
+                <Waves className="h-3 w-3 text-cyan-600 dark:text-cyan-400" />
+                Draught
+              </div>
+              <div className="mt-1 font-mono text-sm font-bold text-foreground">
+                {vessel.draught && vessel.draught > 0
+                  ? `${Number(vessel.draught).toFixed(1)} m`
+                  : "—"}
+              </div>
+            </div>
+
+            {/* 5. Heading */}
             <div className="rounded-lg border border-border bg-muted/40 p-2.5 min-w-0">
               <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase text-muted-foreground">
-                <Compass className="h-3 w-3 text-indigo-600 dark:text-indigo-400" />
+                <Compass className="h-3 w-3 text-sky-600 dark:text-sky-400" />
+                Heading
+              </div>
+              {(() => {
+                const hInfo = parseHeading(vessel.heading, vessel.cog);
+                if (!hInfo) {
+                  return (
+                    <div className="mt-1 font-mono text-sm font-bold text-foreground truncate">
+                      —
+                    </div>
+                  );
+                }
+                if (hInfo.isPrioritised && hInfo.relativeLabel) {
+                  return (
+                    <>
+                      <div className="mt-1 font-mono text-sm font-bold text-foreground truncate">
+                        {hInfo.relativeLabel}
+                      </div>
+                      <div className="font-mono text-[10px] text-muted-foreground mt-0.5 truncate">
+                        {hInfo.cardinal} ({hInfo.degrees}°)
+                      </div>
+                    </>
+                  );
+                }
+                if (hInfo.relativeEnabled && hInfo.relativeLabel) {
+                  return (
+                    <>
+                      <div className="mt-1 font-mono text-sm font-bold text-foreground truncate">
+                        {hInfo.cardinal} ({hInfo.degrees}°)
+                      </div>
+                      <div className="font-mono text-[10px] text-muted-foreground mt-0.5 truncate">
+                        {hInfo.relativeLabel}
+                      </div>
+                    </>
+                  );
+                }
+                return (
+                  <div className="mt-1 font-mono text-sm font-bold text-foreground truncate">
+                    {hInfo.cardinal} ({hInfo.degrees}°)
+                  </div>
+                );
+              })()}
+            </div>
+
+            {/* 6. Destination */}
+            <div className="rounded-lg border border-border bg-muted/40 p-2.5 min-w-0">
+              <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase text-muted-foreground">
+                <Milestone className="h-3 w-3 text-indigo-600 dark:text-indigo-400" />
                 Destination
               </div>
               <div className="mt-1 font-mono text-xs font-bold text-foreground leading-snug break-words">

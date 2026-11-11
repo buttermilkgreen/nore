@@ -18,6 +18,8 @@ _FALLBACK_SHIPS: list[dict[str, Any]] = [
         "vessel_class": "Class A",
         "imo_number": "9429194",
         "ship_length": 32,
+        "ship_width": 11,
+        "draught": 4.8,
         "destination": "AVONMOUTH",
     },
     {
@@ -27,6 +29,8 @@ _FALLBACK_SHIPS: list[dict[str, Any]] = [
         "vessel_class": "Class A",
         "imo_number": "9811000",
         "ship_length": 399,
+        "ship_width": 59,
+        "draught": 16.0,
         "destination": "ROTTERDAM",
     },
     {
@@ -36,6 +40,8 @@ _FALLBACK_SHIPS: list[dict[str, Any]] = [
         "vessel_class": "Class A",
         "imo_number": "9514220",
         "ship_length": 42,
+        "ship_width": 10,
+        "draught": 2.2,
         "destination": "CARDIFF",
     },
     {
@@ -45,6 +51,8 @@ _FALLBACK_SHIPS: list[dict[str, Any]] = [
         "vessel_class": "Class A",
         "imo_number": "9741102",
         "ship_length": 248,
+        "ship_width": 42,
+        "draught": 14.5,
         "destination": "MILFORD HAVEN",
     },
     {
@@ -54,6 +62,8 @@ _FALLBACK_SHIPS: list[dict[str, Any]] = [
         "vessel_class": "Class A",
         "imo_number": "9112204",
         "ship_length": 16,
+        "ship_width": 5,
+        "draught": 1.7,
         "destination": "PORTISHEAD",
     },
     {
@@ -63,6 +73,8 @@ _FALLBACK_SHIPS: list[dict[str, Any]] = [
         "vessel_class": "Class A",
         "imo_number": "9620011",
         "ship_length": 145,
+        "ship_width": 26,
+        "draught": 8.0,
         "destination": "ANTWERP",
     },
     {
@@ -72,6 +84,8 @@ _FALLBACK_SHIPS: list[dict[str, Any]] = [
         "vessel_class": "Class A",
         "imo_number": "9241061",
         "ship_length": 345,
+        "ship_width": 41,
+        "draught": 10.3,
         "destination": "SOUTHAMPTON",
     },
     {
@@ -81,6 +95,8 @@ _FALLBACK_SHIPS: list[dict[str, Any]] = [
         "vessel_class": "Class A",
         "imo_number": "9381190",
         "ship_length": 182,
+        "ship_width": 30,
+        "draught": 9.8,
         "destination": "LISBON",
     },
 ]
@@ -441,6 +457,12 @@ async def build_wrapped_report(
             v_copy["min_distance_km"] = round(rng.uniform(0.18, 4.20), 2)
             if not v_copy.get("ship_length") or int(v_copy["ship_length"]) <= 0:
                 v_copy["ship_length"] = rng.choice([18, 32, 85, 140, 225, 330])
+            if not v_copy.get("ship_width") or int(v_copy["ship_width"]) <= 0:
+                v_len = int(v_copy["ship_length"])
+                v_copy["ship_width"] = max(4, int(v_len / rng.uniform(4.8, 6.8)))
+            if not v_copy.get("draught") or float(v_copy["draught"]) <= 0.0:
+                v_len = int(v_copy["ship_length"])
+                v_copy["draught"] = round(min(16.5, max(1.5, (v_len / 22.0) * rng.uniform(0.85, 1.15))), 1)
             if not v_copy.get("destination"):
                 v_copy["destination"] = rng.choice(sim_destinations)
             sim_vessels.append(v_copy)

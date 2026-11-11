@@ -32,8 +32,11 @@ import {
   Navigation,
   GitMerge,
   CheckCircle2,
+  LayoutDashboard,
+  Compass,
 } from "lucide-react";
 import { ReleaseNotesDialog } from "./ReleaseNotesDialog";
+import { DashboardLayoutSettings } from "./DashboardLayoutSettings";
 import {
   Select,
   SelectContent,
@@ -112,6 +115,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [wrappedStartMonth, setWrappedStartMonth] = useState(12);
   const [wrappedStartDay, setWrappedStartDay] = useState(20);
   const [wrappedDurationDays, setWrappedDurationDays] = useState(14);
+  const [relativeHeadingEnabled, setRelativeHeadingEnabled] = useState(false);
+  const [relativeHeadingPrioritised, setRelativeHeadingPrioritised] = useState(false);
+  const [observerFacingBearing, setObserverFacingBearing] = useState(180);
 
   // Tide Configuration State
   const [tidesEnabled, setTidesEnabled] = useState(true);
@@ -208,6 +214,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setWrappedStartDay(Number(ui.wrapped_start_day) || 20);
     if (ui.wrapped_duration_days !== undefined)
       setWrappedDurationDays(Number(ui.wrapped_duration_days) || 14);
+    if (ui.relative_heading_enabled !== undefined)
+      setRelativeHeadingEnabled(Boolean(ui.relative_heading_enabled));
+    if (ui.relative_heading_prioritised !== undefined)
+      setRelativeHeadingPrioritised(Boolean(ui.relative_heading_prioritised));
+    if (ui.observer_facing_bearing !== undefined)
+      setObserverFacingBearing(Number(ui.observer_facing_bearing) || 180);
   }, [settingsData]);
 
   // Dynamically load candidate tide stations near the current coordinate center
@@ -356,6 +368,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         wrapped_start_month: wrappedStartMonth,
         wrapped_start_day: wrappedStartDay,
         wrapped_duration_days: wrappedDurationDays,
+        relative_heading_enabled: relativeHeadingEnabled,
+        relative_heading_prioritised: relativeHeadingPrioritised,
+        observer_facing_bearing: observerFacingBearing,
         tides_enabled: tidesEnabled,
         tide_provider: tideProvider,
         tide_station_id: tideStationId.trim() || null,
@@ -930,6 +945,142 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </div>
                 </div>
               )}
+            </AccordionContent>
+          </AccordionItem>
+
+          {/* ================================================================
+              SECTION: DASHBOARD LAYOUT & ORDERING
+              ================================================================ */}
+          <AccordionItem value="dashboard_layout">
+            <AccordionTrigger>
+              <div className="flex items-center justify-between gap-3">
+                <div className="space-y-0.5 text-left">
+                  <div className="flex items-center gap-2 text-sm sm:text-base font-semibold text-foreground">
+                    <LayoutDashboard className="h-4 w-4 text-sky-400 shrink-0" />
+                    <span>Dashboard Layout</span>
+                  </div>
+                </div>
+              </div>
+            </AccordionTrigger>
+            <AccordionContent className="space-y-6 px-3 sm:px-6 pt-2 pb-6 border-t border-border/40 bg-background/30">
+              <DashboardLayoutSettings
+                settingsData={settingsData}
+                onRefresh={onRefresh}
+              />
+            </AccordionContent>
+          </AccordionItem>
+
+          {/* ================================================================
+              SECTION: SHIP CARDS
+              ================================================================ */}
+          <AccordionItem value="ship_cards">
+            <AccordionTrigger>
+              <div className="flex items-center justify-between gap-3">
+                <div className="space-y-0.5 text-left">
+                  <div className="flex items-center gap-2 text-sm sm:text-base font-semibold text-foreground">
+                    <Compass className="h-4 w-4 text-sky-400 shrink-0" />
+                    <span>Ship Cards</span>
+                  </div>
+                </div>
+              </div>
+            </AccordionTrigger>
+            <AccordionContent className="space-y-6 px-3 sm:px-6 pt-2 pb-6 border-t border-border/40 bg-background/30">
+              <div className="space-y-2">
+                <Label className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">
+                  Heading
+                </Label>
+
+                {/* Single UI Box for Passage Direction & Facing Direction */}
+                <div className="rounded-lg border border-border/70 bg-card p-4 space-y-4">
+                  {/* Passage Direction Toggle */}
+                  <div className="flex items-center justify-between gap-4">
+                    <div className="space-y-0.5 pr-4">
+                      <Label className="text-sm font-semibold text-foreground">
+                        Show Passage Direction (Left / Right)
+                      </Label>
+                      <p className="text-xs text-muted-foreground">
+                        Display whether passing ships are traveling to your left or right across your view.
+                      </p>
+                    </div>
+                    <Switch
+                      checked={relativeHeadingEnabled}
+                      onCheckedChange={setRelativeHeadingEnabled}
+                    />
+                  </div>
+
+                  {/* Settings revealed when Show Passage Direction is toggled on */}
+                  {relativeHeadingEnabled && (
+                    <>
+                      {/* Prioritise Passage Direction Toggle */}
+                      <div className="border-t border-border/60 pt-4 flex items-center justify-between gap-4 animate-in fade-in-50 duration-200">
+                        <div className="space-y-0.5 pr-4">
+                          <Label className="text-sm font-semibold text-foreground">
+                            Prioritise Passage Direction
+                          </Label>
+                          <p className="text-xs text-muted-foreground">
+                            Show the passage direction as the main value, with compass heading and degrees underneath.
+                          </p>
+                        </div>
+                        <Switch
+                          checked={relativeHeadingPrioritised}
+                          onCheckedChange={setRelativeHeadingPrioritised}
+                        />
+                      </div>
+
+                      {/* Facing Direction Compass Selector */}
+                      <div className="border-t border-border/60 pt-4 space-y-3 animate-in fade-in-50 duration-200">
+                        <div className="space-y-1">
+                          <Label className="text-sm font-semibold text-foreground">
+                            Facing Direction
+                          </Label>
+                          <p className="text-xs text-muted-foreground">
+                            Choose the compass direction your window or vantage point faces.
+                          </p>
+                        </div>
+
+                        {/* Quick Compass Presets */}
+                        <div className="grid grid-cols-4 sm:grid-cols-8 gap-2">
+                          {[
+                            { label: "N", deg: 0 },
+                            { label: "NE", deg: 45 },
+                            { label: "E", deg: 90 },
+                            { label: "SE", deg: 135 },
+                            { label: "S", deg: 180 },
+                            { label: "SW", deg: 225 },
+                            { label: "W", deg: 270 },
+                            { label: "NW", deg: 315 },
+                          ].map((preset) => {
+                            const isSelected = Math.abs(observerFacingBearing - preset.deg) < 5;
+                            return (
+                              <Button
+                                key={preset.label}
+                                type="button"
+                                variant={isSelected ? "default" : "outline"}
+                                size="sm"
+                                onClick={() => setObserverFacingBearing(preset.deg)}
+                                className="h-8 text-xs font-mono"
+                              >
+                                {preset.label}
+                              </Button>
+                            );
+                          })}
+                        </div>
+
+                        {/* Dynamic simple explanation */}
+                        <div className="rounded-md bg-muted/60 p-2.5 text-xs text-muted-foreground font-mono">
+                          {(() => {
+                            const rightHeading = (observerFacingBearing + 90) % 360;
+                            const leftHeading = (observerFacingBearing - 90 + 360) % 360;
+                            const rightCardinal = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"][Math.round(rightHeading / 45) % 8];
+                            const leftCardinal = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"][Math.round(leftHeading / 45) % 8];
+                            return `Looking ${observerFacingBearing}°: Ships heading toward ${rightCardinal} pass to your Right →, and ships heading toward ${leftCardinal} pass to your ← Left.`;
+                          })()}
+                        </div>
+                      </div>
+                    </>
+                  )}
+                </div>
+              </div>
             </AccordionContent>
           </AccordionItem>
 
@@ -1726,7 +1877,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <div className="text-[10px] uppercase text-muted-foreground">Version</div>
                     <div className="flex items-center gap-1.5 mt-0.5">
                       <span className="text-sm sm:text-base font-bold text-foreground">
-                        v{settingsData?.system?.version || "1.0.93"}
+                        v{settingsData?.system?.version || "1.1.0"}
                       </span>
                       <button
                         type="button"
@@ -2128,7 +2279,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       <ReleaseNotesDialog
         open={releaseNotesOpen}
         onOpenChange={setReleaseNotesOpen}
-        currentVersion={settingsData?.system?.version || "1.0.93"}
+        currentVersion={settingsData?.system?.version || "1.1.0"}
       />
     </div>
   );

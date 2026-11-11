@@ -165,6 +165,36 @@ def _normalize_single_item(item: dict[str, Any]) -> dict[str, Any] | None:
         except (ValueError, TypeError):
             ship_length = None
 
+    ship_width = item.get("width") or item.get("ship_width") or item.get("beam")
+    if ship_width is None and ("to_port" in item or "to_starboard" in item):
+        try:
+            port = int(item.get("to_port") or 0)
+            starboard = int(item.get("to_starboard") or 0)
+            if port + starboard > 0:
+                ship_width = port + starboard
+        except (ValueError, TypeError):
+            ship_width = None
+    if ship_width is not None:
+        try:
+            ship_width = int(ship_width)
+            if ship_width <= 0:
+                ship_width = None
+        except (ValueError, TypeError):
+            ship_width = None
+
+    raw_draught = item.get("draught") if item.get("draught") is not None else item.get("draft")
+    draught: float | None = None
+    if raw_draught is not None:
+        try:
+            d_f = float(raw_draught)
+            # AIS decimetre check: if draught > 30, it is reported in decimetres (e.g. 74 dm = 7.4 m)
+            if d_f > 30.0:
+                d_f /= 10.0
+            if 0.0 < d_f <= 30.0:
+                draught = round(d_f, 1)
+        except (ValueError, TypeError):
+            draught = None
+
     raw_eta = item.get("eta")
     eta: str | None = None
     if isinstance(raw_eta, dict):
@@ -268,6 +298,8 @@ def _normalize_single_item(item: dict[str, Any]) -> dict[str, Any] | None:
         "call_sign": call_sign,
         "imo_number": imo_number,
         "ship_length": ship_length,
+        "ship_width": ship_width,
+        "draught": draught,
         "timestamp": timestamp,
     }
 
@@ -293,7 +325,43 @@ def _normalize_aisstream_item(message: dict[str, Any]) -> dict[str, Any] | None:
         dim = static_msg.get("Dimension") or {}
         ship_length = None
         if dim.get("A") is not None and dim.get("B") is not None:
-            ship_length = int(dim["A"]) + int(dim["B"])
+            l_val = int(dim["A"]) + int(dim["B"])
+            if l_val > 0:
+                ship_length = l_val
+        ship_width = None
+        if dim.get("C") is not None and dim.get("D") is not None:
+            w_val = int(dim["C"]) + int(dim["D"])
+            if w_val > 0:
+                ship_width = w_val
+
+        raw_draught = (
+            static_msg.get("MaximumStaticDraught")
+            if static_msg.get("MaximumStaticDraught") is not None
+            else static_msg.get("Draught")
+        )
+        draught: float | None = None
+        if raw_draught is not None:
+            try:
+                d_f = float(raw_draught)
+                if d_f > 30.0:
+                    d_f /= 10.0
+                if 0.0 < d_f <= 30.0:
+                    draught = round(d_f, 1)
+            except (ValueError, TypeError):
+                draught = None
+
+        raw_eta = static_msg.get("Eta")
+        eta: str | None = None
+        if isinstance(raw_eta, dict):
+            month = int(raw_eta.get("Month", 0) or 0)
+            day = int(raw_eta.get("Day", 0) or 0)
+            hour = int(raw_eta.get("Hour", 0) or 0)
+            minute = int(raw_eta.get("Minute", 0) or 0)
+            if month > 0 and day > 0:
+                eta = f"{day:02d}/{month:02d} {hour:02d}:{minute:02d} UTC"
+        elif isinstance(raw_eta, str) and raw_eta.strip():
+            eta = raw_eta.strip()
+
         raw_imo = static_msg.get("ImoNumber")
         imo_number = str(raw_imo) if isinstance(raw_imo, int) and raw_imo > 0 else None
         raw_cs = static_msg.get("CallSign")
@@ -319,10 +387,12 @@ def _normalize_aisstream_item(message: dict[str, Any]) -> dict[str, Any] | None:
             "nav_status_string": "Not defined",
             "icon": "mdi:ferry",
             "destination": destination,
-            "eta": None,
+            "eta": eta,
             "call_sign": call_sign,
             "imo_number": imo_number,
             "ship_length": ship_length,
+            "ship_width": ship_width,
+            "draught": draught,
             "timestamp": timestamp,
         }
 

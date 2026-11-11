@@ -519,6 +519,56 @@ class TestShipsyCore(unittest.IsolatedAsyncioTestCase):
             finally:
                 await db.close()
 
+    async def test_transit_heading_and_cog_persistence(self) -> None:
+        """Verify heading and cog are persisted in transits table and returned in daily report and recent transits."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_file = Path(tmpdir) / "heading_test.db"
+            db = Database(str(db_file))
+            await db.connect()
+            try:
+                row_id = await db.insert_transit({
+                    "mmsi": 235123456,
+                    "vessel_name": "HEADING TESTER",
+                    "vessel_type": "Cargo",
+                    "vessel_class": "Class A",
+                    "start_time": "2026-10-18T12:00:00Z",
+                    "end_time": "2026-10-18T12:30:00Z",
+                    "duration_seconds": 1800,
+                    "max_sog_knots": 12.0,
+                    "min_distance_km": 2.5,
+                    "was_moored": 0,
+                    "heading": 45.0,
+                    "cog": 44.8,
+                })
+                self.assertGreater(row_id, 0)
+
+                recent = await db.get_recent_transits(limit=5)
+                self.assertEqual(len(recent), 1)
+                self.assertEqual(recent[0]["heading"], 45.0)
+                self.assertEqual(recent[0]["cog"], 44.8)
+
+                report = await db.get_daily_report(target_date="2026-10-18")
+                self.assertEqual(len(report["ships"]), 1)
+                self.assertEqual(report["ships"][0]["heading"], 45.0)
+                self.assertEqual(report["ships"][0]["cog"], 44.8)
+
+                # Test ui_settings for relative heading and prioritisation
+                defaults = await db.get_ui_settings()
+                self.assertFalse(defaults["relative_heading_enabled"])
+                self.assertFalse(defaults["relative_heading_prioritised"])
+                self.assertEqual(defaults["observer_facing_bearing"], 180)
+
+                updated = await db.update_ui_settings({
+                    "relative_heading_enabled": True,
+                    "relative_heading_prioritised": True,
+                    "observer_facing_bearing": 270,
+                })
+                self.assertTrue(updated["relative_heading_enabled"])
+                self.assertTrue(updated["relative_heading_prioritised"])
+                self.assertEqual(updated["observer_facing_bearing"], 270)
+            finally:
+                await db.close()
+
     def test_debug_svg_xml_validity(self) -> None:
         """Verify all 3 generated SVG cards (including photo 3 with '& RADAR') parse as 100% valid XML."""
         import xml.etree.ElementTree as ET
@@ -3396,6 +3446,325 @@ class TestShipsyCore(unittest.IsolatedAsyncioTestCase):
             # Cache should now be extended by ~1800s
             updated_cache = tides._prediction_cache[cache_key]
             self.assertGreater(updated_cache["expires_at"], now_mono + 1700.0)
+
+    async def test_dashboard_layout_ui_settings_persistence(self) -> None:
+        """Verify dashboard table layout and visibility configurations persist in ui_settings."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = str(Path(tmpdir) / "test_dashboard_layout.db")
+            db = Database(db_path)
+            await db.connect()
+            try:
+                layout_data = [
+                    {"id": "fastest", "visible": True},
+                    {"id": "frequent", "visible": False},
+                    {"id": "recent_transits", "visible": True},
+                ]
+                await db.update_ui_settings({"dashboard_layout": json.dumps(layout_data)})
+                ui_settings = await db.get_ui_settings()
+                self.assertIn("dashboard_layout", ui_settings)
+                persisted = json.loads(ui_settings["dashboard_layout"])
+                self.assertEqual(len(persisted), 3)
+                self.assertEqual(persisted[0]["id"], "fastest")
+                self.assertTrue(persisted[0]["visible"])
+                self.assertEqual(persisted[1]["id"], "frequent")
+                self.assertFalse(persisted[1]["visible"])
+            finally:
+                await db.close()
+
+    def test_ingestor_normalizes_beam_and_draught(self) -> None:
+        """Verify normalizer extracts beam (to_port + to_starboard) and draught with decimetre scaling."""
+        from app.ingestor import _normalize_single_item, _normalize_aisstream_item
+
+        # 1. Standard / AIS-catcher format with to_port / to_starboard and decimetre draught (75 dm = 7.5 m)
+        raw_catcher = {
+            "mmsi": 235123456,
+            "shipname": "PACIFIC EXPLORER",
+            "type_text": "Tanker",
+            "to_bow": 150,
+            "to_stern": 30,
+            "to_port": 15,
+            "to_starboard": 17,
+            "draught": 75,
+            "eta": "12/11 18:00 UTC",
+            "lat": 51.5,
+            "lon": -2.7,
+            "speed": 12.4,
+            "course": 210.5,
+        }
+        res1 = _normalize_single_item(raw_catcher)
+        self.assertIsNotNone(res1)
+        self.assertEqual(res1["ship_length"], 180)
+        self.assertEqual(res1["ship_width"], 32)
+        self.assertEqual(res1["draught"], 7.5)
+        self.assertEqual(res1["eta"], "12/11 18:00 UTC")
+
+        # 2. AISStream ShipStaticData format with Dimension A,B,C,D and MaximumStaticDraught
+        raw_aisstream = {
+            "MessageType": "ShipStaticData",
+            "MetaData": {
+                "MMSI": 235987654,
+                "ShipName": "OCEAN VOYAGER",
+                "time_utc": "2026-11-11T12:00:00Z",
+            },
+            "Message": {
+                "ShipStaticData": {
+                    "Type": 70,
+                    "Dimension": {"A": 100, "B": 20, "C": 12, "D": 14},
+                    "MaximumStaticDraught": 6.8,
+                    "Eta": {"Month": 11, "Day": 12, "Hour": 14, "Minute": 30},
+                    "CallSign": "GXYZ",
+                    "ImoNumber": 9123456,
+                    "Destination": "PORTISHEAD",
+                }
+            },
+        }
+        res2 = _normalize_aisstream_item(raw_aisstream)
+        self.assertIsNotNone(res2)
+        self.assertEqual(res2["ship_length"], 120)
+        self.assertEqual(res2["ship_width"], 26)
+        self.assertEqual(res2["draught"], 6.8)
+        self.assertEqual(res2["eta"], "12/11 14:30 UTC")
+
+    async def test_extended_telemetry_tracking_and_db_persistence(self) -> None:
+        """Verify Tiers 1-3 metrics (beam, draft, avg/min speed, distance, CPA details, entry/exit COG) are captured and saved."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = str(Path(tmpdir) / "test_extended_telemetry.db")
+            db = Database(db_path)
+            await db.connect()
+            try:
+                settings = Settings()
+                settings.geofence_mode = "RADIUS"
+                settings.home_lat = 51.5000
+                settings.home_lon = -2.7000
+                settings.radius_km = 10.0
+                settings.session_timeout_minutes = 15.0
+                settings.moored_sog_threshold_knots = 0.5
+                geofence = Geofence(settings)
+                tracker = TransitTracker(settings, db, geofence)
+
+                mmsi = 235000111
+                # Ping 1: Entry ping
+                msg1 = {
+                    "mmsi": mmsi,
+                    "vessel_name": "TELEMETRY TITAN",
+                    "vessel_type": "Cargo Ship",
+                    "vessel_class": "Class A",
+                    "ship_length": 140,
+                    "ship_width": 24,
+                    "draught": 6.2,
+                    "destination": "AVONMOUTH",
+                    "eta": "11/11 20:00 UTC",
+                    "nav_status_string": "Under way using engine",
+                    "latitude": 51.5200,
+                    "longitude": -2.7100,
+                    "sog": 10.0,
+                    "cog": 180.0,
+                    "heading": 180.0,
+                    "timestamp": datetime(2026, 11, 11, 10, 0, 0, tzinfo=timezone.utc),
+                }
+                status1 = await tracker.process_normalized_message(msg1)
+                self.assertEqual(status1, "entered")
+                session = tracker.active_transits[mmsi]
+                self.assertEqual(session.ship_width, 24)
+                self.assertEqual(session.draught, 6.2)
+                self.assertEqual(session.entry_cog, 180.0)
+                self.assertEqual(session.exit_cog, 180.0)
+                self.assertEqual(session.avg_sog_knots if hasattr(session, "avg_sog_knots") else round(session.sog_sum / session.sog_count, 1), 10.0)
+                self.assertEqual(session.min_underway_sog, 10.0)
+
+                # Ping 2: Moving closer, speed bursts to 14 kn, cog turns slightly
+                msg2 = {
+                    "mmsi": mmsi,
+                    "latitude": 51.5100,
+                    "longitude": -2.7050,
+                    "sog": 14.0,
+                    "cog": 185.0,
+                    "heading": 185.0,
+                    "timestamp": datetime(2026, 11, 11, 10, 5, 0, tzinfo=timezone.utc),
+                }
+                status2 = await tracker.process_normalized_message(msg2)
+                self.assertEqual(status2, "updated")
+                self.assertEqual(session.ping_count, 2)
+                self.assertGreater(session.distance_travelled_km, 0.5)
+                # Average speed: (10 + 14) / 2 = 12.0 kn
+                self.assertEqual(round(session.sog_sum / session.sog_count, 1), 12.0)
+                self.assertEqual(session.min_underway_sog, 10.0)
+                self.assertEqual(session.exit_cog, 185.0)
+
+                # Ping 3: Reaches closest point of approach at 12 kn, turns to 195.0
+                msg3 = {
+                    "mmsi": mmsi,
+                    "latitude": 51.5010,
+                    "longitude": -2.7010,
+                    "sog": 12.0,
+                    "cog": 195.0,
+                    "heading": 195.0,
+                    "timestamp": datetime(2026, 11, 11, 10, 10, 0, tzinfo=timezone.utc),
+                }
+                status3 = await tracker.process_normalized_message(msg3)
+                self.assertEqual(status3, "updated")
+                self.assertEqual(session.ping_count, 3)
+                # Average speed: (10 + 14 + 12) / 3 = 12.0 kn
+                self.assertEqual(round(session.sog_sum / session.sog_count, 1), 12.0)
+                self.assertEqual(session.entry_cog, 180.0)
+                self.assertEqual(session.exit_cog, 195.0)
+                self.assertIsNotNone(session.cpa_time)
+                self.assertEqual(session.cpa_sog, 12.0)
+                self.assertAlmostEqual(session.cpa_lat, 51.5010, places=4)
+
+                # Flush session to SQLite
+                row_id = await tracker._flush_session(session, reason="test_flush")
+                self.assertGreater(row_id, 0)
+
+                # Verify database row contains all Tier 1-3 columns
+                transit_row = await db.get_transit_by_id(row_id)
+                self.assertIsNotNone(transit_row)
+                self.assertEqual(transit_row["ship_width"], 24)
+                self.assertEqual(transit_row["draught"], 6.2)
+                self.assertEqual(transit_row["eta"], "11/11 20:00 UTC")
+                self.assertEqual(transit_row["nav_status_string"], "Under way using engine")
+                self.assertEqual(transit_row["ping_count"], 3)
+                self.assertEqual(transit_row["avg_sog_knots"], 12.0)
+                self.assertEqual(transit_row["min_underway_sog_knots"], 10.0)
+                self.assertGreater(transit_row["distance_travelled_km"], 1.0)
+                self.assertEqual(transit_row["cpa_sog"], 12.0)
+                self.assertEqual(transit_row["entry_cog"], 180.0)
+                self.assertEqual(transit_row["exit_cog"], 195.0)
+                self.assertIsNotNone(transit_row["cpa_time"])
+
+                # Verify get_latest_transit_by_mmsi includes ship_width and draught
+                latest = await db.get_latest_transit_by_mmsi(session.mmsi)
+                self.assertIsNotNone(latest)
+                self.assertEqual(latest["ship_width"], 24)
+                self.assertEqual(latest["draught"], 6.2)
+
+                # Verify get_recent_transits includes ship_width and draught
+                recent = await db.get_recent_transits(limit=5)
+                self.assertTrue(len(recent) > 0)
+                self.assertEqual(recent[0]["ship_width"], 24)
+                self.assertEqual(recent[0]["draught"], 6.2)
+
+                # Verify get_daily_report includes ship_width and draught in ships and all_transits
+                dreport = await db.get_daily_report(
+                    now=datetime(2026, 11, 11, 10, 15, 0, tzinfo=timezone.utc)
+                )
+                self.assertTrue(len(dreport["ships"]) > 0)
+                self.assertEqual(dreport["ships"][0]["ship_width"], 24)
+                self.assertEqual(dreport["ships"][0]["draught"], 6.2)
+                self.assertTrue(len(dreport["all_transits"]) > 0)
+                self.assertEqual(dreport["all_transits"][0]["ship_width"], 24)
+                self.assertEqual(dreport["all_transits"][0]["draught"], 6.2)
+            finally:
+                await db.close()
+
+    async def test_simulator_spawn_and_seed_history_telemetry(self) -> None:
+        """Verify simulator spawn and seed_history populate all Tier 1-3 fields with realistic values."""
+        try:
+            from app.main import create_app
+        except ImportError:
+            self.skipTest("fastapi is not installed in bare host environment")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = str(Path(tmpdir) / "sim_test.db")
+            cfg = Settings(db_path=db_path, enable_debug=True, home_lat=51.45, home_lon=-2.6)
+            app = create_app(custom_settings=cfg, photos_dir=str(Path(tmpdir) / "photos"))
+            transport = ASGITransport(app=app)
+            async with AsyncClient(transport=transport, base_url="http://test") as client:
+                # 1. Test Seed History
+                seed_resp = await client.post("/api/debug/action", json={"action": "seed_history"})
+                self.assertEqual(seed_resp.status_code, 200)
+                seed_data = seed_resp.json()
+                self.assertEqual(seed_data["status"], "ok")
+                self.assertEqual(seed_data["inserted"], 25)
+
+                db: Database = app.state.db
+                transits = await db.get_recent_transits(limit=50)
+                self.assertEqual(len(transits), 25)
+
+                for t in transits:
+                    # Tier 1 fields
+                    self.assertIsNotNone(t["ship_width"], f"ship_width is None for {t['vessel_name']}")
+                    self.assertGreaterEqual(t["ship_width"], 4)
+                    self.assertLessEqual(t["ship_width"], 70)
+
+                    self.assertIsNotNone(t["draught"], f"draught is None for {t['vessel_name']}")
+                    self.assertGreaterEqual(t["draught"], 1.0)
+                    self.assertLessEqual(t["draught"], 20.0)
+
+                    self.assertIsNotNone(t["call_sign"])
+                    self.assertTrue(len(t["call_sign"]) >= 3)
+
+                    self.assertIsNotNone(t["destination"])
+                    self.assertIsNotNone(t["eta"])
+
+                    # Tier 2 fields
+                    self.assertIn(t["nav_status_string"], ("Under way using engine", "Moored", "At anchor"))
+                    self.assertGreaterEqual(t["ping_count"], 4)
+                    self.assertGreater(t["avg_sog_knots"], 0.0)
+                    self.assertLessEqual(t["avg_sog_knots"], t["max_sog_knots"] + 0.1)
+                    if t["was_moored"]:
+                        self.assertEqual(t["nav_status_string"], "Moored")
+                    else:
+                        self.assertIsNotNone(t["min_underway_sog_knots"])
+                        self.assertLessEqual(t["min_underway_sog_knots"], t["avg_sog_knots"])
+
+                    self.assertGreater(t["distance_travelled_km"], 0.1)
+
+                    # Tier 3 fields
+                    self.assertIsNotNone(t["cpa_time"])
+                    self.assertIsNotNone(t["cpa_lat"])
+                    self.assertIsNotNone(t["cpa_lon"])
+                    self.assertIsNotNone(t["cpa_sog"])
+                    self.assertIsNotNone(t["entry_cog"])
+                    self.assertIsNotNone(t["exit_cog"])
+                    self.assertIsNotNone(t["heading"])
+                    self.assertIsNotNone(t["cog"])
+                    self.assertIsNotNone(t["track_json"])
+
+                    # Verify track_json parses into valid points
+                    track = json.loads(t["track_json"])
+                    self.assertGreaterEqual(len(track), 4)
+
+                # 2. Test Vessel Spawn
+                spawn_resp = await client.post(
+                    "/api/debug/action",
+                    json={"action": "spawn", "count": 1, "preset": "fast"}
+                )
+                self.assertEqual(spawn_resp.status_code, 200)
+                spawn_data = spawn_resp.json()
+                self.assertEqual(spawn_data["status"], "ok")
+
+                tracker: TransitTracker = app.state.tracker
+                self.assertEqual(len(tracker.active_transits), 1)
+                active_session = list(tracker.active_transits.values())[0]
+
+                self.assertIsNotNone(active_session.ship_width)
+                self.assertIsNotNone(active_session.draught)
+                self.assertIsNotNone(active_session.call_sign)
+                self.assertIsNotNone(active_session.eta)
+                self.assertIsNotNone(active_session.entry_cog)
+                self.assertIsNotNone(active_session.exit_cog)
+                self.assertGreater(active_session.distance_travelled_km, 0.0)
+                self.assertGreater(active_session.ping_count, 1)
+
+                # Fast-forward active session
+                initial_dist = active_session.distance_travelled_km
+                ff_resp = await client.post("/api/debug/action", json={"action": "fast_forward", "minutes": 10})
+                self.assertEqual(ff_resp.status_code, 200)
+                self.assertGreater(active_session.distance_travelled_km, initial_dist)
+
+                # Flush active session to SQLite
+                flush_resp = await client.post("/api/debug/action", json={"action": "flush_active"})
+                self.assertEqual(flush_resp.status_code, 200)
+
+                flushed_row = await db.get_transit_by_id(active_session.db_id)
+                self.assertIsNotNone(flushed_row)
+                self.assertEqual(flushed_row["ship_width"], active_session.ship_width)
+                self.assertEqual(flushed_row["draught"], active_session.draught)
+                self.assertEqual(flushed_row["call_sign"], active_session.call_sign)
+                self.assertEqual(flushed_row["eta"], active_session.eta)
+                self.assertGreater(flushed_row["distance_travelled_km"], initial_dist)
+                self.assertEqual(flushed_row["is_active"], 0)
 
 
 if __name__ == "__main__":

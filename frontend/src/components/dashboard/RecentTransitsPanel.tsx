@@ -23,6 +23,7 @@ import {
   formatShortTime,
   formatVesselName,
   formatVesselType,
+  parseHeading,
 } from "@/lib/formatters";
 import { apiUrl, resolvePhotoUrl } from "@/lib/api";
 import type { CompletedTransit, LiveVessel, RecentTransitsResponse } from "@/types/shipsy";
@@ -104,8 +105,8 @@ export const RecentTransitsPanel: React.FC<RecentTransitsPanelProps> = ({
       latitude: 0,
       longitude: 0,
       sog: t.is_live ? t.max_sog_knots : null,
-      cog: null,
-      heading: null,
+      cog: t.cog ?? null,
+      heading: t.heading ?? null,
       nav_status_string: t.is_live ? (t.was_moored ? "Moored" : "Under way") : "",
       icon: "mdi:ferry",
       first_seen: t.start_time,
@@ -121,7 +122,10 @@ export const RecentTransitsPanel: React.FC<RecentTransitsPanelProps> = ({
       ping_count: 1,
       destination: t.destination,
       imo_number: t.imo_number,
+      call_sign: t.call_sign,
       ship_length: t.ship_length,
+      ship_width: t.ship_width,
+      draught: t.draught,
       total_transits: t.total_transits || 1,
       is_live: Boolean(t.is_live),
       photo_urls:
@@ -279,7 +283,7 @@ export const RecentTransitsPanel: React.FC<RecentTransitsPanelProps> = ({
                           {formatVesselName(t.vessel_name)}
                         </div>
                         <div className="font-mono text-[10px] text-muted-foreground">
-                          MMSI {String(t.mmsi).trim()} • {t.ship_length ? `${t.ship_length}m • ` : ""}
+                          MMSI {String(t.mmsi).trim()} • {t.ship_length ? `${t.ship_length}m` : ""}{t.ship_width ? ` × ${t.ship_width}m` : ""}{t.ship_length || t.ship_width ? " • " : ""}
                           {formatVesselType(t.vessel_type)}
                         </div>
                       </div>
@@ -294,7 +298,7 @@ export const RecentTransitsPanel: React.FC<RecentTransitsPanelProps> = ({
                       )}
                     </div>
 
-                    <div className="grid grid-cols-3 gap-2 rounded-md border border-border/60 bg-card/60 p-2 font-mono text-[11px]">
+                    <div className="grid grid-cols-2 gap-2 rounded-md border border-border/60 bg-card/60 p-2 font-mono text-[11px]">
                       <div>
                         <div className="text-[9px] uppercase text-muted-foreground">
                           Duration
@@ -302,6 +306,52 @@ export const RecentTransitsPanel: React.FC<RecentTransitsPanelProps> = ({
                         <div className="font-semibold text-foreground">
                           {formatDuration(t.duration_seconds)}
                         </div>
+                      </div>
+                      <div>
+                        <div className="text-[9px] uppercase text-muted-foreground">
+                          Heading
+                        </div>
+                        {(() => {
+                          const hInfo = parseHeading(t.heading, t.cog);
+                          if (!hInfo) {
+                            return <div className="font-semibold text-foreground">—</div>;
+                          }
+                          if (hInfo.isPrioritised && hInfo.relativeLabel) {
+                            return (
+                              <>
+                                <div className="font-semibold text-foreground leading-tight truncate">
+                                  {hInfo.relativeLabel}
+                                </div>
+                                <div className="font-mono text-[10px] text-muted-foreground mt-0.5 truncate">
+                                  {hInfo.cardinal} ({hInfo.degrees}°)
+                                </div>
+                              </>
+                            );
+                          }
+                          if (hInfo.relativeEnabled && hInfo.relativeLabel) {
+                            return (
+                              <>
+                                <div className="font-semibold text-foreground leading-tight truncate">
+                                  {hInfo.cardinal}{" "}
+                                  <span className="text-[9px] font-normal text-muted-foreground">
+                                    ({hInfo.degrees}°)
+                                  </span>
+                                </div>
+                                <div className="font-mono text-[10px] text-muted-foreground mt-0.5 truncate">
+                                  {hInfo.relativeLabel}
+                                </div>
+                              </>
+                            );
+                          }
+                          return (
+                            <div className="font-semibold text-foreground leading-tight truncate">
+                              {hInfo.cardinal}{" "}
+                              <span className="text-[9px] font-normal text-muted-foreground">
+                                ({hInfo.degrees}°)
+                              </span>
+                            </div>
+                          );
+                        })()}
                       </div>
                       <div>
                         <div className="text-[9px] uppercase text-muted-foreground">
