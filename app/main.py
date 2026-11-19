@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import base64
 from contextlib import asynccontextmanager
+import copy
 from datetime import datetime, timedelta, timezone
 import hmac
 import json
@@ -67,7 +68,7 @@ _SAMPLE_FLEET: list[dict[str, Any]] = [
 def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data/photos") -> FastAPI:
     """Create and configure the Shipsy FastAPI application."""
     settings = custom_settings or Settings()
-    base_settings = custom_settings
+    base_settings = copy.deepcopy(custom_settings) if custom_settings is not None else None
     logging.basicConfig(
         level=getattr(logging, settings.log_level.upper(), logging.INFO),
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",

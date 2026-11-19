@@ -2752,15 +2752,20 @@ class TestShipsyCore(unittest.IsolatedAsyncioTestCase):
         ]
 
         with tempfile.TemporaryDirectory() as tmpdir:
+            from httpx import ASGITransport, AsyncClient
             db_path = str(Path(tmpdir) / "test.db")
-            app = create_app(
+            cfg = Settings(
                 db_path=db_path,
-                INGEST_MODE="SIMULATOR",
-                HOME_LAT=51.0500,
-                HOME_LON=1.5000,
+                ingest_mode="NONE",
+                mqtt_host="disabled",
+                home_lat=51.0500,
+                home_lon=1.5000,
             )
+            app = create_app(custom_settings=cfg, photos_dir=str(Path(tmpdir) / "photos"))
             transport = ASGITransport(app=app)
-            async with AsyncClient(transport=transport, base_url="http://test") as client:
+            async with app.router.lifespan_context(app), AsyncClient(
+                transport=transport, base_url="http://test"
+            ) as client:
                 with patch("app.geocoding._nominatim_search_sync", return_value=[{
                     "display_name": "Dover, Dover District, Kent, England, United Kingdom",
                     "name": "Dover",
@@ -3886,11 +3891,21 @@ class TestShipsyCore(unittest.IsolatedAsyncioTestCase):
             self.skipTest("fastapi is not installed in bare host environment")
 
         with tempfile.TemporaryDirectory() as tmpdir:
+            from httpx import ASGITransport, AsyncClient
             db_path = str(Path(tmpdir) / "sim_test.db")
-            cfg = Settings(db_path=db_path, enable_debug=True, home_lat=51.45, home_lon=-2.6)
+            cfg = Settings(
+                db_path=db_path,
+                ingest_mode="NONE",
+                mqtt_host="disabled",
+                enable_debug=True,
+                home_lat=51.45,
+                home_lon=-2.6,
+            )
             app = create_app(custom_settings=cfg, photos_dir=str(Path(tmpdir) / "photos"))
             transport = ASGITransport(app=app)
-            async with AsyncClient(transport=transport, base_url="http://test") as client:
+            async with app.router.lifespan_context(app), AsyncClient(
+                transport=transport, base_url="http://test"
+            ) as client:
                 # 1. Test Seed History
                 seed_resp = await client.post("/api/debug/action", json={"action": "seed_history"})
                 self.assertEqual(seed_resp.status_code, 200)
@@ -4189,12 +4204,11 @@ class SecurityAndAccessControlTests(unittest.IsolatedAsyncioTestCase):
                 mqtt_host="disabled",
             )
             app = create_app(custom_settings=cfg, photos_dir=str(Path(tmpdir) / "photos"))
-            async with httpx.AsyncClient(
-                transport=httpx.ASGITransport(app=app),
-                base_url="http://test",
-            ) as client:
-                await app.router.startup()
-                try:
+            async with app.router.lifespan_context(app):
+                async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=app),
+                    base_url="http://test",
+                ) as client:
                     auth_res = await client.get("/api/auth/status")
                     self.assertEqual(auth_res.status_code, 200)
                     self.assertFalse(auth_res.json()["auth_required"])
@@ -4205,8 +4219,6 @@ class SecurityAndAccessControlTests(unittest.IsolatedAsyncioTestCase):
 
                     ingest_res = await client.post("/api/ingest", json={})
                     self.assertEqual(ingest_res.status_code, 200)
-                finally:
-                    await app.router.shutdown()
 
     async def test_protected_mode_gates_admin_and_ingest_routes(self) -> None:
         import httpx
@@ -4221,12 +4233,11 @@ class SecurityAndAccessControlTests(unittest.IsolatedAsyncioTestCase):
                 ingest_token="super-secret-ingest",
             )
             app = create_app(custom_settings=cfg, photos_dir=str(Path(tmpdir) / "photos"))
-            async with httpx.AsyncClient(
-                transport=httpx.ASGITransport(app=app),
-                base_url="http://test",
-            ) as client:
-                await app.router.startup()
-                try:
+            async with app.router.lifespan_context(app):
+                async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=app),
+                    base_url="http://test",
+                ) as client:
                     # Public endpoints remain accessible
                     health_res = await client.get("/api/health")
                     self.assertEqual(health_res.status_code, 200)
@@ -4283,8 +4294,6 @@ class SecurityAndAccessControlTests(unittest.IsolatedAsyncioTestCase):
                         ).status_code,
                         200,
                     )
-                finally:
-                    await app.router.shutdown()
 
     async def test_ssrf_guard_blocks_metadata_and_non_http_schemes(self) -> None:
         from app.ingestor import test_aiscatcher_connection
