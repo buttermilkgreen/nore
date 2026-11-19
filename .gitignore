@@ -8,14 +8,19 @@ __pycache__/
 .venv/
 venv/
 env/
-.changes/
 
 # Local environment & SQLite data
-.env
+.env*
+!.env.example
 data/
 *.db
 *.db-shm
 *.db-wal
+
+# Local agent & workflow docs
+.changes/
+AGENTS.md
+ARCHITECTURE.md
 
 
 # Local HA reference folder (optional: remove this line if you want reference/ in the repo)
