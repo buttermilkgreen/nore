@@ -74,7 +74,8 @@ export interface LastPassingShip {
 
 export interface GeofenceInfo {
   mode: string;
-  effective_mode: string;
+  effective_mode?: string;
+  has_home_location?: boolean;
   label: string;
   home_address?: string | null;
   home_lat: number;
@@ -100,6 +101,8 @@ export interface GeocodeResult {
 
 export interface IngestionStatus {
   mode: string;
+  source_preset?: string;
+  stale_feed_minutes?: number;
   status: string;
   details: string;
   total_messages_received: number;
@@ -630,11 +633,32 @@ export interface SettingsResponse {
     db_path: string;
   };
   config: {
+    ingest_source_preset?: string;
+    effective_ingest_source_preset?: "NONE" | "AISCATCHER" | "HOME_ASSISTANT" | "MQTT" | "STREAM";
+    ingest_mode: string;
+    aiscatcher_url?: string | null;
+    local_ip?: string | null;
+    mqtt_host?: string;
+    mqtt_port?: number;
+    mqtt_username?: string | null;
+    mqtt_password?: string | null;
+    has_mqtt_password?: boolean;
+    mqtt_topic?: string;
+    mqtt_tls?: boolean;
+    udp_port?: number | null;
+    effective_udp_port?: number;
+    tcp_host?: string | null;
+    effective_tcp_host?: string;
+    tcp_port?: number | null;
+    effective_tcp_port?: number;
+    ingestor_status?: string;
+    ingestor_details?: string;
+    total_messages_received?: number;
     geofence_mode: string;
     effective_geofence_mode: string;
     home_address?: string | null;
-    home_lat: number;
-    home_lon: number;
+    home_lat: number | null;
+    home_lon: number | null;
     radius_km: number;
     lat_min: number | null;
     lat_max: number | null;
@@ -645,10 +669,10 @@ export interface SettingsResponse {
     moored_time_threshold_minutes?: number;
     include_class_b: boolean;
     session_timeout_minutes: number;
+    stale_feed_minutes?: number;
     vessel_watchlist: string;
     vessel_blacklist?: string;
     timezone?: string;
-    ingest_mode: string;
     enable_debug: boolean;
     enable_wrapped?: boolean;
     tides_enabled?: boolean;
@@ -659,19 +683,39 @@ export interface SettingsResponse {
     tide_datum?: string;
     tide_unit?: string;
     ukho_api_key?: string | null;
+    has_ukho_api_key?: boolean;
     worldtides_api_key?: string | null;
+    has_worldtides_api_key?: boolean;
   };
   system: {
     version: string;
     geofence: GeofenceInfo;
     session_timeout_minutes: number;
+    stale_feed_minutes?: number;
     moored_sog_threshold_knots: number;
     moored_time_threshold_minutes?: number;
     include_class_b: boolean;
     vessel_watchlist?: string;
     vessel_blacklist?: string;
     timezone?: string;
+    ingest_source_preset?: string;
+    effective_ingest_source_preset?: "NONE" | "AISCATCHER" | "HOME_ASSISTANT" | "MQTT" | "STREAM";
     ingest_mode: string;
+    mqtt_host?: string;
+    mqtt_port?: number;
+    mqtt_username?: string | null;
+    has_mqtt_password?: boolean;
+    mqtt_topic?: string;
+    mqtt_tls?: boolean;
+    udp_port?: number | null;
+    effective_udp_port?: number;
+    tcp_host?: string | null;
+    effective_tcp_host?: string;
+    tcp_port?: number | null;
+    effective_tcp_port?: number;
+    ingestor_status?: string;
+    ingestor_details?: string;
+    total_messages_received?: number;
     enable_debug: boolean;
     enable_wrapped?: boolean;
     tides_enabled?: boolean;
@@ -681,8 +725,8 @@ export interface SettingsResponse {
     tide_time_offset_min?: number;
     tide_datum?: string;
     tide_unit?: string;
-    ukho_api_key?: string | null;
-    worldtides_api_key?: string | null;
+    has_ukho_api_key?: boolean;
+    has_worldtides_api_key?: boolean;
   };
 }
 
@@ -725,8 +769,9 @@ export interface TideExtreme {
 
 export interface TideData {
   enabled?: boolean;
+  location_configured?: boolean;
   station_id?: string | null;
-  station_name: string;
+  station_name: string | null;
   source: string;
   source_label?: string;
   verification_url?: string | null;

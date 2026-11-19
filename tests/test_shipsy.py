@@ -1440,6 +1440,33 @@ class TestShipsyCore(unittest.IsolatedAsyncioTestCase):
                 if db._conn:
                     await db.close()
 
+    async def test_geofence_mode_none_persistence(self) -> None:
+        """Verify geofence_mode='NONE' persists across DB reconnect and Settings.apply_overrides."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = str(Path(tmpdir) / "test_geofence_none.db")
+            db = Database(db_path)
+            await db.connect()
+            try:
+                res = await db.update_system_settings({"geofence_mode": "NONE"})
+                self.assertEqual(res["geofence_mode"], "NONE")
+                await db.close()
+
+                db2 = Database(db_path)
+                await db2.connect()
+                try:
+                    reloaded = await db2.get_system_settings()
+                    self.assertEqual(reloaded["geofence_mode"], "NONE")
+
+                    cfg = Settings(geofence_mode="AUTO")
+                    cfg.apply_overrides(reloaded)
+                    self.assertEqual(cfg.geofence_mode, "NONE")
+                    self.assertEqual(cfg.effective_geofence_mode, "NONE")
+                finally:
+                    await db2.close()
+            finally:
+                if db._conn:
+                    await db.close()
+
     async def test_database_stats(self) -> None:
         """Verify get_database_stats reports transit counts and human-readable file size."""
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -1672,6 +1699,102 @@ class TestShipsyCore(unittest.IsolatedAsyncioTestCase):
                 cl_resp = await get_changelog()
                 self.assertEqual(cl_resp.status_code, 200)
                 self.assertIn("# Changelog", cl_resp.body.decode("utf-8"))
+            finally:
+                await app.state.db.close()
+
+    async def test_api_settings_masks_credentials_and_api_keys(self) -> None:
+        """Verify GET/POST/reset /api/settings mask secrets and preserve them on masked round-trip."""
+        try:
+            from app.main import create_app
+        except ImportError:
+            self.skipTest("fastapi is not installed in bare host environment")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = str(Path(tmpdir) / "mask_test.db")
+            photos_dir = str(Path(tmpdir) / "photos")
+            custom_settings = Settings(
+                DB_PATH=db_path,
+                GEOFENCE_MODE="RADIUS",
+                HOME_LAT=51.05,
+                HOME_LON=1.50,
+                MQTT_PASSWORD="super-secret-mqtt",
+                UKHO_API_KEY="ukho-secret-123",
+                WORLDTIDES_API_KEY="wt-secret-456",
+            )
+            app = create_app(custom_settings=custom_settings, photos_dir=photos_dir)
+
+            get_settings = None
+            post_settings = None
+            post_reset = None
+            for route in app.routes:
+                path = getattr(route, "path", None)
+                methods = getattr(route, "methods", set())
+                if path == "/api/settings":
+                    if "GET" in methods:
+                        get_settings = route.endpoint
+                    if "POST" in methods:
+                        post_settings = route.endpoint
+                elif path == "/api/settings/reset" and "POST" in methods:
+                    post_reset = route.endpoint
+
+            self.assertIsNotNone(get_settings)
+            self.assertIsNotNone(post_settings)
+            self.assertIsNotNone(post_reset)
+
+            await app.state.db.connect()
+            try:
+                # 1. GET /api/settings masks all credentials & API keys
+                res = await get_settings()
+                for key in ("mqtt_password", "ukho_api_key", "worldtides_api_key"):
+                    self.assertEqual(res["config"][key], "••••••••")
+                    self.assertNotIn(key, res["system"])
+                self.assertTrue(res["config"]["has_mqtt_password"])
+                self.assertTrue(res["config"]["has_ukho_api_key"])
+                self.assertTrue(res["config"]["has_worldtides_api_key"])
+                self.assertTrue(res["system"]["has_mqtt_password"])
+                self.assertTrue(res["system"]["has_ukho_api_key"])
+                self.assertTrue(res["system"]["has_worldtides_api_key"])
+
+                class FakeRequest:
+                    def __init__(self, body: dict[str, object]) -> None:
+                        self._body = body
+
+                    async def json(self) -> dict[str, object]:
+                        return self._body
+
+                # 2. Submitting masked placeholders preserves existing secrets
+                post_res = await post_settings(FakeRequest({
+                    "mqtt_password": "••••••••",
+                    "ukho_api_key": "••••••••",
+                    "worldtides_api_key": "••••••••",
+                    "include_class_b": False,
+                }))
+                self.assertEqual(app.state.settings.mqtt_password, "super-secret-mqtt")
+                self.assertEqual(app.state.settings.ukho_api_key, "ukho-secret-123")
+                self.assertEqual(app.state.settings.worldtides_api_key, "wt-secret-456")
+                self.assertEqual(post_res["config"]["ukho_api_key"], "••••••••")
+                self.assertEqual(post_res["config"]["worldtides_api_key"], "••••••••")
+
+                # 3. Updating one key and clearing another works, and response remains masked
+                update_res = await post_settings(FakeRequest({
+                    "ukho_api_key": "new-ukho-key",
+                    "worldtides_api_key": "",
+                }))
+                self.assertEqual(app.state.settings.ukho_api_key, "new-ukho-key")
+                self.assertIsNone(app.state.settings.worldtides_api_key)
+                self.assertEqual(update_res["config"]["ukho_api_key"], "••••••••")
+                self.assertTrue(update_res["config"]["has_ukho_api_key"])
+                self.assertEqual(update_res["config"]["worldtides_api_key"], "")
+                self.assertFalse(update_res["config"]["has_worldtides_api_key"])
+
+                # 4. Resetting restores env defaults and still returns masked values
+                reset_res = await post_reset()
+                self.assertEqual(app.state.settings.ukho_api_key, "ukho-secret-123")
+                self.assertEqual(app.state.settings.worldtides_api_key, "wt-secret-456")
+                self.assertEqual(reset_res["config"]["ukho_api_key"], "••••••••")
+                self.assertEqual(reset_res["config"]["worldtides_api_key"], "••••••••")
+                self.assertNotIn("ukho_api_key", reset_res["system"])
+                self.assertNotIn("worldtides_api_key", reset_res["system"])
             finally:
                 await app.state.db.close()
 
@@ -1941,6 +2064,55 @@ class TestShipsyCore(unittest.IsolatedAsyncioTestCase):
                 )
                 self.assertAlmostEqual(session.moored_seconds, 360.0)
                 self.assertTrue(session.was_moored)
+            finally:
+                if db._conn:
+                    await db.close()
+
+    async def test_moving_vessel_with_moored_ais_status_does_not_accrue_moored_time(self) -> None:
+        """Verify a moving vessel (sog >= threshold) with AIS nav_status 'Moored' does not accumulate moored time."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            settings = Settings(
+                DB_PATH=str(Path(tmpdir) / "test_moor_mismatch.db"),
+                GEOFENCE_MODE="NONE",
+                MOORED_SOG_THRESHOLD_KNOTS=0.5,
+                MOORED_TIME_THRESHOLD_MINUTES=0.0,
+            )
+            db = Database(settings.db_path)
+            await db.connect()
+            try:
+                geofence = Geofence(settings)
+                tracker = TransitTracker(settings, db, geofence)
+
+                t0 = datetime(2026, 4, 1, 12, 0, 0, tzinfo=timezone.utc)
+                await tracker.process_normalized_message(
+                    {
+                        "mmsi": 235777889,
+                        "vessel_name": "STALE STATUS",
+                        "latitude": 51.05,
+                        "longitude": 1.50,
+                        "sog": 12.4,
+                        "nav_status_string": "Moored",
+                        "timestamp": t0,
+                    }
+                )
+                session = tracker.active_transits[235777889]
+                self.assertFalse(session.was_moored)
+                self.assertEqual(session.moored_seconds, 0.0)
+
+                t1 = t0 + timedelta(minutes=10)
+                await tracker.process_normalized_message(
+                    {
+                        "mmsi": 235777889,
+                        "latitude": 51.06,
+                        "longitude": 1.51,
+                        "sog": 11.8,
+                        "nav_status_string": "Moored",
+                        "timestamp": t1,
+                    }
+                )
+                self.assertFalse(session.was_moored)
+                self.assertEqual(session.moored_seconds, 0.0)
+                self.assertEqual(session.nav_status_string, "Moored")
             finally:
                 if db._conn:
                     await db.close()
@@ -2315,6 +2487,15 @@ class TestShipsyCore(unittest.IsolatedAsyncioTestCase):
         offset_info = tm.calculate_time_offset(lat=51.5125, lon=-2.8053, reference_station_id="0523")
         self.assertEqual(offset_info["offset_min"], -15)
         self.assertIn("Portishead", offset_info["explanation"])
+
+        # Check auto-offset uses provided reference_station instead of falling back to hardcoded list
+        custom_offset = tm.calculate_time_offset(
+            lat=52.4862,
+            lon=-1.8904,
+            reference_station={"id": "0525", "name": "Wellhouse Rock", "lat": 51.6083, "lon": -2.6583},
+        )
+        self.assertEqual(custom_offset["reference_station_name"], "Wellhouse Rock")
+        self.assertIn("Wellhouse Rock", custom_offset["explanation"])
 
         # Check NOAA candidate listing
         us_cands = await tm.list_candidate_stations(lat=40.7128, lon=-74.0060, provider="NOAA")
@@ -2937,7 +3118,7 @@ class TestShipsyCore(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(counts["all_time"], 4)
 
                 # 1. Dry run preview
-                preview = await db.cull_and_merge_duplicates(max_gap_seconds=900.0, dry_run=True)
+                preview = await db.cull_and_merge_duplicates(max_gap_seconds=900.0, dry_run=True, lookback_days=None)
                 self.assertEqual(preview["duplicates_found"], 1)
                 self.assertEqual(preview["total_records_before"], 4)
                 self.assertEqual(preview["total_records_after"], 3)
@@ -2948,7 +3129,7 @@ class TestShipsyCore(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((await db.get_counts())["all_time"], 4)
 
                 # 2. Execute culling
-                result = await db.cull_and_merge_duplicates(max_gap_seconds=900.0, dry_run=False)
+                result = await db.cull_and_merge_duplicates(max_gap_seconds=900.0, dry_run=False, lookback_days=None)
                 self.assertEqual(result["duplicates_found"], 1)
                 self.assertEqual(result["merged_transits"], 1)
 
@@ -3765,6 +3946,193 @@ class TestShipsyCore(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(flushed_row["eta"], active_session.eta)
                 self.assertGreater(flushed_row["distance_travelled_km"], initial_dist)
                 self.assertEqual(flushed_row["is_active"], 0)
+
+    async def test_data_source_settings_and_mqtt_diagnostics(self) -> None:
+        """Verify UI data source settings persistence, password masking, hot-reload, and diagnostic endpoints."""
+        try:
+            from app.main import create_app
+            import httpx
+        except ImportError:
+            self.skipTest("fastapi or httpx is not installed in bare host environment")
+
+        with tempfile.TemporaryDirectory() as td:
+            db_path = Path(td) / "test_datasource.db"
+            photos_dir = Path(td) / "photos"
+            cfg = Settings(db_path=str(db_path), mqtt_host="disabled", ingest_mode="UDP", udp_port=15555)
+            app = create_app(custom_settings=cfg, photos_dir=str(photos_dir))
+
+            async with app.router.lifespan_context(app):
+                client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
+                async with client:
+                    # 1. Initial GET /api/settings reflects initial stream config
+                    res0 = await client.get("/api/settings")
+                    self.assertEqual(res0.status_code, 200)
+                    c0 = res0.json()["config"]
+                    self.assertEqual(c0["effective_ingest_source_preset"], "AISCATCHER")
+                    self.assertFalse(c0["has_mqtt_password"])
+                    self.assertEqual(c0["mqtt_password"], "")
+
+                    # 2. Save Standalone MQTT broker configuration with password
+                    save_res = await client.post(
+                        "/api/settings",
+                        json={
+                            "ingest_source_preset": "MQTT",
+                            "ingest_mode": "MQTT",
+                            "mqtt_host": "mqtt.internal.lan",
+                            "mqtt_port": 8883,
+                            "mqtt_username": "shipsy_user",
+                            "mqtt_password": "super_secret_password",
+                            "mqtt_topic": "maritime/ais/#",
+                            "mqtt_tls": True,
+                        },
+                    )
+                    self.assertEqual(save_res.status_code, 200)
+                    c1 = save_res.json()["config"]
+                    self.assertEqual(c1["ingest_source_preset"], "MQTT")
+                    self.assertEqual(c1["effective_ingest_source_preset"], "MQTT")
+                    self.assertEqual(c1["mqtt_host"], "mqtt.internal.lan")
+                    self.assertEqual(c1["mqtt_port"], 8883)
+                    self.assertEqual(c1["mqtt_username"], "shipsy_user")
+                    self.assertTrue(c1["has_mqtt_password"])
+                    self.assertEqual(c1["mqtt_password"], "••••••••")
+                    self.assertEqual(c1["mqtt_topic"], "maritime/ais/#")
+                    self.assertTrue(c1["mqtt_tls"])
+                    self.assertEqual(app.state.settings.mqtt_password, "super_secret_password")
+
+                    # 3. Updating other settings with masked password preserves stored password
+                    save_res2 = await client.post(
+                        "/api/settings",
+                        json={
+                            "ingest_source_preset": "HOME_ASSISTANT",
+                            "ingest_mode": "AUTO",
+                            "mqtt_host": "homeassistant.local",
+                            "mqtt_port": 1883,
+                            "mqtt_password": "••••••••",
+                        },
+                    )
+                    self.assertEqual(save_res2.status_code, 200)
+                    self.assertEqual(app.state.settings.mqtt_password, "super_secret_password")
+                    self.assertEqual(save_res2.json()["config"]["effective_ingest_source_preset"], "HOME_ASSISTANT")
+
+                    # 4. Test diagnostic endpoints (graceful failure when host is unreachable)
+                    test_res = await client.post(
+                        "/api/settings/test-mqtt",
+                        json={"mqtt_host": "disabled", "mqtt_port": 1883},
+                    )
+                    self.assertEqual(test_res.status_code, 200)
+                    self.assertFalse(test_res.json()["ok"])
+
+                    disc_res = await client.post(
+                        "/api/settings/discover-mqtt",
+                        json={"mqtt_port": 65534},
+                    )
+                    self.assertEqual(disc_res.status_code, 200)
+                    self.assertIn("found", disc_res.json())
+
+                    # 5. Reset settings restores initial defaults
+                    reset_res = await client.post("/api/settings/reset")
+                    self.assertEqual(reset_res.status_code, 200)
+                    c_reset = reset_res.json()["config"]
+                    self.assertEqual(c_reset["mqtt_host"], "disabled")
+                    self.assertFalse(c_reset["has_mqtt_password"])
+
+    async def test_data_source_config_and_database_roundtrip(self) -> None:
+        """Verify Settings overrides, Database persistence, and IngestionManager reload in stdlib environment."""
+        from app.ingestor import IngestionManager, extract_ais_messages, test_mqtt_connection
+
+        # Verify AIS-catcher /api/ships.json array format parses cleanly
+        ships_payload = json.dumps({
+            "count": 1,
+            "ships": [
+                {
+                    "mmsi": 235081100,
+                    "shipname": "SEVERN SPIRIT",
+                    "lat": 51.05,
+                    "lon": 1.50,
+                    "speed": 12.4,
+                    "course": 90.0,
+                }
+            ],
+        })
+        parsed = extract_ais_messages(ships_payload)
+        self.assertEqual(len(parsed), 1)
+        self.assertEqual(parsed[0]["mmsi"], 235081100)
+        self.assertEqual(parsed[0]["vessel_name"], "SEVERN SPIRIT")
+
+        with tempfile.TemporaryDirectory() as td:
+            db_path = Path(td) / "test_ds_stdlib.db"
+            db = Database(str(db_path))
+            await db.connect()
+            try:
+                base_cfg = Settings(db_path=str(db_path), mqtt_host="auto", ingest_mode="AUTO")
+                cfg = Settings(db_path=str(db_path), mqtt_host="auto", ingest_mode="AUTO")
+                self.assertEqual(cfg.effective_ingest_source_preset, "HOME_ASSISTANT")
+
+                fresh_cfg = Settings(db_path=str(db_path))
+                self.assertEqual(fresh_cfg.ingest_source_preset, "NONE")
+                self.assertEqual(fresh_cfg.ingest_mode, "NONE")
+                self.assertEqual(fresh_cfg.effective_ingest_source_preset, "NONE")
+                self.assertFalse(fresh_cfg.has_home_location)
+                self.assertIsNone(fresh_cfg.home_lat)
+                self.assertIsNone(fresh_cfg.home_lon)
+
+                updates = {
+                    "ingest_source_preset": "MQTT",
+                    "ingest_mode": "MQTT",
+                    "mqtt_host": "192.168.1.99",
+                    "mqtt_port": 8883,
+                    "mqtt_username": "broker_user",
+                    "mqtt_password": "secret_value",
+                    "mqtt_topic": "custom/ais/#",
+                    "mqtt_tls": True,
+                    "udp_port": 10110,
+                    "tcp_host": "127.0.0.1",
+                    "tcp_port": 5057,
+                }
+                await db.update_system_settings(updates)
+                saved = await db.get_system_settings()
+                self.assertEqual(saved["ingest_source_preset"], "MQTT")
+                self.assertEqual(saved["mqtt_host"], "192.168.1.99")
+                self.assertEqual(saved["mqtt_port"], 8883)
+                self.assertTrue(saved["mqtt_tls"])
+                self.assertEqual(saved["udp_port"], 10110)
+
+                cfg.apply_overrides(saved)
+                self.assertEqual(cfg.effective_ingest_source_preset, "MQTT")
+                self.assertEqual(cfg.mqtt_host, "192.168.1.99")
+                self.assertEqual(cfg.mqtt_port, 8883)
+                self.assertEqual(cfg.mqtt_username, "broker_user")
+                self.assertEqual(cfg.mqtt_password, "secret_value")
+                self.assertEqual(cfg.mqtt_topics, ["custom/ais/#"])
+                self.assertTrue(cfg.mqtt_tls)
+                self.assertEqual(cfg.effective_udp_port, 10110)
+                self.assertEqual(cfg.effective_tcp_port, 5057)
+
+                # Test IngestionManager.reload()
+                geofence = Geofence(cfg)
+                tracker = TransitTracker(cfg, geofence, db)
+                ingestor = IngestionManager(
+                    Settings(db_path=str(db_path), mqtt_host="disabled", ingest_mode="UDP", udp_port=0),
+                    tracker,
+                )
+                await ingestor.start()
+                await ingestor.reload(
+                    Settings(db_path=str(db_path), mqtt_host="disabled", ingest_mode="UDP", udp_port=0)
+                )
+                await ingestor.stop()
+
+                # Test test_mqtt_connection diagnostic on disabled host
+                diag = await test_mqtt_connection(host="disabled", port=1883)
+                self.assertFalse(diag["ok"])
+
+                # Test reset_system_settings and reset_to_defaults
+                await db.reset_system_settings()
+                cfg.reset_to_defaults(base_settings=base_cfg)
+                self.assertEqual(cfg.mqtt_host, "auto")
+                self.assertEqual(cfg.effective_ingest_source_preset, "HOME_ASSISTANT")
+                self.assertFalse(cfg.mqtt_tls)
+            finally:
+                await db.close()
 
 
 if __name__ == "__main__":

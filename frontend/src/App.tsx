@@ -62,6 +62,7 @@ export function App() {
   const [wrappedOpen, setWrappedOpen] = useState(false);
   const [wrappedSimulate, setWrappedSimulate] = useState(false);
   const [inspectedVessel, setInspectedVessel] = useState<LiveVessel | null>(null);
+  const [requestedSettingsSection, setRequestedSettingsSection] = useState<string | null>(null);
   const [dashboardLayout, setDashboardLayout] = useState<DashboardTableConfig[]>(() => {
     return loadInitialDashboardLayout();
   });
@@ -376,7 +377,14 @@ export function App() {
       <main className="mx-auto max-w-[1400px] w-full min-w-0 max-w-full space-y-6 px-3 pt-4 sm:px-6 sm:pt-6">
         {activeView === "dashboard" ? (
           <>
-            <LiveVesselsPanel live={live} onSelectVessel={handleOpenVessel} />
+            <LiveVesselsPanel
+              live={live}
+              onSelectVessel={handleOpenVessel}
+              onConfigureTrackingArea={() => {
+                setRequestedSettingsSection("geofence");
+                handleNavigate("settings");
+              }}
+            />
 
             <MetricsGrid counts={counts} tides={tides} />
 
@@ -391,6 +399,9 @@ export function App() {
           <Suspense fallback={<div className="h-96 w-full animate-pulse rounded-xl border border-border bg-card" />}>
             <SettingsView
               settingsData={settingsData}
+              ingestion={live?.ingestion}
+              requestedSection={requestedSettingsSection}
+              onRequestedSectionHandled={() => setRequestedSettingsSection(null)}
               onRefresh={() => {
                 refreshAll();
                 refreshSettings();

@@ -1,13 +1,12 @@
 import React, { useEffect, useState, useRef } from "react";
 import { Ship, Settings, Radio, Sun, Moon } from "lucide-react";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Popover,
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
-import { formatShortTime } from "@/lib/formatters";
+import { formatRelativeTime, formatShortTime } from "@/lib/formatters";
 import { resolvePhotoUrl } from "@/lib/api";
 import type {
   IngestionStatus,
@@ -27,10 +26,29 @@ interface HeaderProps {
   onOpenWrapped: () => void;
 }
 
+function getFriendlySourceLabel(ingestion?: IngestionStatus | null): string {
+  const preset = (ingestion?.source_preset || "").toUpperCase();
+  if (preset === "NONE") return "Select a source in settings";
+  if (preset === "AISCATCHER") return "AIS-catcher";
+  if (preset === "HOME_ASSISTANT") return "Home Assistant Broker";
+  if (preset === "MQTT") return "MQTT Broker";
+  if (preset === "STREAM") return "AISStream";
+
+  const mode = (ingestion?.mode || "").toUpperCase();
+  if (mode === "NONE") return "Select a source in settings";
+  if (["AISCATCHER_HTTP", "UDP", "TCP", "TCP_LISTEN", "TCP_CONNECT"].includes(mode)) {
+    return "AIS-catcher";
+  }
+  if (["MQTT", "MOSQUITTO"].includes(mode)) {
+    return "MQTT Broker";
+  }
+  return "AIS Receiver";
+}
+
 export const Header: React.FC<HeaderProps> = ({
   ingestion,
   counts,
-  wsStatus,
+  wsStatus: _wsStatus,
   activeView,
   theme,
   onToggleTheme,
@@ -41,6 +59,7 @@ export const Header: React.FC<HeaderProps> = ({
   const [imgError, setImgError] = useState(false);
   const [retryCount, setRetryCount] = useState(0);
   const [cacheBuster, setCacheBuster] = useState(0);
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const retryTimeoutRef = useRef<number | null>(null);
 
   const sp = counts?.story_preview;
@@ -94,8 +113,41 @@ export const Header: React.FC<HeaderProps> = ({
     !hasLive && lastViewed && latestTime && lastViewed >= latestTime
   );
 
+  useEffect(() => {
+    const id = window.setInterval(() => setNowMs(Date.now()), 30_000);
+    return () => window.clearInterval(id);
+  }, []);
+
   const msgCount = Number(ingestion?.total_messages_received || 0);
-  const isReceiving = msgCount > 0;
+  const staleMinutes = ingestion?.stale_feed_minutes ?? 60;
+  const lastMessageMs = ingestion?.last_message_time
+    ? new Date(ingestion.last_message_time).getTime()
+    : null;
+  const isStale = Boolean(
+    staleMinutes > 0 &&
+      lastMessageMs !== null &&
+      !Number.isNaN(lastMessageMs) &&
+      nowMs - lastMessageMs > staleMinutes * 60_000
+  );
+  const isReceiving = msgCount > 0 && !isStale;
+  const hasNoSource =
+    !isReceiving &&
+    ((ingestion?.source_preset || "").toUpperCase() === "NONE" ||
+      (!ingestion?.source_preset && (ingestion?.mode || "").toUpperCase() === "NONE"));
+  const sourceLabel = getFriendlySourceLabel(ingestion);
+  const lastPacketRelative = ingestion?.last_message_time
+    ? formatRelativeTime(ingestion.last_message_time)
+    : "None yet";
+  const lastPacketExact = ingestion?.last_message_time
+    ? formatShortTime(ingestion.last_message_time)
+    : undefined;
+  const statusLabel = isReceiving
+    ? "Receiving AIS Data"
+    : hasNoSource
+      ? "No Source Selected"
+      : isStale
+        ? "No Recent Packets"
+        : "Waiting for AIS Data";
 
   return (
     <header className="sticky top-0 z-30 w-full max-w-full overflow-x-hidden border-b border-border/80 bg-background/85 backdrop-blur-md">
@@ -194,13 +246,17 @@ export const Header: React.FC<HeaderProps> = ({
             </div>
           </button>
 
-          {/* 1. Ingest Status: Only the green pulsing dot. No text. */}
+          {/* 1. Ingest Status: Only the status dot. No text. */}
           <Popover>
             <PopoverTrigger asChild>
               <button
                 type="button"
-                title={`AIS Data Status: ${isReceiving ? `${msgCount.toLocaleString()} msgs received` : ingestion?.status || "Standby"}`}
-                aria-label="AIS Ingestion Status"
+                title={
+                  isStale
+                    ? `No recent AIS packets — Last packet ${lastPacketRelative}`
+                    : `${statusLabel} (${sourceLabel})`
+                }
+                aria-label="AIS Connection Status"
                 className="flex h-9 w-9 items-center justify-center rounded-lg border border-border bg-card text-muted-foreground shadow-sm transition-colors hover:bg-accent hover:text-foreground focus:outline-none"
               >
                 <span className="relative flex h-2.5 w-2.5">
@@ -209,90 +265,52 @@ export const Header: React.FC<HeaderProps> = ({
                   )}
                   <span
                     className={`relative inline-flex h-2.5 w-2.5 rounded-full ${
-                      isReceiving ? "bg-emerald-500" : "bg-amber-500"
+                      isReceiving
+                        ? "bg-emerald-500"
+                        : hasNoSource
+                          ? "bg-red-500"
+                          : "bg-amber-500"
                     }`}
                   />
                 </span>
               </button>
             </PopoverTrigger>
-            <PopoverContent align="end" className="w-80 p-4">
+            <PopoverContent align="end" className="w-72 p-3.5">
               <div className="space-y-3">
-                <div className="flex items-center justify-between border-b border-border pb-2.5">
-                  <div className="flex items-center gap-2">
-                    <Radio
-                      className={`h-4 w-4 ${
-                        isReceiving ? "text-emerald-400" : "text-amber-400"
+                <div className="flex items-center gap-2 border-b border-border pb-2.5">
+                  <Radio
+                    className={`h-4 w-4 shrink-0 ${
+                      isReceiving
+                        ? "text-emerald-400"
+                        : hasNoSource
+                          ? "text-red-400"
+                          : "text-amber-400"
+                    }`}
+                  />
+                  <span className="text-xs font-semibold text-foreground">
+                    {statusLabel}
+                  </span>
+                </div>
+
+                <div className="space-y-2 text-xs">
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-muted-foreground">Source</span>
+                    <span className="font-medium text-foreground">
+                      {sourceLabel}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-muted-foreground">Last Packet</span>
+                    <span
+                      title={lastPacketExact}
+                      className={`font-mono text-[11px] ${
+                        isStale ? "text-amber-400" : "text-foreground"
                       }`}
-                    />
-                    <span className="text-xs font-semibold text-foreground">
-                      {isReceiving
-                        ? "Receiving AIS Data"
-                        : ingestion?.status || "Listening / Standby"}
+                    >
+                      {lastPacketRelative}
                     </span>
                   </div>
-                  <Badge
-                    variant={wsStatus === "connected" ? "live" : "moored"}
-                    className="font-mono text-[10px]"
-                  >
-                    WS: {wsStatus}
-                  </Badge>
                 </div>
-
-                <div className="grid grid-cols-2 gap-2 rounded-lg border border-border/60 bg-background/60 p-2.5 font-mono text-xs">
-                  <div>
-                    <div className="text-[10px] uppercase text-muted-foreground">
-                      Total Packets
-                    </div>
-                    <div className="font-semibold text-foreground">
-                      {msgCount.toLocaleString()}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="text-[10px] uppercase text-muted-foreground">
-                      In-Zone Pos
-                    </div>
-                    <div className="font-semibold text-sky-400">
-                      {(
-                        ingestion?.position_messages_processed || 0
-                      ).toLocaleString()}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="text-[10px] uppercase text-muted-foreground">
-                      Outside Dropped
-                    </div>
-                    <div className="font-semibold text-muted-foreground">
-                      {(
-                        ingestion?.outside_geofence_dropped || 0
-                      ).toLocaleString()}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="text-[10px] uppercase text-muted-foreground">
-                      Flushed DB
-                    </div>
-                    <div className="font-semibold text-emerald-400">
-                      {(
-                        ingestion?.completed_transits_flushed || 0
-                      ).toLocaleString()}
-                    </div>
-                  </div>
-                </div>
-
-                {ingestion?.details && (
-                  <p className="text-[11px] leading-relaxed text-muted-foreground">
-                    {ingestion.details}
-                  </p>
-                )}
-
-                {ingestion?.last_message_time && (
-                  <div className="flex items-center justify-between border-t border-border pt-2 font-mono text-[10px] text-muted-foreground">
-                    <span>Last AIS Packet:</span>
-                    <span className="text-foreground">
-                      {formatShortTime(ingestion.last_message_time)}
-                    </span>
-                  </div>
-                )}
               </div>
             </PopoverContent>
           </Popover>

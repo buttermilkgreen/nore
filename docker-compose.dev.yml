@@ -1,0 +1,5 @@
+services:
+  shipsy:
+    build:
+      context: .
+      dockerfile: Dockerfile

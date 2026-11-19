@@ -3,27 +3,17 @@ import {
   ScrollText,
   Sparkles,
   Calendar,
-  Search,
-  X,
   RefreshCw,
   AlertCircle,
-  FileText,
-  Copy,
-  Check,
-  Tag,
-  ChevronRight,
 } from "lucide-react";
 import {
   Dialog,
   DialogContent,
   DialogHeader,
   DialogTitle,
-  DialogDescription,
-  DialogFooter,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { apiUrl } from "@/lib/api";
 
@@ -177,14 +167,10 @@ function renderInlineMarkdown(text: string): React.ReactNode {
 export const ReleaseNotesDialog: React.FC<ReleaseNotesDialogProps> = ({
   open,
   onOpenChange,
-  currentVersion,
 }) => {
   const [markdown, setMarkdown] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [searchQuery, setSearchQuery] = useState("");
-  const [rawView, setRawView] = useState(false);
-  const [copied, setCopied] = useState(false);
 
   const fetchChangelog = async () => {
     setLoading(true);
@@ -214,107 +200,21 @@ export const ReleaseNotesDialog: React.FC<ReleaseNotesDialogProps> = ({
     return parseChangelog(markdown);
   }, [markdown]);
 
-  const filteredReleases = useMemo(() => {
-    if (!searchQuery.trim()) return releases;
-    const q = searchQuery.toLowerCase();
-
-    return releases
-      .map((rel) => {
-        const matchVersion = rel.version.toLowerCase().includes(q);
-        const matchDate = rel.date?.toLowerCase().includes(q);
-
-        const filteredSections = rel.sections
-          .map((sec) => {
-            const matchCategory = sec.category.toLowerCase().includes(q);
-            const filteredItems = sec.items.filter(
-              (item) => matchCategory || item.toLowerCase().includes(q)
-            );
-            return {
-              ...sec,
-              items: matchCategory ? sec.items : filteredItems,
-            };
-          })
-          .filter((sec) => sec.items.length > 0);
-
-        const filteredGeneral = rel.generalItems.filter((item) =>
-          item.toLowerCase().includes(q)
-        );
-
-        if (matchVersion || matchDate || filteredSections.length > 0 || filteredGeneral.length > 0) {
-          return {
-            ...rel,
-            sections: matchVersion || matchDate ? rel.sections : filteredSections,
-            generalItems: matchVersion || matchDate ? rel.generalItems : filteredGeneral,
-          };
-        }
-        return null;
-      })
-      .filter((r): r is ChangelogRelease => r !== null);
-  }, [releases, searchQuery]);
-
-  const handleCopyRaw = () => {
-    if (!markdown) return;
-    navigator.clipboard.writeText(markdown);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
-  };
-
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-3xl max-h-[90vh] h-[85vh] flex flex-col p-0 gap-0 overflow-hidden min-w-0 max-w-full">
+      <DialogContent
+        aria-describedby={undefined}
+        className="sm:max-w-3xl max-h-[90vh] h-[85vh] flex flex-col p-0 gap-0 overflow-hidden min-w-0 max-w-full"
+      >
         {/* Header */}
         <DialogHeader className="p-4 sm:p-5 border-b border-border/70 bg-card shrink-0">
-          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pr-8">
-            <div className="flex items-center gap-2.5">
-              <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-sky-500/10 border border-sky-500/20 text-sky-400">
-                <ScrollText className="h-5 w-5" />
-              </div>
-              <div>
-                <DialogTitle className="flex items-center gap-2 text-base sm:text-lg font-bold text-foreground">
-                  <span>Release Notes</span>
-                  {currentVersion && (
-                    <Badge variant="cyan" className="font-mono text-[11px] px-2 py-0.5">
-                      v{currentVersion.replace(/^v/, "")}
-                    </Badge>
-                  )}
-                </DialogTitle>
-                <DialogDescription className="text-xs text-muted-foreground mt-0.5">
-                  Shipsy feature updates, improvements, and system changelog.
-                </DialogDescription>
-              </div>
+          <div className="flex items-center gap-2.5 pr-8">
+            <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-sky-500/10 border border-sky-500/20 text-sky-400">
+              <ScrollText className="h-5 w-5" />
             </div>
-
-            {/* Filter / Toggle Controls */}
-            <div className="flex items-center gap-2">
-              <div className="relative flex-1 sm:w-48">
-                <Search className="absolute left-2.5 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
-                <Input
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Filter updates..."
-                  className="h-8 pl-8 pr-7 text-xs bg-background/50 border-border/80"
-                />
-                {searchQuery && (
-                  <button
-                    onClick={() => setSearchQuery("")}
-                    className="absolute right-2 top-2 text-muted-foreground hover:text-foreground"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                )}
-              </div>
-
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => setRawView(!rawView)}
-                className="h-8 px-2.5 text-xs text-muted-foreground hover:text-foreground hidden sm:flex gap-1"
-                title={rawView ? "Formatted View" : "Raw Markdown View"}
-              >
-                <FileText className="h-3.5 w-3.5" />
-                <span>{rawView ? "Formatted" : "Raw"}</span>
-              </Button>
-            </div>
+            <DialogTitle className="flex items-center gap-2 text-base sm:text-lg font-bold text-foreground">
+              <span>Release Notes</span>
+            </DialogTitle>
           </div>
         </DialogHeader>
 
@@ -342,31 +242,16 @@ export const ReleaseNotesDialog: React.FC<ReleaseNotesDialogProps> = ({
                 <span>Try Again</span>
               </Button>
             </div>
-          ) : rawView ? (
-            <ScrollArea className="h-full p-4 sm:p-6 font-mono text-xs leading-relaxed text-muted-foreground select-text whitespace-pre-wrap">
-              {markdown}
-            </ScrollArea>
           ) : (
             <ScrollArea className="h-full p-4 sm:p-6">
-              {filteredReleases.length === 0 ? (
+              {releases.length === 0 ? (
                 <div className="text-center py-12 space-y-2">
-                  <p className="text-sm font-medium text-foreground">No matches found</p>
-                  <p className="text-xs text-muted-foreground">
-                    No release notes matched &ldquo;{searchQuery}&rdquo;. Try another search term.
-                  </p>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => setSearchQuery("")}
-                    className="text-xs text-sky-400 h-8"
-                  >
-                    Clear search filter
-                  </Button>
+                  <p className="text-sm font-medium text-foreground">No release notes available</p>
                 </div>
               ) : (
                 <div className="space-y-6">
-                  {filteredReleases.map((release, relIdx) => {
-                    const isLatest = relIdx === 0 && !searchQuery;
+                  {releases.map((release, relIdx) => {
+                    const isLatest = relIdx === 0;
                     return (
                       <div
                         key={release.version}
@@ -447,42 +332,6 @@ export const ReleaseNotesDialog: React.FC<ReleaseNotesDialogProps> = ({
             </ScrollArea>
           )}
         </div>
-
-        {/* Footer with Obvious Close Button */}
-        <DialogFooter className="p-3 sm:px-6 sm:py-3 border-t border-border/70 bg-card shrink-0 flex flex-row items-center justify-between">
-          <div className="flex items-center gap-2 text-[11px] text-muted-foreground font-mono">
-            <span>CHANGELOG.md</span>
-            {markdown && (
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={handleCopyRaw}
-                className="h-7 px-2 text-[11px] text-muted-foreground hover:text-foreground gap-1"
-              >
-                {copied ? (
-                  <>
-                    <Check className="h-3 w-3 text-emerald-400" />
-                    <span className="text-emerald-400">Copied</span>
-                  </>
-                ) : (
-                  <>
-                    <Copy className="h-3 w-3" />
-                    <span>Copy Text</span>
-                  </>
-                )}
-              </Button>
-            )}
-          </div>
-
-          <Button
-            variant="secondary"
-            onClick={() => onOpenChange(false)}
-            className="gap-2 px-5 h-9 font-medium shadow-sm hover:bg-secondary/90"
-          >
-            <X className="h-4 w-4" />
-            <span>Close</span>
-          </Button>
-        </DialogFooter>
       </DialogContent>
     </Dialog>
   );

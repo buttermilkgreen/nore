@@ -1,8 +1,6 @@
 services:
   shipsy:
-    build:
-      context: .
-      dockerfile: Dockerfile
+    image: ghcr.io/buttermilkgreen/shipsy:latest
     container_name: shipsy
     restart: unless-stopped
     ports:
@@ -12,8 +10,8 @@ services:
     volumes:
       - shipsy_data:/data
     environment:
-      # Ingestion Mode: AUTO (UDP + TCP + HTTP + MQTT auto-discovery), MQTT, UDP, TCP_LISTEN, or TCP_CONNECT
-      INGEST_MODE: ${INGEST_MODE:-AUTO}
+      # Ingestion Mode: NONE (configure in Settings UI), AUTO, MQTT, UDP, TCP_LISTEN, or TCP_CONNECT
+      INGEST_MODE: ${INGEST_MODE:-NONE}
 
       # MQTT Broker Settings (Home Assistant Mosquitto or Standalone Broker)
       MQTT_HOST: ${MQTT_HOST:-auto}
@@ -27,9 +25,9 @@ services:
       STREAM_PORT: ${STREAM_PORT:-5001}
 
       # Geofence Settings: AUTO, RADIUS, BBOX, or NONE
-      GEOFENCE_MODE: ${GEOFENCE_MODE:-RADIUS}
-      HOME_LAT: ${HOME_LAT:-51.0500}
-      HOME_LON: ${HOME_LON:-1.5000}
+      GEOFENCE_MODE: ${GEOFENCE_MODE:-AUTO}
+      HOME_LAT: ${HOME_LAT:-}
+      HOME_LON: ${HOME_LON:-}
       RADIUS_KM: ${RADIUS_KM:-15.0}
 
       # Bounding Box Settings (Used when GEOFENCE_MODE=BBOX)

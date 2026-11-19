@@ -22,6 +22,21 @@ MAX_STATIC_CACHE_SIZE = 5000
 MAX_TRACK_POINTS = 150
 
 
+def _is_vessel_moored(
+    sog: float | None,
+    nav_status_string: str | None,
+    moored_threshold: float,
+) -> bool:
+    """Return True if a vessel is physically moored or stationary.
+
+    Speed Over Ground (SOG) takes precedence over AIS navigational status so a
+    moving vessel with a stale "Moored" AIS status does not accrue moored time.
+    """
+    if sog is not None:
+        return sog < moored_threshold
+    return nav_status_string == "Moored"
+
+
 @dataclass
 class TransitSession:
     """In-memory representation of an active vessel transit inside the geofence."""
@@ -498,7 +513,7 @@ class TransitTracker:
                     moored_time_thresh_sec = max(
                         0.0, float(getattr(self.settings, "moored_time_threshold_minutes", 5.0)) * 60.0
                     )
-                    if (sog is not None and sog < moored_threshold) or nav_status_string == "Moored":
+                    if _is_vessel_moored(sog, nav_status_string, moored_threshold):
                         if moored_time_thresh_sec == 0.0:
                             was_moored = True
 
@@ -613,9 +628,9 @@ class TransitTracker:
                 moored_time_thresh_sec = max(
                     0.0, float(getattr(self.settings, "moored_time_threshold_minutes", 5.0)) * 60.0
                 )
-                is_currently_moored = (
-                    sog is not None and sog < moored_threshold
-                ) or nav_status_string == "Moored"
+                is_currently_moored = _is_vessel_moored(
+                    sog, nav_status_string, moored_threshold
+                )
 
                 session = TransitSession(
                     mmsi=mmsi,
@@ -701,9 +716,7 @@ class TransitTracker:
             moored_time_thresh_sec = max(
                 0.0, float(getattr(self.settings, "moored_time_threshold_minutes", 5.0)) * 60.0
             )
-            if (
-                effective_sog is not None and effective_sog < moored_threshold
-            ) or nav_status_string == "Moored":
+            if _is_vessel_moored(effective_sog, nav_status_string, moored_threshold):
                 session.moored_seconds += delta_sec
                 if session.moored_seconds >= moored_time_thresh_sec:
                     session.was_moored = True
@@ -909,9 +922,7 @@ class TransitTracker:
             for session in self.active_transits.values():
                 session.first_seen = session.first_seen - delta
                 session.last_seen = now_utc
-                if (
-                    session.sog is not None and session.sog < moored_threshold
-                ) or session.nav_status_string == "Moored":
+                if _is_vessel_moored(session.sog, session.nav_status_string, moored_threshold):
                     session.moored_seconds += delta_sec
                     if session.moored_seconds >= moored_time_thresh_sec:
                         session.was_moored = True
@@ -1125,6 +1136,8 @@ class TransitTracker:
             "geofence": self.geofence.describe(),
             "ingestion": {
                 "mode": self.settings.ingest_mode.upper(),
+                "source_preset": self.settings.effective_ingest_source_preset,
+                "stale_feed_minutes": self.settings.stale_feed_minutes,
                 "status": self.ingestor_status,
                 "details": self.ingestor_details,
                 "total_messages_received": self.total_messages_received,

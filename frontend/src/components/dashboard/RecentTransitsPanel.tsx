@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { History, Download, Eye, ChevronLeft, ChevronRight } from "lucide-react";
+import { History, Download, ChevronLeft, ChevronRight } from "lucide-react";
 import {
   Card,
   CardHeader,
@@ -190,7 +190,6 @@ export const RecentTransitsPanel: React.FC<RecentTransitsPanelProps> = ({
                       <TableHead>Max SOG</TableHead>
                       <TableHead>Distance</TableHead>
                       <TableHead>Moored</TableHead>
-                      <TableHead className="text-right">Action</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
@@ -241,27 +240,14 @@ export const RecentTransitsPanel: React.FC<RecentTransitsPanelProps> = ({
                         </TableCell>
                         <TableCell>
                           {t.was_moored ? (
-                            <Badge variant="moored" className="text-[10px]">
+                            <span className="font-mono text-xs font-medium text-amber-500">
                               {formatDuration(t.moored_duration_seconds)}
-                            </Badge>
+                            </span>
                           ) : (
                             <span className="font-mono text-xs text-muted-foreground">
                               No
                             </span>
                           )}
-                        </TableCell>
-                        <TableCell className="text-right">
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            className="h-7 px-2 text-xs text-sky-400"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              openInspector(t);
-                            }}
-                          >
-                            <Eye className="h-3.5 w-3.5" />
-                          </Button>
                         </TableCell>
                       </TableRow>
                     ))}

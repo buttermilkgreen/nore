@@ -1,6 +1,7 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useMemo, useCallback } from "react";
 import { toast } from "sonner";
 import { apiUrl } from "@/lib/api";
+import { formatRelativeTime, formatShortTime } from "@/lib/formatters";
 import {
   MapPin,
   Camera,
@@ -19,7 +20,6 @@ import {
   Sparkles,
   ArrowLeft,
   Database,
-  HardDrive,
   Clock,
   Waves,
   Zap,
@@ -34,6 +34,12 @@ import {
   CheckCircle2,
   LayoutDashboard,
   Compass,
+  Radio,
+  Home,
+  Server,
+  Plug,
+  HelpCircle,
+  ShieldCheck,
 } from "lucide-react";
 import { ReleaseNotesDialog } from "./ReleaseNotesDialog";
 import { DashboardLayoutSettings } from "./DashboardLayoutSettings";
@@ -63,15 +69,37 @@ import {
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
 import { Input } from "@/components/ui/input";
+import { NumericInput } from "@/components/ui/numeric-input";
 import { Label } from "@/components/ui/label";
 import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import type { GeocodeResult, SettingsResponse, TideStationCandidate } from "@/types/shipsy";
+import type {
+  GeocodeResult,
+  IngestionStatus,
+  SettingsResponse,
+  TideStationCandidate,
+} from "@/types/shipsy";
+
+function sanitizeDigits(raw: string): string {
+  return raw.replace(/[^0-9]/g, "");
+}
+
+function sanitizeSignedDecimal(raw: string): string {
+  const stripped = raw.replace(/[^0-9.-]/g, "");
+  const negative = stripped.startsWith("-") ? "-" : "";
+  const unsigned = stripped.replace(/-/g, "");
+  const dotIdx = unsigned.indexOf(".");
+  if (dotIdx === -1) return negative + unsigned;
+  return negative + unsigned.slice(0, dotIdx + 1) + unsigned.slice(dotIdx + 1).replace(/\./g, "");
+}
 
 interface SettingsViewProps {
   settingsData: SettingsResponse | null;
+  ingestion?: IngestionStatus | null;
+  requestedSection?: string | null;
+  onRequestedSectionHandled?: () => void;
   onRefresh: () => void;
   onNavigateDashboard: () => void;
   onLaunchSimulatedWrapped?: () => void;
@@ -79,18 +107,95 @@ interface SettingsViewProps {
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
   settingsData,
+  ingestion,
+  requestedSection,
+  onRequestedSectionHandled,
   onRefresh,
   onNavigateDashboard,
   onLaunchSimulatedWrapped,
 }) => {
   // Accordion state: All closed by default
+  const [ingestInfoExpanded, setIngestInfoExpanded] = useState(false);
   const [openSections, setOpenSections] = useState<string[]>([]);
 
+  useEffect(() => {
+    if (requestedSection) {
+      setOpenSections((prev) =>
+        prev.includes(requestedSection) ? prev : [...prev, requestedSection]
+      );
+      onRequestedSectionHandled?.();
+    }
+  }, [requestedSection, onRequestedSectionHandled]);
+
+  // AIS Data Source / Ingest Configuration State
+  const [ingestPreset, setIngestPreset] = useState<"NONE" | "AISCATCHER" | "HOME_ASSISTANT" | "MQTT">("NONE");
+  const [ingestMode, setIngestMode] = useState("NONE");
+  const [aiscatcherUrl, setAiscatcherUrl] = useState("");
+  // Home Assistant (Mosquitto) independent state
+  const [haMqttHost, setHaMqttHost] = useState("auto");
+  const [haMqttPort, setHaMqttPort] = useState("1883");
+  const [haMqttUsername, setHaMqttUsername] = useState("");
+  const [haMqttPassword, setHaMqttPassword] = useState("");
+  const [haMqttTopic, setHaMqttTopic] = useState("ais/#, aiscatcher/#");
+  // Standalone MQTT Broker independent state
+  const [standaloneMqttHost, setStandaloneMqttHost] = useState("");
+  const [standaloneMqttPort, setStandaloneMqttPort] = useState("1883");
+  const [standaloneMqttUsername, setStandaloneMqttUsername] = useState("");
+  const [standaloneMqttPassword, setStandaloneMqttPassword] = useState("");
+  const [standaloneMqttTopic, setStandaloneMqttTopic] = useState("ais/#, aiscatcher/#");
+  const [standaloneMqttTls, setStandaloneMqttTls] = useState(false);
+
+  const [udpPort, setUdpPort] = useState("5001");
+  const [tcpHost, setTcpHost] = useState("0.0.0.0");
+  const [tcpPort, setTcpPort] = useState("5001");
+  const [staleFeedMinutes, setStaleFeedMinutes] = useState("60");
+  const [showHaAdvanced, setShowHaAdvanced] = useState(false);
+  const [showHaGuide, setShowHaGuide] = useState(false);
+  const [showAiscatcherCli, setShowAiscatcherCli] = useState(false);
+  const [showTideKeys, setShowTideKeys] = useState(false);
+  const [showDangerZone, setShowDangerZone] = useState(false);
+  const [resetDialogOpen, setResetDialogOpen] = useState(false);
+  const [resetConfirmText, setResetConfirmText] = useState("");
+  const [purgeDialogOpen, setPurgeDialogOpen] = useState(false);
+  const [deleteConfirmText, setDeleteConfirmText] = useState("");
+  const [purging, setPurging] = useState(false);
+  const [testingMqtt, setTestingMqtt] = useState(false);
+  const [discoveringMqtt, setDiscoveringMqtt] = useState(false);
+  const [scanningAiscatcher, setScanningAiscatcher] = useState(false);
+  const [testingAiscatcher, setTestingAiscatcher] = useState(false);
+  const [aiscatcherTestResult, setAiscatcherTestResult] = useState<{
+    ok: boolean;
+    message: string;
+  } | null>(null);
+  const [aiscatcherScanResults, setAiscatcherScanResults] = useState<{
+    found: boolean;
+    message: string;
+    local_ip?: string | null;
+    sources: Array<{
+      type: "aiscatcher_http" | "tcp_connect";
+      host: string;
+      port: number;
+      url?: string | null;
+      ship_count?: number | null;
+      label: string;
+    }>;
+  } | null>(null);
+  const [haTestResult, setHaTestResult] = useState<{
+    ok: boolean;
+    message: string;
+    resolved_host?: string | null;
+  } | null>(null);
+  const [standaloneTestResult, setStandaloneTestResult] = useState<{
+    ok: boolean;
+    message: string;
+    resolved_host?: string | null;
+  } | null>(null);
+
   // Form State
-  const [geofenceMode, setGeofenceMode] = useState("RADIUS");
+  const [geofenceMode, setGeofenceMode] = useState("");
   const [homeAddress, setHomeAddress] = useState("");
-  const [homeLat, setHomeLat] = useState("51.0500");
-  const [homeLon, setHomeLon] = useState("1.5000");
+  const [homeLat, setHomeLat] = useState("");
+  const [homeLon, setHomeLon] = useState("");
   const [addressSearchInput, setAddressSearchInput] = useState("");
   const [searchingAddress, setSearchingAddress] = useState(false);
   const [detectingLocation, setDetectingLocation] = useState(false);
@@ -101,6 +206,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [latMax, setLatMax] = useState("");
   const [lonMin, setLonMin] = useState("");
   const [lonMax, setLonMax] = useState("");
+  const [bboxError, setBboxError] = useState<string | null>(null);
   const [sessionTimeout, setSessionTimeout] = useState(15);
   const [mooredThreshold, setMooredThreshold] = useState(0.5);
   const [mooredTimeThreshold, setMooredTimeThreshold] = useState(5);
@@ -160,76 +266,368 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     dry_run: boolean;
   } | null>(null);
 
+  const [savedSnapshot, setSavedSnapshot] = useState<string | null>(null);
+
+  const currentSnapshot = useMemo(
+    () =>
+      JSON.stringify({
+        ingestPreset,
+        ingestMode,
+        aiscatcherUrl,
+        haMqttHost,
+        haMqttPort,
+        haMqttUsername,
+        haMqttPassword,
+        haMqttTopic,
+        standaloneMqttHost,
+        standaloneMqttPort,
+        standaloneMqttUsername,
+        standaloneMqttPassword,
+        standaloneMqttTopic,
+        standaloneMqttTls,
+        udpPort,
+        tcpHost,
+        tcpPort,
+        staleFeedMinutes,
+        geofenceMode,
+        homeAddress,
+        homeLat,
+        homeLon,
+        radiusKm,
+        latMin,
+        latMax,
+        lonMin,
+        lonMax,
+        sessionTimeout,
+        mooredThreshold,
+        mooredTimeThreshold,
+        includeClassB,
+        watchlist,
+        blacklist,
+        timezone,
+        dailyShipCount,
+        dailyLargestPool,
+        dailyAwardsEnabled,
+        wrappedEnabled,
+        wrappedStartMonth,
+        wrappedStartDay,
+        wrappedDurationDays,
+        relativeHeadingEnabled,
+        relativeHeadingPrioritised,
+        observerFacingBearing,
+        tidesEnabled,
+        tideProvider,
+        tideStationId,
+        tideStationName,
+        tideTimeOffsetMin,
+        tideDatum,
+        tideUnit,
+        ukhoApiKey,
+        worldtidesApiKey,
+      }),
+    [
+      ingestPreset,
+      ingestMode,
+      aiscatcherUrl,
+      haMqttHost,
+      haMqttPort,
+      haMqttUsername,
+      haMqttPassword,
+      haMqttTopic,
+      standaloneMqttHost,
+      standaloneMqttPort,
+      standaloneMqttUsername,
+      standaloneMqttPassword,
+      standaloneMqttTopic,
+      standaloneMqttTls,
+      udpPort,
+      tcpHost,
+      tcpPort,
+      staleFeedMinutes,
+      geofenceMode,
+      homeAddress,
+      homeLat,
+      homeLon,
+      radiusKm,
+      latMin,
+      latMax,
+      lonMin,
+      lonMax,
+      sessionTimeout,
+      mooredThreshold,
+      mooredTimeThreshold,
+      includeClassB,
+      watchlist,
+      blacklist,
+      timezone,
+      dailyShipCount,
+      dailyLargestPool,
+      dailyAwardsEnabled,
+      wrappedEnabled,
+      wrappedStartMonth,
+      wrappedStartDay,
+      wrappedDurationDays,
+      relativeHeadingEnabled,
+      relativeHeadingPrioritised,
+      observerFacingBearing,
+      tidesEnabled,
+      tideProvider,
+      tideStationId,
+      tideStationName,
+      tideTimeOffsetMin,
+      tideDatum,
+      tideUnit,
+      ukhoApiKey,
+      worldtidesApiKey,
+    ]
+  );
+
+  const hasUnsavedChanges = savedSnapshot !== null && currentSnapshot !== savedSnapshot;
+
   // Sync state with incoming server configuration
+  const syncFromSettingsData = useCallback((data: SettingsResponse) => {
+    const cfg = data.config;
+    const ui = data.ui_settings;
+
+    const rawPreset = cfg.effective_ingest_source_preset;
+    const activePreset: "NONE" | "AISCATCHER" | "HOME_ASSISTANT" | "MQTT" =
+      rawPreset === "STREAM"
+        ? "AISCATCHER"
+        : rawPreset === "NONE" || rawPreset === "AISCATCHER" || rawPreset === "HOME_ASSISTANT" || rawPreset === "MQTT"
+          ? rawPreset
+          : "NONE";
+    setIngestPreset(activePreset);
+
+    const nextIngestMode = cfg.ingest_mode
+      ? activePreset === "AISCATCHER" && (cfg.ingest_mode === "MQTT" || cfg.ingest_mode === "NONE")
+        ? "AUTO"
+        : cfg.ingest_mode
+      : ingestMode;
+    if (cfg.ingest_mode) setIngestMode(nextIngestMode);
+
+    const nextAiscatcherUrl = cfg.aiscatcher_url !== undefined ? cfg.aiscatcher_url || "" : aiscatcherUrl;
+    if (cfg.aiscatcher_url !== undefined) setAiscatcherUrl(nextAiscatcherUrl);
+
+    let nextHaHost = haMqttHost;
+    let nextHaPort = haMqttPort;
+    let nextHaUser = haMqttUsername;
+    let nextHaPass = haMqttPassword;
+    let nextHaTopic = haMqttTopic;
+    let nextStandaloneHost = standaloneMqttHost;
+    let nextStandalonePort = standaloneMqttPort;
+    let nextStandaloneUser = standaloneMqttUsername;
+    let nextStandalonePass = standaloneMqttPassword;
+    let nextStandaloneTopic = standaloneMqttTopic;
+    let nextStandaloneTls = standaloneMqttTls;
+
+    if (activePreset === "HOME_ASSISTANT") {
+      if (cfg.mqtt_host !== undefined) { nextHaHost = cfg.mqtt_host || "auto"; setHaMqttHost(nextHaHost); }
+      if (cfg.mqtt_port !== undefined) { nextHaPort = String(cfg.mqtt_port || 1883); setHaMqttPort(nextHaPort); }
+      if (cfg.mqtt_username !== undefined) { nextHaUser = cfg.mqtt_username || ""; setHaMqttUsername(nextHaUser); }
+      if (cfg.mqtt_password !== undefined) { nextHaPass = cfg.mqtt_password || ""; setHaMqttPassword(nextHaPass); }
+      if (cfg.mqtt_topic !== undefined) { nextHaTopic = cfg.mqtt_topic || "ais/#, aiscatcher/#"; setHaMqttTopic(nextHaTopic); }
+    } else if (activePreset === "MQTT") {
+      if (cfg.mqtt_host !== undefined) { nextStandaloneHost = cfg.mqtt_host || ""; setStandaloneMqttHost(nextStandaloneHost); }
+      if (cfg.mqtt_port !== undefined) { nextStandalonePort = String(cfg.mqtt_port || 1883); setStandaloneMqttPort(nextStandalonePort); }
+      if (cfg.mqtt_username !== undefined) { nextStandaloneUser = cfg.mqtt_username || ""; setStandaloneMqttUsername(nextStandaloneUser); }
+      if (cfg.mqtt_password !== undefined) { nextStandalonePass = cfg.mqtt_password || ""; setStandaloneMqttPassword(nextStandalonePass); }
+      if (cfg.mqtt_topic !== undefined) { nextStandaloneTopic = cfg.mqtt_topic || "ais/#, aiscatcher/#"; setStandaloneMqttTopic(nextStandaloneTopic); }
+      if (cfg.mqtt_tls !== undefined) { nextStandaloneTls = Boolean(cfg.mqtt_tls); setStandaloneMqttTls(nextStandaloneTls); }
+    }
+
+    const nextUdpPort =
+      cfg.effective_udp_port !== undefined || cfg.udp_port !== undefined
+        ? String(cfg.udp_port ?? cfg.effective_udp_port ?? 5001)
+        : udpPort;
+    setUdpPort(nextUdpPort);
+
+    const nextTcpHost =
+      cfg.effective_tcp_host !== undefined || cfg.tcp_host !== undefined
+        ? cfg.tcp_host || cfg.effective_tcp_host || "0.0.0.0"
+        : tcpHost;
+    setTcpHost(nextTcpHost);
+
+    const nextTcpPort =
+      cfg.effective_tcp_port !== undefined || cfg.tcp_port !== undefined
+        ? String(cfg.tcp_port ?? cfg.effective_tcp_port ?? 5001)
+        : tcpPort;
+    setTcpPort(nextTcpPort);
+
+    const validModes = new Set(["RADIUS", "BBOX", "NONE"]);
+    const rawMode = cfg.geofence_mode?.toUpperCase();
+    const nextGeofenceMode = rawMode && validModes.has(rawMode) ? rawMode : "";
+    setGeofenceMode(nextGeofenceMode);
+
+    const nextHomeAddress = cfg.home_address !== undefined ? cfg.home_address || "" : homeAddress;
+    if (cfg.home_address !== undefined) {
+      setHomeAddress(nextHomeAddress);
+      setAddressSearchInput(nextHomeAddress);
+    }
+    const nextHomeLat =
+      cfg.home_lat !== undefined
+        ? cfg.home_lat !== null
+          ? String(cfg.home_lat)
+          : ""
+        : homeLat;
+    if (cfg.home_lat !== undefined) setHomeLat(nextHomeLat);
+    const nextHomeLon =
+      cfg.home_lon !== undefined
+        ? cfg.home_lon !== null
+          ? String(cfg.home_lon)
+          : ""
+        : homeLon;
+    if (cfg.home_lon !== undefined) setHomeLon(nextHomeLon);
+    const nextRadiusKm = cfg.radius_km !== undefined ? cfg.radius_km : radiusKm;
+    if (cfg.radius_km !== undefined) setRadiusKm(nextRadiusKm);
+    const nextLatMin = cfg.lat_min !== undefined ? (cfg.lat_min ? String(cfg.lat_min) : "") : latMin;
+    if (cfg.lat_min !== undefined) setLatMin(nextLatMin);
+    const nextLatMax = cfg.lat_max !== undefined ? (cfg.lat_max ? String(cfg.lat_max) : "") : latMax;
+    if (cfg.lat_max !== undefined) setLatMax(nextLatMax);
+    const nextLonMin = cfg.lon_min !== undefined ? (cfg.lon_min ? String(cfg.lon_min) : "") : lonMin;
+    if (cfg.lon_min !== undefined) setLonMin(nextLonMin);
+    const nextLonMax = cfg.lon_max !== undefined ? (cfg.lon_max ? String(cfg.lon_max) : "") : lonMax;
+    if (cfg.lon_max !== undefined) setLonMax(nextLonMax);
+
+    const nextSessionTimeout = cfg.session_timeout_minutes !== undefined ? cfg.session_timeout_minutes : sessionTimeout;
+    if (cfg.session_timeout_minutes !== undefined) setSessionTimeout(nextSessionTimeout);
+    const nextStaleFeedMinutes = cfg.stale_feed_minutes !== undefined ? String(cfg.stale_feed_minutes) : staleFeedMinutes;
+    if (cfg.stale_feed_minutes !== undefined) setStaleFeedMinutes(nextStaleFeedMinutes);
+    const nextMooredThreshold = cfg.moored_sog_threshold_knots !== undefined ? cfg.moored_sog_threshold_knots : mooredThreshold;
+    if (cfg.moored_sog_threshold_knots !== undefined) setMooredThreshold(nextMooredThreshold);
+    const nextMooredTimeThreshold = cfg.moored_time_threshold_minutes !== undefined ? cfg.moored_time_threshold_minutes : mooredTimeThreshold;
+    if (cfg.moored_time_threshold_minutes !== undefined) setMooredTimeThreshold(nextMooredTimeThreshold);
+    const nextIncludeClassB = cfg.include_class_b !== undefined ? cfg.include_class_b : includeClassB;
+    if (cfg.include_class_b !== undefined) setIncludeClassB(nextIncludeClassB);
+    const nextWatchlist = cfg.vessel_watchlist !== undefined ? cfg.vessel_watchlist || "" : watchlist;
+    if (cfg.vessel_watchlist !== undefined) setWatchlist(nextWatchlist);
+    const nextBlacklist = cfg.vessel_blacklist !== undefined ? cfg.vessel_blacklist || "" : blacklist;
+    if (cfg.vessel_blacklist !== undefined) setBlacklist(nextBlacklist);
+    const nextTimezone = (cfg.timezone || (ui.timezone as string) || "Europe/London");
+    if (cfg.timezone || ui.timezone) setTimezone(nextTimezone);
+
+    const nextTidesEnabled = cfg.tides_enabled !== undefined ? cfg.tides_enabled : tidesEnabled;
+    if (cfg.tides_enabled !== undefined) setTidesEnabled(nextTidesEnabled);
+    const nextTideProvider = cfg.tide_provider || tideProvider;
+    if (cfg.tide_provider) setTideProvider(nextTideProvider);
+    const nextTideStationId = cfg.tide_station_id !== undefined ? cfg.tide_station_id || "" : tideStationId;
+    if (cfg.tide_station_id !== undefined) setTideStationId(nextTideStationId);
+    const nextTideStationName = cfg.tide_station_name !== undefined ? cfg.tide_station_name || "" : tideStationName;
+    if (cfg.tide_station_name !== undefined) setTideStationName(nextTideStationName);
+    const nextTideTimeOffsetMin = cfg.tide_time_offset_min !== undefined ? cfg.tide_time_offset_min : tideTimeOffsetMin;
+    if (cfg.tide_time_offset_min !== undefined) setTideTimeOffsetMin(nextTideTimeOffsetMin);
+    const nextTideDatum = cfg.tide_datum || tideDatum;
+    if (cfg.tide_datum) setTideDatum(nextTideDatum);
+    const nextTideUnit = cfg.tide_unit || tideUnit;
+    if (cfg.tide_unit) setTideUnit(nextTideUnit);
+    const nextUkhoApiKey = cfg.ukho_api_key !== undefined ? cfg.ukho_api_key || "" : ukhoApiKey;
+    if (cfg.ukho_api_key !== undefined) setUkhoApiKey(nextUkhoApiKey);
+    const nextWorldtidesApiKey = cfg.worldtides_api_key !== undefined ? cfg.worldtides_api_key || "" : worldtidesApiKey;
+    if (cfg.worldtides_api_key !== undefined) setWorldtidesApiKey(nextWorldtidesApiKey);
+
+    const nextDailyShipCount = ui.daily_report_ship_count !== undefined ? ui.daily_report_ship_count : dailyShipCount;
+    if (ui.daily_report_ship_count !== undefined) setDailyShipCount(nextDailyShipCount);
+    const nextDailyLargestPool = ui.daily_report_largest_pool !== undefined ? ui.daily_report_largest_pool : dailyLargestPool;
+    if (ui.daily_report_largest_pool !== undefined) setDailyLargestPool(nextDailyLargestPool);
+    const nextDailyAwardsEnabled = ui.daily_report_awards_enabled !== undefined ? Boolean(ui.daily_report_awards_enabled) : dailyAwardsEnabled;
+    if (ui.daily_report_awards_enabled !== undefined) setDailyAwardsEnabled(nextDailyAwardsEnabled);
+    const nextWrappedEnabled = ui.wrapped_enabled !== undefined ? Boolean(ui.wrapped_enabled) : wrappedEnabled;
+    if (ui.wrapped_enabled !== undefined) setWrappedEnabled(nextWrappedEnabled);
+    const nextWrappedStartMonth = ui.wrapped_start_month !== undefined ? (Number(ui.wrapped_start_month) || 12) : wrappedStartMonth;
+    if (ui.wrapped_start_month !== undefined) setWrappedStartMonth(nextWrappedStartMonth);
+    const nextWrappedStartDay = ui.wrapped_start_day !== undefined ? (Number(ui.wrapped_start_day) || 20) : wrappedStartDay;
+    if (ui.wrapped_start_day !== undefined) setWrappedStartDay(nextWrappedStartDay);
+    const nextWrappedDurationDays = ui.wrapped_duration_days !== undefined ? (Number(ui.wrapped_duration_days) || 14) : wrappedDurationDays;
+    if (ui.wrapped_duration_days !== undefined) setWrappedDurationDays(nextWrappedDurationDays);
+    const nextRelativeHeadingEnabled = ui.relative_heading_enabled !== undefined ? Boolean(ui.relative_heading_enabled) : relativeHeadingEnabled;
+    if (ui.relative_heading_enabled !== undefined) setRelativeHeadingEnabled(nextRelativeHeadingEnabled);
+    const nextRelativeHeadingPrioritised = ui.relative_heading_prioritised !== undefined ? Boolean(ui.relative_heading_prioritised) : relativeHeadingPrioritised;
+    if (ui.relative_heading_prioritised !== undefined) setRelativeHeadingPrioritised(nextRelativeHeadingPrioritised);
+    const nextObserverFacingBearing = ui.observer_facing_bearing !== undefined ? (Number(ui.observer_facing_bearing) || 180) : observerFacingBearing;
+    if (ui.observer_facing_bearing !== undefined) setObserverFacingBearing(nextObserverFacingBearing);
+
+    setSavedSnapshot(
+      JSON.stringify({
+        ingestPreset: activePreset,
+        ingestMode: nextIngestMode,
+        aiscatcherUrl: nextAiscatcherUrl,
+        haMqttHost: nextHaHost,
+        haMqttPort: nextHaPort,
+        haMqttUsername: nextHaUser,
+        haMqttPassword: nextHaPass,
+        haMqttTopic: nextHaTopic,
+        standaloneMqttHost: nextStandaloneHost,
+        standaloneMqttPort: nextStandalonePort,
+        standaloneMqttUsername: nextStandaloneUser,
+        standaloneMqttPassword: nextStandalonePass,
+        standaloneMqttTopic: nextStandaloneTopic,
+        standaloneMqttTls: nextStandaloneTls,
+        udpPort: nextUdpPort,
+        tcpHost: nextTcpHost,
+        tcpPort: nextTcpPort,
+        staleFeedMinutes: nextStaleFeedMinutes,
+        geofenceMode: nextGeofenceMode,
+        homeAddress: nextHomeAddress,
+        homeLat: nextHomeLat,
+        homeLon: nextHomeLon,
+        radiusKm: nextRadiusKm,
+        latMin: nextLatMin,
+        latMax: nextLatMax,
+        lonMin: nextLonMin,
+        lonMax: nextLonMax,
+        sessionTimeout: nextSessionTimeout,
+        mooredThreshold: nextMooredThreshold,
+        mooredTimeThreshold: nextMooredTimeThreshold,
+        includeClassB: nextIncludeClassB,
+        watchlist: nextWatchlist,
+        blacklist: nextBlacklist,
+        timezone: nextTimezone,
+        dailyShipCount: nextDailyShipCount,
+        dailyLargestPool: nextDailyLargestPool,
+        dailyAwardsEnabled: nextDailyAwardsEnabled,
+        wrappedEnabled: nextWrappedEnabled,
+        wrappedStartMonth: nextWrappedStartMonth,
+        wrappedStartDay: nextWrappedStartDay,
+        wrappedDurationDays: nextWrappedDurationDays,
+        relativeHeadingEnabled: nextRelativeHeadingEnabled,
+        relativeHeadingPrioritised: nextRelativeHeadingPrioritised,
+        observerFacingBearing: nextObserverFacingBearing,
+        tidesEnabled: nextTidesEnabled,
+        tideProvider: nextTideProvider,
+        tideStationId: nextTideStationId,
+        tideStationName: nextTideStationName,
+        tideTimeOffsetMin: nextTideTimeOffsetMin,
+        tideDatum: nextTideDatum,
+        tideUnit: nextTideUnit,
+        ukhoApiKey: nextUkhoApiKey,
+        worldtidesApiKey: nextWorldtidesApiKey,
+      })
+    );
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   useEffect(() => {
     if (!settingsData) return;
-    const cfg = settingsData.config;
-    const ui = settingsData.ui_settings;
+    syncFromSettingsData(settingsData);
+  }, [settingsData, syncFromSettingsData]);
 
-    if (cfg.geofence_mode) setGeofenceMode(cfg.geofence_mode);
-    if (cfg.home_address !== undefined) {
-      setHomeAddress(cfg.home_address || "");
-      setAddressSearchInput(cfg.home_address || "");
-    }
-    if (cfg.home_lat !== undefined) setHomeLat(String(cfg.home_lat));
-    if (cfg.home_lon !== undefined) setHomeLon(String(cfg.home_lon));
-    if (cfg.radius_km !== undefined) setRadiusKm(cfg.radius_km);
-    if (cfg.lat_min !== undefined) setLatMin(cfg.lat_min ? String(cfg.lat_min) : "");
-    if (cfg.lat_max !== undefined) setLatMax(cfg.lat_max ? String(cfg.lat_max) : "");
-    if (cfg.lon_min !== undefined) setLonMin(cfg.lon_min ? String(cfg.lon_min) : "");
-    if (cfg.lon_max !== undefined) setLonMax(cfg.lon_max ? String(cfg.lon_max) : "");
-    if (cfg.session_timeout_minutes !== undefined)
-      setSessionTimeout(cfg.session_timeout_minutes);
-    if (cfg.moored_sog_threshold_knots !== undefined)
-      setMooredThreshold(cfg.moored_sog_threshold_knots);
-    if (cfg.moored_time_threshold_minutes !== undefined)
-      setMooredTimeThreshold(cfg.moored_time_threshold_minutes);
-    if (cfg.include_class_b !== undefined) setIncludeClassB(cfg.include_class_b);
-    if (cfg.vessel_watchlist !== undefined) setWatchlist(cfg.vessel_watchlist || "");
-    if (cfg.vessel_blacklist !== undefined) setBlacklist(cfg.vessel_blacklist || "");
-    if (cfg.timezone || ui.timezone)
-      setTimezone(cfg.timezone || (ui.timezone as string) || "Europe/London");
-
-    if (cfg.tides_enabled !== undefined) setTidesEnabled(cfg.tides_enabled);
-    if (cfg.tide_provider) setTideProvider(cfg.tide_provider);
-    if (cfg.tide_station_id !== undefined) setTideStationId(cfg.tide_station_id || "");
-    if (cfg.tide_station_name !== undefined) setTideStationName(cfg.tide_station_name || "");
-    if (cfg.tide_time_offset_min !== undefined) setTideTimeOffsetMin(cfg.tide_time_offset_min);
-    if (cfg.tide_datum) setTideDatum(cfg.tide_datum);
-    if (cfg.tide_unit) setTideUnit(cfg.tide_unit);
-    if (cfg.ukho_api_key !== undefined) setUkhoApiKey(cfg.ukho_api_key || "");
-    if (cfg.worldtides_api_key !== undefined) setWorldtidesApiKey(cfg.worldtides_api_key || "");
-
-    if (ui.daily_report_ship_count !== undefined)
-      setDailyShipCount(ui.daily_report_ship_count);
-    if (ui.daily_report_largest_pool !== undefined)
-      setDailyLargestPool(ui.daily_report_largest_pool);
-    if (ui.daily_report_awards_enabled !== undefined)
-      setDailyAwardsEnabled(Boolean(ui.daily_report_awards_enabled));
-    if (ui.wrapped_enabled !== undefined)
-      setWrappedEnabled(Boolean(ui.wrapped_enabled));
-    if (ui.wrapped_start_month !== undefined)
-      setWrappedStartMonth(Number(ui.wrapped_start_month) || 12);
-    if (ui.wrapped_start_day !== undefined)
-      setWrappedStartDay(Number(ui.wrapped_start_day) || 20);
-    if (ui.wrapped_duration_days !== undefined)
-      setWrappedDurationDays(Number(ui.wrapped_duration_days) || 14);
-    if (ui.relative_heading_enabled !== undefined)
-      setRelativeHeadingEnabled(Boolean(ui.relative_heading_enabled));
-    if (ui.relative_heading_prioritised !== undefined)
-      setRelativeHeadingPrioritised(Boolean(ui.relative_heading_prioritised));
-    if (ui.observer_facing_bearing !== undefined)
-      setObserverFacingBearing(Number(ui.observer_facing_bearing) || 180);
-  }, [settingsData]);
+  const handleDiscardChanges = () => {
+    if (!settingsData) return;
+    syncFromSettingsData(settingsData);
+    toast.info("Changes discarded");
+  };
 
   // Dynamically load candidate tide stations near the current coordinate center
   useEffect(() => {
     let active = true;
     const fetchStations = async () => {
+      const lat = parseFloat(homeLat);
+      const lon = parseFloat(homeLon);
+      if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
+        if (active) setStationCandidates([]);
+        return;
+      }
       setLoadingStations(true);
       try {
-        const lat = parseFloat(homeLat) || 51.05;
-        const lon = parseFloat(homeLon) || 1.5;
         const res = await fetch(
           apiUrl(`/api/tides/stations?lat=${lat}&lon=${lon}&provider=${tideProvider}`)
         );
@@ -303,9 +701,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         const lon = pos.coords.longitude;
         setHomeLat(lat.toFixed(6));
         setHomeLon(lon.toFixed(6));
-        const detectedLabel = "Current Device Location";
-        setHomeAddress(detectedLabel);
-        setAddressSearchInput(detectedLabel);
+        setHomeAddress("");
+        setAddressSearchInput("");
         setDetectingLocation(false);
         setGeocodeCandidates([]);
         toast.success(`Home set to current GPS coordinates (${lat.toFixed(4)}, ${lon.toFixed(4)})`);
@@ -328,7 +725,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     try {
       const lat = parseFloat(homeLat) || 51.05;
       const lon = parseFloat(homeLon) || 1.5;
-      const stParam = tideStationId ? `&station_id=${encodeURIComponent(tideStationId)}` : "";
+      const effectiveStationId = tideStationId || stationCandidates[0]?.id || "";
+      const stParam = effectiveStationId ? `&station_id=${encodeURIComponent(effectiveStationId)}` : "";
       const res = await fetch(apiUrl(`/api/tides/auto-offset?lat=${lat}&lon=${lon}${stParam}`));
       if (!res.ok) {
         toast.error("Could not calculate automatic offset");
@@ -344,17 +742,241 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
   };
 
+  // Scan local network for AIS-catcher Web UI (:8100/:8080/:80) or TCP server (:5057/:10110)
+  const handleDiscoverAiscatcher = async () => {
+    setScanningAiscatcher(true);
+    setAiscatcherScanResults(null);
+    setAiscatcherTestResult(null);
+    try {
+      const res = await fetch(apiUrl("/api/settings/discover-aiscatcher"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ hint_host: window.location.hostname }),
+      });
+      const data = await res.json();
+      setAiscatcherScanResults(data);
+      if (data.found && Array.isArray(data.sources) && data.sources.length > 0) {
+        const best = data.sources[0];
+        if (ingestMode === "AUTO") {
+          toast.success(
+            `Auto-Detect found ${best.label}${typeof best.ship_count === "number" ? ` (${best.ship_count} ships)` : ""}!`
+          );
+        } else if (best.type === "aiscatcher_http" && best.url) {
+          setIngestMode("AISCATCHER_HTTP");
+          setAiscatcherUrl(best.url);
+          toast.success(`Found ${best.label}! Selected for live polling.`);
+        } else if (best.type === "tcp_connect") {
+          setIngestMode("TCP_CONNECT");
+          setTcpHost(best.host);
+          setTcpPort(String(best.port));
+          toast.success(`Found ${best.label}!`);
+        }
+      } else {
+        toast.info(data.message || "No AIS-catcher server detected on your LAN.");
+      }
+    } catch (err) {
+      toast.error(`Network scan failed: ${String(err)}`);
+    } finally {
+      setScanningAiscatcher(false);
+    }
+  };
+
+  // Test user-entered AIS-catcher Web UI URL
+  const handleTestAiscatcher = async () => {
+    setTestingAiscatcher(true);
+    setAiscatcherTestResult(null);
+    try {
+      const res = await fetch(apiUrl("/api/settings/test-aiscatcher"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ aiscatcher_url: aiscatcherUrl.trim() }),
+      });
+      const data = await res.json();
+      setAiscatcherTestResult({
+        ok: Boolean(data.ok),
+        message: data.message || (data.ok ? "Connected!" : "Connection failed."),
+      });
+      if (data.ok) {
+        toast.success(data.message || "AIS-catcher verified!");
+      } else {
+        toast.error(data.message || "Could not connect to AIS-catcher.");
+      }
+    } catch (err) {
+      toast.error(`Test failed: ${String(err)}`);
+    } finally {
+      setTestingAiscatcher(false);
+    }
+  };
+
+  // Auto-detect Home Assistant Mosquitto broker on local network
+  const handleDiscoverHaMqtt = async () => {
+    setDiscoveringMqtt(true);
+    setHaTestResult(null);
+    try {
+      const res = await fetch(apiUrl("/api/settings/discover-mqtt"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mqtt_port: parseInt(haMqttPort, 10) || 1883 }),
+      });
+      const data = await res.json();
+      if (data.found && data.host) {
+        setHaMqttHost(data.host);
+        setHaTestResult({ ok: true, message: data.message, resolved_host: data.host });
+        toast.success(`Found broker at ${data.host}:${data.port}`);
+      } else {
+        setHaTestResult({ ok: false, message: data.message || "No local broker detected." });
+        toast.info(data.message || "No local Home Assistant broker detected.");
+      }
+    } catch (err) {
+      toast.error(`Discovery failed: ${String(err)}`);
+    } finally {
+      setDiscoveringMqtt(false);
+    }
+  };
+
+  // Test MQTT broker connection and topic subscription live
+  const handleTestMqttConnection = async (target: "HOME_ASSISTANT" | "MQTT") => {
+    setTestingMqtt(true);
+    const isHa = target === "HOME_ASSISTANT";
+    if (isHa) {
+      setHaTestResult(null);
+    } else {
+      setStandaloneTestResult(null);
+    }
+    try {
+      const host = isHa ? haMqttHost.trim() || "auto" : standaloneMqttHost.trim();
+      const port = parseInt(isHa ? haMqttPort : standaloneMqttPort, 10) || 1883;
+      const username = (isHa ? haMqttUsername : standaloneMqttUsername).trim() || null;
+      const password = isHa ? haMqttPassword : standaloneMqttPassword;
+      const tls = isHa ? false : standaloneMqttTls;
+      const topic = (isHa ? haMqttTopic : standaloneMqttTopic).trim() || "ais/#, aiscatcher/#";
+
+      const res = await fetch(apiUrl("/api/settings/test-mqtt"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          mqtt_host: host,
+          mqtt_port: port,
+          mqtt_username: username,
+          mqtt_password: password,
+          mqtt_tls: tls,
+          mqtt_topic: topic,
+        }),
+      });
+      const data = await res.json();
+      const resultObj = {
+        ok: Boolean(data.ok),
+        message: data.message || (data.ok ? "Connection successful!" : "Connection failed."),
+        resolved_host: data.resolved_host,
+      };
+      if (isHa) {
+        setHaTestResult(resultObj);
+      } else {
+        setStandaloneTestResult(resultObj);
+      }
+      if (data.ok) {
+        toast.success(data.message || "MQTT connection verified!");
+      } else {
+        if (data.auth_rejected && isHa) {
+          setShowHaGuide(true);
+        }
+        toast.error(data.message || "MQTT connection test failed");
+      }
+    } catch (err) {
+      toast.error(`Connection test failed: ${String(err)}`);
+    } finally {
+      setTestingMqtt(false);
+    }
+  };
+
   // Save Settings handler
   const handleSaveSettings = async () => {
+    if (geofenceMode === "BBOX") {
+      const parsedLatMin = parseFloat(latMin);
+      const parsedLatMax = parseFloat(latMax);
+      const parsedLonMin = parseFloat(lonMin);
+      const parsedLonMax = parseFloat(lonMax);
+      const allFinite =
+        latMin.trim() !== "" &&
+        latMax.trim() !== "" &&
+        lonMin.trim() !== "" &&
+        lonMax.trim() !== "" &&
+        Number.isFinite(parsedLatMin) &&
+        Number.isFinite(parsedLatMax) &&
+        Number.isFinite(parsedLonMin) &&
+        Number.isFinite(parsedLonMax);
+
+      if (!allFinite) {
+        const msg = "Please enter all 4 bounding box coordinates (Min/Max Lat and Min/Max Lon).";
+        setBboxError(msg);
+        setOpenSections((prev) => (prev.includes("geofence") ? prev : [...prev, "geofence"]));
+        toast.error(msg);
+        return;
+      }
+
+      if (
+        parsedLatMin < -90 ||
+        parsedLatMin > 90 ||
+        parsedLatMax < -90 ||
+        parsedLatMax > 90 ||
+        parsedLonMin < -180 ||
+        parsedLonMin > 180 ||
+        parsedLonMax < -180 ||
+        parsedLonMax > 180
+      ) {
+        const msg = "Coordinates must be valid latitudes (-90 to 90) and longitudes (-180 to 180).";
+        setBboxError(msg);
+        setOpenSections((prev) => (prev.includes("geofence") ? prev : [...prev, "geofence"]));
+        toast.error(msg);
+        return;
+      }
+      setBboxError(null);
+    } else {
+      setBboxError(null);
+    }
+
     setSaving(true);
     try {
+      const effectiveMode =
+        ingestPreset === "NONE"
+          ? "NONE"
+          : ingestPreset === "HOME_ASSISTANT"
+            ? "AUTO"
+            : ingestPreset === "MQTT"
+              ? "MQTT"
+              : ingestMode === "MQTT" || ingestMode === "NONE"
+                ? "AISCATCHER_HTTP"
+                : ingestMode;
+
+      const effectiveMqttHost =
+        ingestPreset === "NONE" || ingestPreset === "AISCATCHER"
+          ? "disabled"
+          : ingestPreset === "HOME_ASSISTANT"
+            ? haMqttHost.trim() || "auto"
+            : standaloneMqttHost.trim() || "localhost";
+
       const payload: Record<string, unknown> = {
-        geofence_mode: geofenceMode,
+        ingest_source_preset: ingestPreset,
+        ingest_mode: effectiveMode,
+        aiscatcher_url: aiscatcherUrl.trim() || null,
+        mqtt_host: effectiveMqttHost,
+        mqtt_port: parseInt(ingestPreset === "HOME_ASSISTANT" ? haMqttPort : standaloneMqttPort, 10) || 1883,
+        mqtt_username: (ingestPreset === "HOME_ASSISTANT" ? haMqttUsername : standaloneMqttUsername).trim() || null,
+        mqtt_password: ingestPreset === "HOME_ASSISTANT" ? haMqttPassword : standaloneMqttPassword,
+        mqtt_topic: (ingestPreset === "HOME_ASSISTANT" ? haMqttTopic : standaloneMqttTopic).trim() || "ais/#, aiscatcher/#",
+        mqtt_tls: ingestPreset === "HOME_ASSISTANT" ? false : standaloneMqttTls,
+        udp_port: parseInt(udpPort, 10) || 5001,
+        tcp_host: tcpHost.trim() || "0.0.0.0",
+        tcp_port: parseInt(tcpPort, 10) || 5001,
+        geofence_mode: geofenceMode || "AUTO",
         home_address: homeAddress.trim() || null,
-        home_lat: parseFloat(homeLat) || 51.05,
-        home_lon: parseFloat(homeLon) || 1.5,
+        home_lat: Number.isFinite(parseFloat(homeLat)) ? parseFloat(homeLat) : null,
+        home_lon: Number.isFinite(parseFloat(homeLon)) ? parseFloat(homeLon) : null,
         radius_km: radiusKm,
         session_timeout_minutes: sessionTimeout,
+        stale_feed_minutes: Number.isNaN(parseInt(staleFeedMinutes, 10))
+          ? 60
+          : parseInt(staleFeedMinutes, 10),
         moored_sog_threshold_knots: mooredThreshold,
         moored_time_threshold_minutes: mooredTimeThreshold,
         include_class_b: includeClassB,
@@ -399,7 +1021,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       if (!res.ok) {
         toast.error(data.detail || "Failed to update settings");
       } else {
-        toast.success("Settings saved and applied live!");
+        toast.success("Saved");
         onRefresh();
       }
     } catch (err) {
@@ -409,11 +1031,29 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
   };
 
-  // Reset Settings to Environment Defaults handler
+  const clearLocalPreferences = () => {
+    const localKeys = [
+      "shipsy_theme",
+      "shipsy_dashboard_layout",
+      "shipsy_show_bbox",
+      "shipsy_locked_view",
+      "shipsy_map_minimized",
+      "shipsy_story_last_viewed",
+    ];
+    for (const key of localKeys) {
+      try {
+        localStorage.removeItem(key);
+      } catch {
+        // ignore storage errors
+      }
+    }
+  };
+
+  // Reset all settings to fresh-install defaults (mirrors simulator factory reset)
   const handleResetSettings = async () => {
     setResetting(true);
     try {
-      const res = await fetch(apiUrl("/api/settings/reset"), {
+      const res = await fetch(apiUrl("/api/settings/factory-reset"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
       });
@@ -422,13 +1062,42 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       if (!res.ok) {
         toast.error(data.detail || "Failed to reset settings");
       } else {
-        toast.success("Settings reset to environment defaults!");
-        onRefresh();
+        clearLocalPreferences();
+        setResetDialogOpen(false);
+        setResetConfirmText("");
+        toast.success(data.message || "All settings reset to defaults!");
+        setTimeout(() => {
+          window.location.reload();
+        }, 400);
       }
     } catch (err) {
       toast.error(String(err));
     } finally {
       setResetting(false);
+    }
+  };
+
+  // Clear all ships, sessions, and cached/blacklisted photos from the database
+  const handlePurgeDatabase = async () => {
+    setPurging(true);
+    try {
+      const res = await fetch(apiUrl("/api/system/purge"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        toast.error(data.detail || "Failed to clear database");
+      } else {
+        setPurgeDialogOpen(false);
+        setDeleteConfirmText("");
+        toast.success(data.message || "All ships cleared from database!");
+        onRefresh();
+      }
+    } catch (err) {
+      toast.error(String(err));
+    } finally {
+      setPurging(false);
     }
   };
 
@@ -447,6 +1116,32 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       } else {
         toast.success(data.message || "Action executed");
         onRefresh();
+      }
+    } catch (err) {
+      toast.error(String(err));
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  // Full factory reset of all backend, UI, and browser settings (simulator)
+  const handleFactoryResetSettings = async () => {
+    setActionBusy(true);
+    try {
+      const res = await fetch(apiUrl("/api/debug/action"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "factory_reset_settings" }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        toast.error(data.detail || "Factory reset failed");
+      } else {
+        clearLocalPreferences();
+        toast.success(data.message || "All settings factory-reset to defaults!");
+        setTimeout(() => {
+          window.location.reload();
+        }, 400);
       }
     } catch (err) {
       toast.error(String(err));
@@ -581,9 +1276,65 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const enableDebug = Boolean(settingsData?.config?.enable_debug);
   const enableWrapped = settingsData?.config?.enable_wrapped !== false;
   const nearestPrimary = stationCandidates.find((s) => s.is_primary !== false) || stationCandidates[0];
+  const ingestorDetails =
+    ingestion?.details ?? settingsData?.config?.ingestor_details ?? "";
+  const totalMessagesReceived =
+    ingestion?.total_messages_received ??
+    settingsData?.config?.total_messages_received ??
+    0;
+  const rawIngestorStatus =
+    ingestion?.status ?? settingsData?.config?.ingestor_status ?? "Listening";
+  const isNoSourceSelected =
+    ingestPreset === "NONE" || rawIngestorStatus === "No Source Selected";
+  const isConnectedOrReceiving =
+    !isNoSourceSelected &&
+    (rawIngestorStatus === "Receiving Data" ||
+      totalMessagesReceived > 0 ||
+      ingestorDetails.includes("Connected"));
+  const ingestorStatus = isNoSourceSelected
+    ? "No Source Selected"
+    : isConnectedOrReceiving
+      ? "Receiving Data"
+      : ingestorDetails.includes("Reconnecting")
+        ? "Reconnecting"
+        : rawIngestorStatus;
+  const ingestSourceLabel = (() => {
+    if (isNoSourceSelected) return "No Source Selected";
+    const preset = (ingestion?.source_preset || ingestPreset || "").toUpperCase();
+    if (preset === "AISCATCHER") return "AIS-catcher";
+    if (preset === "HOME_ASSISTANT") return "Home Assistant Broker";
+    if (preset === "MQTT") return "MQTT Broker";
+    if (preset === "STREAM") return "AISStream";
+    return "AIS Receiver";
+  })();
+  const lastPacketTime = ingestion?.last_message_time || null;
+  const positionMessagesProcessed = ingestion?.position_messages_processed ?? 0;
+  const outsideGeofenceDropped = ingestion?.outside_geofence_dropped ?? 0;
+  const ingestModeLabel = (() => {
+    const mode = (ingestion?.mode || ingestMode || "").toUpperCase();
+    if (mode === "AISCATCHER_HTTP") return "HTTP Poll";
+    if (mode === "UDP") return "UDP Stream";
+    if (mode === "TCP" || mode === "TCP_LISTEN") return "TCP Server";
+    if (mode === "TCP_CONNECT") return "TCP Client";
+    if (mode === "MQTT" || mode === "MOSQUITTO" || mode === "MOSQUITO") return "MQTT";
+    if (mode === "AUTO") return "Auto";
+    if (mode === "NONE") return "None";
+    return mode || "—";
+  })();
+  const hasTrackingArea =
+    geofenceMode === "RADIUS" ||
+    geofenceMode === "BBOX" ||
+    geofenceMode === "NONE";
+  const hasHomeLocation =
+    (homeLat.trim() !== "" && homeLon.trim() !== "") ||
+    (geofenceMode === "BBOX" &&
+      latMin.trim() !== "" &&
+      latMax.trim() !== "" &&
+      lonMin.trim() !== "" &&
+      lonMax.trim() !== "");
 
   return (
-    <div className="mx-auto max-w-4xl space-y-6 pb-12">
+    <div className="mx-auto max-w-4xl space-y-6 pb-24">
       {/* Top Header Row */}
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-border/80 pb-5">
         <div>
@@ -592,64 +1343,951 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <span>Settings</span>
           </h1>
           <p className="text-xs sm:text-sm text-muted-foreground mt-1">
-            Manage your geofencing perimeter, vessel filters, system storage, and simulator controls
+            Manage your AIS feed, tracking area, display, and system tools.
           </p>
         </div>
 
-        <div className="flex items-center gap-2.5">
-          <Button variant="outline" size="sm" onClick={onNavigateDashboard} className="gap-1.5">
-            <ArrowLeft className="h-4 w-4" />
-            <span>Dashboard</span>
-          </Button>
-          <Button
-            variant="cyan"
-            size="sm"
-            onClick={handleSaveSettings}
-            disabled={saving}
-            className="gap-1.5 shadow-sm"
-          >
-            <Save className="h-4 w-4" />
-            <span>{saving ? "Saving..." : "Save Settings"}</span>
-          </Button>
-        </div>
+        <Button variant="outline" size="sm" onClick={onNavigateDashboard} className="h-9 gap-1.5">
+          <ArrowLeft className="h-4 w-4" />
+          <span>Dashboard</span>
+        </Button>
       </div>
 
       {/* Accordion Settings List */}
-      <div className="rounded-xl border border-border/80 bg-card/60 backdrop-blur-sm divide-y divide-border/60 shadow-sm overflow-hidden">
-        <Accordion
-          type="multiple"
-          value={openSections}
-          onValueChange={setOpenSections}
-          className="divide-y divide-border/60"
-        >
+      <Accordion
+        type="multiple"
+        value={openSections}
+        onValueChange={setOpenSections}
+        className="space-y-6"
+      >
+        {/* ================================================================
+            GROUP 1: CONNECTION & AREA
+            ================================================================ */}
+        <div className="space-y-2">
+          <div className="px-1 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+            Connection &amp; Area
+          </div>
+          <div className="rounded-xl border border-border/80 bg-card/60 backdrop-blur-sm divide-y divide-border/60 shadow-sm overflow-hidden">
           {/* ================================================================
-              SECTION 1: GEOFENCING PERIMETER
+              SECTION 0: AIS DATA SOURCE & FEED CONFIGURATION
+              ================================================================ */}
+          <AccordionItem value="data_source">
+            <AccordionTrigger>
+              <div className="flex flex-wrap items-center justify-between gap-2 w-full pr-2">
+                <div className="space-y-0.5 text-left">
+                  <div className="flex items-center gap-2 text-sm sm:text-base font-semibold text-foreground">
+                    <Radio className="h-4 w-4 text-sky-400 shrink-0" />
+                    <span>AIS Data Source</span>
+                  </div>
+                </div>
+                <Badge
+                  variant="outline"
+                  className={
+                    isNoSourceSelected
+                      ? "text-[11px] font-medium border-rose-500/50 text-rose-600 dark:text-rose-400 bg-rose-500/10"
+                      : isConnectedOrReceiving
+                        ? "text-[11px] font-medium border-emerald-500/40 text-emerald-400 bg-emerald-500/10"
+                        : "text-[11px] font-medium border-amber-500/40 text-amber-400 bg-amber-500/10"
+                  }
+                >
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full mr-1.5 inline-block ${
+                      isNoSourceSelected
+                        ? "bg-rose-500"
+                        : isConnectedOrReceiving
+                          ? "bg-emerald-400 animate-pulse"
+                          : "bg-amber-400"
+                    }`}
+                  />
+                  {isNoSourceSelected ? "No Source Selected" : ingestorStatus}
+                </Badge>
+              </div>
+            </AccordionTrigger>
+            <AccordionContent className="space-y-5 px-3 sm:px-6 pt-2 pb-6 border-t border-border/40 bg-background/30">
+              {/* Live Ingest Status Banner */}
+              <div className="rounded-lg border border-border/70 bg-card min-w-0 max-w-full overflow-hidden">
+                <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div
+                      className={`h-2.5 w-2.5 rounded-full shrink-0 ${
+                        isNoSourceSelected
+                          ? "bg-rose-500"
+                          : isConnectedOrReceiving
+                            ? "bg-emerald-400"
+                            : "bg-amber-400"
+                      }`}
+                    />
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground truncate">
+                        <span>{ingestSourceLabel}</span>
+                        {!isNoSourceSelected && (
+                          <>
+                            <span className="text-muted-foreground font-normal">·</span>
+                            <span
+                              className={
+                                isConnectedOrReceiving
+                                  ? "text-emerald-600 dark:text-emerald-400"
+                                  : "text-amber-600 dark:text-amber-400"
+                              }
+                            >
+                              {ingestorStatus}
+                            </span>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <Badge variant="secondary" className="text-[11px] font-mono">
+                      {totalMessagesReceived.toLocaleString()} msgs
+                    </Badge>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => setIngestInfoExpanded((prev) => !prev)}
+                      className="h-6 px-2 text-[11px] text-muted-foreground hover:text-foreground gap-1"
+                    >
+                      <span>More info</span>
+                      {ingestInfoExpanded ? (
+                        <ChevronUp className="h-3 w-3" />
+                      ) : (
+                        <ChevronDown className="h-3 w-3" />
+                      )}
+                    </Button>
+                  </div>
+                </div>
+                {ingestInfoExpanded && (
+                  <div className="grid grid-cols-2 sm:grid-cols-[minmax(0,1.7fr)_repeat(3,minmax(0,1fr))] gap-x-4 gap-y-2 border-t border-border/60 bg-muted/30 px-3.5 py-2.5 text-[11px]">
+                    <div className="col-span-2 sm:col-span-1 min-w-0">
+                      <div className="text-muted-foreground">Last Packet</div>
+                      <div className="font-mono font-medium text-foreground whitespace-normal break-words">
+                        {lastPacketTime
+                          ? `${formatRelativeTime(lastPacketTime)} (${formatShortTime(lastPacketTime)})`
+                          : "None yet"}
+                      </div>
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-muted-foreground">Position Reports</div>
+                      <div className="font-mono font-medium text-foreground">
+                        {positionMessagesProcessed.toLocaleString()}
+                      </div>
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-muted-foreground">Outside Area</div>
+                      <div className="font-mono font-medium text-foreground">
+                        {outsideGeofenceDropped.toLocaleString()}
+                      </div>
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-muted-foreground">Transport</div>
+                      <div className="font-mono font-medium text-foreground truncate">
+                        {ingestModeLabel}
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Source Selector Cards */}
+              <div className="space-y-2">
+                <Label className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                  Connection Method
+                </Label>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  {/* Card 1: AIS-catcher (Direct) */}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIngestPreset("AISCATCHER");
+                      if (ingestMode === "MQTT" || ingestMode === "NONE") {
+                        setIngestMode("AUTO");
+                      }
+                    }}
+                    className={`flex items-start gap-3 rounded-lg border p-3.5 text-left transition-all min-w-0 max-w-full overflow-hidden ${
+                      ingestPreset === "AISCATCHER"
+                        ? "border-sky-500 bg-sky-500/10 shadow-sm"
+                        : "border-border/70 bg-card hover:border-border hover:bg-accent/40"
+                    }`}
+                  >
+                    <div
+                      className={`mt-0.5 rounded-md p-2 shrink-0 ${
+                        ingestPreset === "AISCATCHER"
+                          ? "bg-sky-500/20 text-sky-400"
+                          : "bg-muted text-muted-foreground"
+                      }`}
+                    >
+                      <Plug className="h-4 w-4" />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs sm:text-sm font-semibold text-foreground">
+                          AIS-catcher
+                        </span>
+                        {ingestPreset === "AISCATCHER" && (
+                          <Badge className="text-[10px] px-1.5 py-0 h-4 bg-sky-500/20 text-sky-400 border-sky-500/30">
+                            Active
+                          </Badge>
+                        )}
+                      </div>
+                      <p className="text-[11px] text-muted-foreground mt-0.5 leading-snug">
+                        Connect directly to AIS-catcher on your local network.
+                      </p>
+                    </div>
+                  </button>
+
+                  {/* Card 2: Home Assistant (Mosquitto) */}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIngestPreset("HOME_ASSISTANT");
+                    }}
+                    className={`flex items-start gap-3 rounded-lg border p-3.5 text-left transition-all min-w-0 max-w-full overflow-hidden ${
+                      ingestPreset === "HOME_ASSISTANT"
+                        ? "border-sky-500 bg-sky-500/10 shadow-sm"
+                        : "border-border/70 bg-card hover:border-border hover:bg-accent/40"
+                    }`}
+                  >
+                    <div
+                      className={`mt-0.5 rounded-md p-2 shrink-0 ${
+                        ingestPreset === "HOME_ASSISTANT"
+                          ? "bg-sky-500/20 text-sky-400"
+                          : "bg-muted text-muted-foreground"
+                      }`}
+                    >
+                      <Home className="h-4 w-4" />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs sm:text-sm font-semibold text-foreground">
+                          Home Assistant
+                        </span>
+                        {ingestPreset === "HOME_ASSISTANT" && (
+                          <Badge className="text-[10px] px-1.5 py-0 h-4 bg-sky-500/20 text-sky-400 border-sky-500/30">
+                            Active
+                          </Badge>
+                        )}
+                      </div>
+                      <p className="text-[11px] text-muted-foreground mt-0.5 leading-snug">
+                        Use your Home Assistant Mosquitto broker.
+                      </p>
+                    </div>
+                  </button>
+
+                  {/* Card 3: Standalone MQTT */}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIngestPreset("MQTT");
+                    }}
+                    className={`flex items-start gap-3 rounded-lg border p-3.5 text-left transition-all min-w-0 max-w-full overflow-hidden ${
+                      ingestPreset === "MQTT"
+                        ? "border-sky-500 bg-sky-500/10 shadow-sm"
+                        : "border-border/70 bg-card hover:border-border hover:bg-accent/40"
+                    }`}
+                  >
+                    <div
+                      className={`mt-0.5 rounded-md p-2 shrink-0 ${
+                        ingestPreset === "MQTT"
+                          ? "bg-sky-500/20 text-sky-400"
+                          : "bg-muted text-muted-foreground"
+                      }`}
+                    >
+                      <Server className="h-4 w-4" />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs sm:text-sm font-semibold text-foreground">
+                          MQTT Broker
+                        </span>
+                        {ingestPreset === "MQTT" && (
+                          <Badge className="text-[10px] px-1.5 py-0 h-4 bg-sky-500/20 text-sky-400 border-sky-500/30">
+                            Active
+                          </Badge>
+                        )}
+                      </div>
+                      <p className="text-[11px] text-muted-foreground mt-0.5 leading-snug">
+                        Connect to any local or cloud MQTT broker.
+                      </p>
+                    </div>
+                  </button>
+                </div>
+              </div>
+
+              {/* ============================================================
+                  MODE A: HOME ASSISTANT (MOSQUITTO) CONFIGURATION
+                  ============================================================ */}
+              {ingestPreset === "HOME_ASSISTANT" && (
+                <div className="space-y-4 rounded-lg border border-border/70 bg-card p-4 min-w-0 max-w-full overflow-hidden">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-border/50 pb-3">
+                    <div>
+                      <div className="text-xs font-semibold text-foreground uppercase tracking-wider flex items-center gap-1.5">
+                        <Home className="h-3.5 w-3.5 text-sky-400 shrink-0" />
+                        <span>Home Assistant Mosquitto Broker</span>
+                      </div>
+                      <p className="text-[11px] text-muted-foreground mt-0.5">
+                        Leave host as <code className="text-foreground font-mono">auto</code> to automatically find Home Assistant on your network, or enter its IP.
+                      </p>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={handleDiscoverHaMqtt}
+                      disabled={discoveringMqtt}
+                      className="h-8 text-xs gap-1.5 shrink-0 self-start sm:self-center"
+                    >
+                      {discoveringMqtt ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Search className="h-3.5 w-3.5 text-sky-400" />
+                      )}
+                      <span>{discoveringMqtt ? "Scanning..." : "Auto-Detect Broker"}</span>
+                    </Button>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div className="space-y-1.5">
+                      <Label htmlFor="ha-mqtt-host" className="text-xs">
+                        Home Assistant Host / IP
+                      </Label>
+                      <Input
+                        id="ha-mqtt-host"
+                        type="text"
+                        placeholder="auto or homeassistant.local"
+                        value={haMqttHost}
+                        onChange={(e) => setHaMqttHost(e.target.value)}
+                        className="text-xs bg-background font-mono"
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label htmlFor="ha-mqtt-user" className="text-xs">
+                        MQTT Username
+                      </Label>
+                      <Input
+                        id="ha-mqtt-user"
+                        type="text"
+                        placeholder="Same login as your AIS feeder"
+                        value={haMqttUsername}
+                        onChange={(e) => setHaMqttUsername(e.target.value)}
+                        className="text-xs bg-background"
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label htmlFor="ha-mqtt-pass" className="text-xs">
+                        MQTT Password
+                      </Label>
+                      <Input
+                        id="ha-mqtt-pass"
+                        type="password"
+                        placeholder="HA / Mosquitto password"
+                        value={haMqttPassword}
+                        onChange={(e) => setHaMqttPassword(e.target.value)}
+                        className="text-xs bg-background"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Collapsible Advanced Options & Quick Setup Guide */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                    <div className="flex flex-wrap items-center gap-3">
+                      <button
+                        type="button"
+                        onClick={() => setShowHaAdvanced((v) => !v)}
+                        className="text-xs text-muted-foreground hover:text-foreground flex items-center gap-1 transition-colors"
+                      >
+                        {showHaAdvanced ? (
+                          <ChevronUp className="h-3.5 w-3.5" />
+                        ) : (
+                          <ChevronDown className="h-3.5 w-3.5" />
+                        )}
+                        <span>Advanced Port & Topics ({haMqttPort || 1883})</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setShowHaGuide((v) => !v)}
+                        className="text-xs text-sky-400 hover:text-sky-300 flex items-center gap-1 transition-colors"
+                      >
+                        <HelpCircle className="h-3.5 w-3.5" />
+                        <span>{showHaGuide ? "Hide Setup Guide" : "How do I find my HA credentials?"}</span>
+                      </button>
+                    </div>
+
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => handleTestMqttConnection("HOME_ASSISTANT")}
+                      disabled={testingMqtt}
+                      className="h-8 text-xs gap-1.5"
+                    >
+                      {testingMqtt ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />
+                      )}
+                      <span>{testingMqtt ? "Testing..." : "Test Connection"}</span>
+                    </Button>
+                  </div>
+
+                  {showHaAdvanced && (
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-border/50">
+                      <div className="space-y-1.5">
+                        <Label htmlFor="ha-mqtt-port" className="text-xs">
+                          Broker Port
+                        </Label>
+                        <Input
+                          id="ha-mqtt-port"
+                          type="text"
+                          inputMode="numeric"
+                          pattern="[0-9]*"
+                          value={haMqttPort}
+                          onChange={(e) => setHaMqttPort(sanitizeDigits(e.target.value))}
+                          className="text-xs bg-background font-mono"
+                        />
+                      </div>
+                      <div className="space-y-1.5 sm:col-span-2">
+                        <Label htmlFor="ha-mqtt-topic" className="text-xs">
+                          Subscribed AIS Topics (comma-separated)
+                        </Label>
+                        <Input
+                          id="ha-mqtt-topic"
+                          type="text"
+                          placeholder="ais/#, aiscatcher/#"
+                          value={haMqttTopic}
+                          onChange={(e) => setHaMqttTopic(e.target.value)}
+                          className="text-xs bg-background font-mono"
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {showHaGuide && (
+                    <div className="rounded-md border border-sky-500/30 bg-sky-500/5 p-3 text-xs space-y-1.5 text-muted-foreground">
+                      <div className="font-semibold text-foreground">
+                        Quick Setup for Home Assistant (Mosquitto Add-on):
+                      </div>
+                      <ol className="list-decimal list-inside space-y-1">
+                        <li>
+                          In Home Assistant, go to <strong>Settings → People → Users</strong> and create or use a dedicated user (e.g. <code className="text-foreground">mqtt</code>).
+                        </li>
+                        <li>
+                          Ensure your AIS feeder (such as <strong>AIS-catcher</strong>) publishes JSON messages to your broker under <code className="text-foreground">ais/#</code> or <code className="text-foreground">aiscatcher/#</code>.
+                        </li>
+                        <li>
+                          Click <strong>Test Connection</strong> above to verify Shipsy can reach Mosquitto, then click <strong>Save Settings</strong>.
+                        </li>
+                      </ol>
+                    </div>
+                  )}
+
+                  {haTestResult && (
+                    <div
+                      className={`rounded-md border px-3 py-2 text-xs flex items-center gap-2 ${
+                        haTestResult.ok
+                          ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                          : "border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300"
+                      }`}
+                    >
+                      {haTestResult.ok ? (
+                        <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
+                      ) : (
+                        <AlertTriangle className="h-4 w-4 text-rose-400 shrink-0" />
+                      )}
+                      <span>{haTestResult.message}</span>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* ============================================================
+                  MODE B: STANDALONE / EXTERNAL MQTT BROKER CONFIGURATION
+                  ============================================================ */}
+              {ingestPreset === "MQTT" && (
+                <div className="space-y-4 rounded-lg border border-border/70 bg-card p-4 min-w-0 max-w-full overflow-hidden">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-border/50 pb-3">
+                    <div>
+                      <div className="text-xs font-semibold text-foreground uppercase tracking-wider flex items-center gap-1.5">
+                        <Server className="h-3.5 w-3.5 text-sky-400 shrink-0" />
+                        <span>Standalone MQTT Broker Settings</span>
+                      </div>
+                      <p className="text-[11px] text-muted-foreground mt-0.5">
+                        Configure connection details for a dedicated local or cloud MQTT broker.
+                      </p>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => handleTestMqttConnection("MQTT")}
+                      disabled={testingMqtt}
+                      className="h-8 text-xs gap-1.5 shrink-0 self-start sm:self-center"
+                    >
+                      {testingMqtt ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />
+                      )}
+                      <span>{testingMqtt ? "Testing..." : "Test Connection"}</span>
+                    </Button>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div className="space-y-1.5 sm:col-span-2">
+                      <Label htmlFor="mqtt-host" className="text-xs">
+                        Broker Hostname or IP Address
+                      </Label>
+                      <Input
+                        id="mqtt-host"
+                        type="text"
+                        placeholder="e.g. 192.168.1.50 or mqtt.example.com"
+                        value={standaloneMqttHost}
+                        onChange={(e) => setStandaloneMqttHost(e.target.value)}
+                        className="text-xs bg-background font-mono"
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label htmlFor="mqtt-port" className="text-xs">
+                        Port
+                      </Label>
+                      <Input
+                        id="mqtt-port"
+                        type="text"
+                        inputMode="numeric"
+                        pattern="[0-9]*"
+                        placeholder="1883"
+                        value={standaloneMqttPort}
+                        onChange={(e) => setStandaloneMqttPort(sanitizeDigits(e.target.value))}
+                        className="text-xs bg-background font-mono"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="space-y-1.5">
+                      <Label htmlFor="mqtt-user" className="text-xs">
+                        Username <span className="text-muted-foreground font-normal">(Leave blank if anonymous)</span>
+                      </Label>
+                      <Input
+                        id="mqtt-user"
+                        type="text"
+                        placeholder="Optional username"
+                        value={standaloneMqttUsername}
+                        onChange={(e) => setStandaloneMqttUsername(e.target.value)}
+                        className="text-xs bg-background"
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label htmlFor="mqtt-pass" className="text-xs">
+                        Password <span className="text-muted-foreground font-normal">(Optional)</span>
+                      </Label>
+                      <Input
+                        id="mqtt-pass"
+                        type="password"
+                        placeholder="Optional password"
+                        value={standaloneMqttPassword}
+                        onChange={(e) => setStandaloneMqttPassword(e.target.value)}
+                        className="text-xs bg-background"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end pt-1">
+                    <div className="space-y-1.5 sm:col-span-2">
+                      <Label htmlFor="mqtt-topic" className="text-xs">
+                        MQTT Topics (comma-separated)
+                      </Label>
+                      <Input
+                        id="mqtt-topic"
+                        type="text"
+                        placeholder="ais/#, aiscatcher/#"
+                        value={standaloneMqttTopic}
+                        onChange={(e) => setStandaloneMqttTopic(e.target.value)}
+                        className="text-xs bg-background font-mono"
+                      />
+                    </div>
+                    <div className="flex items-center justify-between rounded-md border border-border/70 bg-background px-3 py-2">
+                      <Label htmlFor="mqtt-tls" className="text-xs cursor-pointer">
+                        Use TLS / SSL
+                      </Label>
+                      <Switch
+                        id="mqtt-tls"
+                        checked={standaloneMqttTls}
+                        onCheckedChange={(checked) => {
+                          setStandaloneMqttTls(checked);
+                          if (checked && standaloneMqttPort === "1883") setStandaloneMqttPort("8883");
+                          if (!checked && standaloneMqttPort === "8883") setStandaloneMqttPort("1883");
+                        }}
+                      />
+                    </div>
+                  </div>
+
+                  {standaloneTestResult && (
+                    <div
+                      className={`rounded-md border px-3 py-2 text-xs flex items-center gap-2 ${
+                        standaloneTestResult.ok
+                          ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                          : "border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300"
+                      }`}
+                    >
+                      {standaloneTestResult.ok ? (
+                        <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
+                      ) : (
+                        <AlertTriangle className="h-4 w-4 text-rose-400 shrink-0" />
+                      )}
+                      <span>{standaloneTestResult.message}</span>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* ============================================================
+                  MODE C: AIS-CATCHER DIRECT / AUTO-SCAN CONFIGURATION
+                  ============================================================ */}
+              {ingestPreset === "AISCATCHER" && (
+                <div className="space-y-4 rounded-lg border border-border/70 bg-card p-4 min-w-0 max-w-full overflow-hidden">
+                  <div className="border-b border-border/50 pb-3">
+                    <div className="text-xs font-semibold text-foreground uppercase tracking-wider flex items-center gap-1.5">
+                      <Plug className="h-3.5 w-3.5 text-sky-400 shrink-0" />
+                      <span>AIS-catcher Direct Connection</span>
+                    </div>
+                    <p className="text-[11px] text-muted-foreground mt-0.5">
+                      Auto-scan your local network for AIS-catcher&apos;s Web UI (:8100) or TCP server, or listen for UDP/TCP packets directly.
+                    </p>
+                  </div>
+
+                  {aiscatcherScanResults && (
+                    <div
+                      className={`rounded-md border px-3 py-2 text-xs space-y-2 ${
+                        aiscatcherScanResults.found
+                          ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                          : "border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-300"
+                      }`}
+                    >
+                      <div className="flex items-center gap-2">
+                        {aiscatcherScanResults.found ? (
+                          <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
+                        ) : (
+                          <AlertTriangle className="h-4 w-4 text-amber-400 shrink-0" />
+                        )}
+                        <span>{aiscatcherScanResults.message}</span>
+                      </div>
+                      {aiscatcherScanResults.sources.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5 pt-1">
+                          {aiscatcherScanResults.sources.map((src, idx) => (
+                            <Button
+                              key={`${src.host}-${src.port}-${idx}`}
+                              type="button"
+                              variant="secondary"
+                              size="sm"
+                              className="h-7 text-[11px]"
+                              onClick={() => {
+                                if (src.type === "aiscatcher_http" && src.url) {
+                                  setIngestMode("AISCATCHER_HTTP");
+                                  setAiscatcherUrl(src.url);
+                                } else {
+                                  setIngestMode("TCP_CONNECT");
+                                  setTcpHost(src.host);
+                                  setTcpPort(String(src.port));
+                                }
+                              }}
+                            >
+                              Use {src.label}
+                              {typeof src.ship_count === "number" ? ` (${src.ship_count} ships)` : ""}
+                            </Button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div className={ingestMode === "AUTO" ? "space-y-1.5 sm:col-span-2" : "space-y-1.5"}>
+                      <Label className="text-xs">Connection Mode</Label>
+                      <div className="flex gap-2">
+                        <Select value={ingestMode} onValueChange={setIngestMode}>
+                          <SelectTrigger className="text-xs bg-background flex-1 min-w-0">
+                            <SelectValue placeholder="Select mode" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="AUTO">Auto-Detect</SelectItem>
+                            <SelectItem value="AISCATCHER_HTTP">Poll AIS-catcher Web UI (:8100)</SelectItem>
+                            <SelectItem value="UDP">UDP Listener (Push from AIS-catcher)</SelectItem>
+                            <SelectItem value="TCP_CONNECT">TCP Client (Pull from AIS-catcher -S)</SelectItem>
+                            <SelectItem value="TCP_LISTEN">TCP Server Listener (Push to Shipsy)</SelectItem>
+                          </SelectContent>
+                        </Select>
+                        {ingestMode === "AUTO" && (
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            size="sm"
+                            onClick={handleDiscoverAiscatcher}
+                            disabled={scanningAiscatcher}
+                            className="h-9 text-xs gap-1.5 shrink-0"
+                          >
+                            {scanningAiscatcher ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />
+                            )}
+                            <span>{scanningAiscatcher ? "Testing..." : "Test"}</span>
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+
+                    {ingestMode === "AISCATCHER_HTTP" && (
+                      <div className="space-y-1.5 sm:col-span-2">
+                        <Label htmlFor="aiscatcher-url" className="text-xs">
+                          AIS-catcher Web UI URL
+                        </Label>
+                        <div className="flex gap-2">
+                          <Input
+                            id="aiscatcher-url"
+                            type="text"
+                            placeholder="e.g. 192.168.7.135 or http://aiscatcher.local (defaults to :8100)"
+                            value={aiscatcherUrl}
+                            onChange={(e) => {
+                              setAiscatcherUrl(e.target.value);
+                              setAiscatcherTestResult(null);
+                            }}
+                            className="text-xs bg-background font-mono flex-1 min-w-0"
+                          />
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            size="sm"
+                            onClick={handleTestAiscatcher}
+                            disabled={testingAiscatcher || !aiscatcherUrl.trim()}
+                            className="h-9 text-xs gap-1.5 shrink-0"
+                          >
+                            {testingAiscatcher ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />
+                            )}
+                            <span>{testingAiscatcher ? "Testing..." : "Test"}</span>
+                          </Button>
+                        </div>
+                      </div>
+                    )}
+
+                    {ingestMode === "UDP" && (
+                      <div className="space-y-1.5">
+                        <Label htmlFor="stream-udp-port" className="text-xs">
+                          UDP Listen Port
+                        </Label>
+                        <Input
+                          id="stream-udp-port"
+                          type="text"
+                          inputMode="numeric"
+                          pattern="[0-9]*"
+                          value={udpPort}
+                          onChange={(e) => setUdpPort(sanitizeDigits(e.target.value))}
+                          className="text-xs bg-background font-mono"
+                        />
+                      </div>
+                    )}
+
+                    {(ingestMode === "TCP_LISTEN" || ingestMode === "TCP_CONNECT") && (
+                      <>
+                        {ingestMode === "TCP_CONNECT" && (
+                          <div className="space-y-1.5">
+                            <Label htmlFor="stream-tcp-host" className="text-xs">
+                              AIS-catcher Host / IP
+                            </Label>
+                            <Input
+                              id="stream-tcp-host"
+                              type="text"
+                              placeholder="192.168.1.100"
+                              value={tcpHost}
+                              onChange={(e) => setTcpHost(e.target.value)}
+                              className="text-xs bg-background font-mono"
+                            />
+                          </div>
+                        )}
+                        <div className="space-y-1.5">
+                          <Label htmlFor="stream-tcp-port" className="text-xs">
+                            {ingestMode === "TCP_CONNECT" ? "AIS-catcher TCP Port" : "TCP Listen Port"}
+                          </Label>
+                          <Input
+                            id="stream-tcp-port"
+                            type="text"
+                            inputMode="numeric"
+                            pattern="[0-9]*"
+                            value={tcpPort}
+                            onChange={(e) => setTcpPort(sanitizeDigits(e.target.value))}
+                            className="text-xs bg-background font-mono"
+                          />
+                        </div>
+                      </>
+                    )}
+                  </div>
+
+                  {aiscatcherTestResult && (
+                    <div
+                      className={`rounded-md border px-3 py-2 text-xs flex items-center gap-2 ${
+                        aiscatcherTestResult.ok
+                          ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                          : "border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300"
+                      }`}
+                    >
+                      {aiscatcherTestResult.ok ? (
+                        <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
+                      ) : (
+                        <AlertTriangle className="h-4 w-4 text-rose-400 shrink-0" />
+                      )}
+                      <span>{aiscatcherTestResult.message}</span>
+                    </div>
+                  )}
+
+                  {(ingestMode === "AUTO" || ingestMode === "UDP") && (
+                    <div className="pt-1">
+                      <button
+                        type="button"
+                        onClick={() => setShowAiscatcherCli((v) => !v)}
+                        className="text-xs text-muted-foreground hover:text-foreground flex items-center gap-1 transition-colors py-1"
+                      >
+                        {showAiscatcherCli ? (
+                          <ChevronUp className="h-3.5 w-3.5" />
+                        ) : (
+                          <ChevronDown className="h-3.5 w-3.5" />
+                        )}
+                        <span>
+                          {ingestMode === "AUTO"
+                            ? "Advanced: Listen Ports"
+                            : "Advanced: Headless CLI command"}
+                        </span>
+                      </button>
+                      {showAiscatcherCli && (
+                        <div className="mt-2 rounded-md border border-border/60 bg-background/60 p-3 text-[11px] text-muted-foreground space-y-3">
+                          {ingestMode === "AUTO" && (
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                              <div className="space-y-1.5">
+                                <Label htmlFor="stream-udp-port-adv" className="text-xs text-foreground">
+                                  UDP Listen Port
+                                </Label>
+                                <Input
+                                  id="stream-udp-port-adv"
+                                  type="text"
+                                  inputMode="numeric"
+                                  pattern="[0-9]*"
+                                  value={udpPort}
+                                  onChange={(e) => setUdpPort(sanitizeDigits(e.target.value))}
+                                  className="text-xs bg-background font-mono"
+                                />
+                              </div>
+                              <div className="space-y-1.5">
+                                <Label htmlFor="stream-tcp-port-adv" className="text-xs text-foreground">
+                                  TCP Listen Port
+                                </Label>
+                                <Input
+                                  id="stream-tcp-port-adv"
+                                  type="text"
+                                  inputMode="numeric"
+                                  pattern="[0-9]*"
+                                  value={tcpPort}
+                                  onChange={(e) => setTcpPort(sanitizeDigits(e.target.value))}
+                                  className="text-xs bg-background font-mono"
+                                />
+                              </div>
+                            </div>
+                          )}
+                          {ingestMode === "UDP" && (
+                            <div className="space-y-1">
+                              <div>Add this flag to push UDP packets directly to Shipsy:</div>
+                              <div className="font-mono text-foreground select-all break-all">
+                                AIS-catcher -u {aiscatcherScanResults?.local_ip || settingsData?.config?.local_ip || "<shipsy-ip>"} {udpPort || 5001}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Stale Feed Warning */}
+              <div className="rounded-lg border border-border/70 bg-card p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="space-y-0.5 min-w-0">
+                  <Label className="text-xs font-semibold text-foreground">
+                    Stale Feed Warning
+                  </Label>
+                  <p className="text-[11px] text-muted-foreground">
+                    Flag the toolbar connection icon amber if no AIS packets arrive within this window.
+                  </p>
+                </div>
+                <Select value={staleFeedMinutes} onValueChange={setStaleFeedMinutes}>
+                  <SelectTrigger className="w-full sm:w-44 text-xs bg-background shrink-0">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="15">15 minutes</SelectItem>
+                    <SelectItem value="30">30 minutes</SelectItem>
+                    <SelectItem value="60">1 hour (Default)</SelectItem>
+                    <SelectItem value="120">2 hours</SelectItem>
+                    <SelectItem value="360">6 hours</SelectItem>
+                    <SelectItem value="0">Off</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            </AccordionContent>
+          </AccordionItem>
+
+          {/* ================================================================
+              SECTION 1: LOCATION & GEOFENCE
               ================================================================ */}
           <AccordionItem value="geofence">
             <AccordionTrigger>
-              <div className="flex items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 w-full pr-2">
                 <div className="space-y-0.5 text-left">
                   <div className="flex items-center gap-2 text-sm sm:text-base font-semibold text-foreground">
                     <MapPin className="h-4 w-4 text-sky-400 shrink-0" />
-                    <span>Geofence & Home Location</span>
+                    <span>Location &amp; Geofence</span>
                   </div>
                 </div>
+                {(!hasHomeLocation || !hasTrackingArea) && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {!hasHomeLocation && (
+                      <Badge
+                        variant="outline"
+                        className="text-[11px] font-medium border-rose-500/50 text-rose-600 dark:text-rose-400 bg-rose-500/10"
+                      >
+                        <span className="h-1.5 w-1.5 rounded-full mr-1.5 inline-block bg-rose-500" />
+                        No Home Location Set
+                      </Badge>
+                    )}
+                    {!hasTrackingArea && (
+                      <Badge
+                        variant="outline"
+                        className="text-[11px] font-medium border-rose-500/50 text-rose-600 dark:text-rose-400 bg-rose-500/10"
+                      >
+                        <span className="h-1.5 w-1.5 rounded-full mr-1.5 inline-block bg-rose-500" />
+                        No Tracking Area Set
+                      </Badge>
+                    )}
+                  </div>
+                )}
               </div>
             </AccordionTrigger>
-            <AccordionContent className="space-y-6 px-3 sm:px-6 pt-2 pb-6 border-t border-border/40 bg-background/30">
-              {/* Top-Level Home Reference Point (Always active for CPA, Map & Tides) */}
-              <div className="space-y-3.5 rounded-lg border border-border/70 bg-card p-4 min-w-0 max-w-full overflow-hidden">
+            <AccordionContent className="px-3 sm:px-6 pt-2 pb-5 border-t border-border/40 bg-background/30 divide-y divide-border/50">
+              {/* Home Location */}
+              <div className="py-3 space-y-3.5 min-w-0 max-w-full overflow-hidden">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                   <div className="min-w-0">
                     <div className="text-xs font-semibold text-foreground uppercase tracking-wider flex items-center gap-1.5">
                       <Navigation className="h-3.5 w-3.5 text-sky-400 shrink-0" />
-                      <span>Home Reference Point</span>
+                      <span>Home Location</span>
                     </div>
                     <p className="text-xs text-muted-foreground mt-0.5">
-                      Base location used to center the live map, calculate vessel CPA distances, and locate nearby tide stations.
+                      Centers the live map and finds nearby tide stations.
                     </p>
                   </div>
-                  {homeAddress && (
+                  {homeAddress &&
+                    homeAddress.trim().toLowerCase() !== "current device location" && (
                     <Badge
                       variant="outline"
                       className="text-[11px] font-normal border-sky-500/30 text-sky-400 bg-sky-500/10 shrink-0 self-start sm:self-center py-1 px-2.5 max-w-full min-w-0"
@@ -665,7 +2303,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 {/* Address / Location Search Bar */}
                 <form onSubmit={handleSearchAddress} className="space-y-2 pt-1 min-w-0">
                   <Label htmlFor="address-search" className="text-xs font-medium text-foreground">
-                    Lookup by Address, Port, Marina, or Postcode
+                    Search Address, Port, or Postcode
                   </Label>
                   <div className="flex flex-col sm:flex-row gap-2 min-w-0">
                     <div className="relative flex-1 min-w-0">
@@ -676,7 +2314,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         placeholder="e.g. Dover Marina, Cowes, or SW1A 1AA..."
                         value={addressSearchInput}
                         onChange={(e) => setAddressSearchInput(e.target.value)}
-                        className="pl-8 pr-8 text-xs bg-background min-w-0"
+                        className="pl-8 pr-8 text-xs bg-background min-w-0 h-9"
                       />
                       {addressSearchInput && (
                         <button
@@ -698,7 +2336,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         size="sm"
                         variant="default"
                         disabled={searchingAddress || !addressSearchInput.trim()}
-                        className="text-xs h-9 px-3"
+                        className="text-xs h-9 px-3 flex-1 sm:flex-initial"
                       >
                         {searchingAddress ? (
                           <>
@@ -719,14 +2357,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         onClick={handleDetectLocation}
                         disabled={detectingLocation}
                         title="Use device GPS location"
-                        className="text-xs h-9 px-3 border-border/80"
+                        className="text-xs h-9 px-3 border-border/80 flex-1 sm:flex-initial"
                       >
                         {detectingLocation ? (
                           <Loader2 className="h-3.5 w-3.5 animate-spin" />
                         ) : (
                           <Crosshair className="h-3.5 w-3.5 mr-1.5 text-sky-400" />
                         )}
-                        <span>Detect GPS</span>
+                        <span>Use GPS</span>
                       </Button>
                     </div>
                   </div>
@@ -736,7 +2374,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 {geocodeCandidates.length > 0 && (
                   <div className="rounded-md border border-border/80 bg-background/95 p-2 space-y-1 shadow-md max-h-56 overflow-y-auto">
                     <div className="text-[11px] font-semibold text-muted-foreground px-2 py-0.5">
-                      Select Matching Location:
+                      Select a match:
                     </div>
                     {geocodeCandidates.map((cand, idx) => (
                       <button
@@ -762,10 +2400,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 )}
 
                 {/* Active Coordinates & Collapsible Manual Fine-Tuning */}
-                <div className="pt-2 border-t border-border/40">
+                <div className="pt-1">
                   <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                     <div className="flex items-center gap-2 min-w-0">
-                      <span className="text-muted-foreground shrink-0">Current Coordinates:</span>
+                      <span className="text-muted-foreground shrink-0">Coordinates:</span>
                       <span className="font-mono font-medium text-foreground truncate">
                         {homeLat || "—"}, {homeLon || "—"}
                       </span>
@@ -775,9 +2413,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       variant="ghost"
                       size="sm"
                       onClick={() => setShowManualCoords(!showManualCoords)}
-                      className="h-7 text-[11px] text-muted-foreground hover:text-foreground px-2"
+                      className="h-8 text-[11px] text-muted-foreground hover:text-foreground px-2"
                     >
-                      <span>{showManualCoords ? "Hide manual coordinates" : "Edit coordinates manually"}</span>
+                      <span>{showManualCoords ? "Hide manual coordinates" : "Edit coordinates"}</span>
                       {showManualCoords ? (
                         <ChevronUp className="h-3 w-3 ml-1" />
                       ) : (
@@ -788,16 +2426,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
                   {/* Manual Coordinates Form */}
                   {showManualCoords && (
-                    <div className="mt-3 p-3 rounded-lg bg-background/50 border border-border/50 grid grid-cols-1 sm:grid-cols-2 gap-3 min-w-0">
+                    <div className="mt-3 p-3 rounded-lg bg-card border border-border/60 grid grid-cols-1 sm:grid-cols-2 gap-3 min-w-0">
                       <div className="space-y-1">
-                        <Label htmlFor="home-lat" className="text-xs font-medium">Latitude (Decimal Degrees)</Label>
+                        <Label htmlFor="home-lat" className="text-xs font-medium">Latitude</Label>
                         <Input
                           id="home-lat"
-                          type="number"
-                          step="0.000001"
+                          type="text"
                           value={homeLat}
                           onChange={(e) => {
-                            setHomeLat(e.target.value);
+                            setHomeLat(sanitizeSignedDecimal(e.target.value));
                             setHomeAddress("");
                           }}
                           className="font-mono text-xs"
@@ -805,14 +2442,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         />
                       </div>
                       <div className="space-y-1">
-                        <Label htmlFor="home-lon" className="text-xs font-medium">Longitude (Decimal Degrees)</Label>
+                        <Label htmlFor="home-lon" className="text-xs font-medium">Longitude</Label>
                         <Input
                           id="home-lon"
-                          type="number"
-                          step="0.000001"
+                          type="text"
                           value={homeLon}
                           onChange={(e) => {
-                            setHomeLon(e.target.value);
+                            setHomeLon(sanitizeSignedDecimal(e.target.value));
                             setHomeAddress("");
                           }}
                           className="font-mono text-xs"
@@ -824,33 +2460,33 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
               </div>
 
-              {/* Radio Button Selector for Geofence Mode */}
-              <div className="space-y-2">
+              {/* Tracking Area Mode */}
+              <div className="py-4 space-y-2.5">
                 <Label className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">
-                  Detection Mode
+                  Tracking Area
                 </Label>
                 <RadioGroup
                   name="geofence-mode"
                   value={geofenceMode}
-                  onValueChange={setGeofenceMode}
+                  onValueChange={(val) => {
+                    setGeofenceMode(val);
+                    setBboxError(null);
+                  }}
                   options={[
                     {
                       value: "RADIUS",
-                      title: "Radial Distance (Center + Radius)",
-                      description:
-                        "Detects any vessel passing within a specified circular radius around your home coordinates.",
+                      title: "Circle around Home",
+                      description: "Track ships passing within a set distance of your Home Location.",
                     },
                     {
                       value: "BBOX",
-                      title: "Bounding Box (Latitude & Longitude Bounds)",
-                      description:
-                        "Restricts recording strictly to vessels within min/max latitude and longitude boundaries.",
+                      title: "Custom Map Bounding Box",
+                      description: "Only track ships inside min/max latitude and longitude bounds.",
                     },
                     {
                       value: "NONE",
-                      title: "None (Unrestricted Tracking)",
-                      description:
-                        "Records transits for all received AIS vessels regardless of location.",
+                      title: "All Ships (No limit)",
+                      description: "Record every ship received by your AIS feed.",
                     },
                   ]}
                 />
@@ -858,96 +2494,110 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
               {/* Radial Mode Settings */}
               {geofenceMode === "RADIUS" && (
-                <div className="space-y-4 rounded-lg border border-border/70 bg-card p-4">
-                  <div className="space-y-0.5">
-                    <div className="text-xs font-medium text-foreground">Radial Detection Coverage</div>
-                    <p className="text-xs text-muted-foreground">
-                      Monitors all vessels that pass within {radiusKm} km of your Home Reference Point.
-                    </p>
+                <div className="py-4 space-y-3">
+                  <div className="flex justify-between items-center text-xs">
+                    <Label htmlFor="radius-slider" className="text-sm font-medium text-foreground">
+                      Detection Radius
+                    </Label>
+                    <span className="font-mono font-medium text-sky-400">{radiusKm} km</span>
                   </div>
-
-                  <div className="space-y-2 pt-1">
-                    <div className="flex justify-between items-center text-xs">
-                      <Label htmlFor="radius-slider" className="text-xs">Detection Radius</Label>
-                      <span className="font-mono font-medium text-sky-400">{radiusKm} km</span>
-                    </div>
-                    <Slider
-                      id="radius-slider"
-                      min={1}
-                      max={60}
-                      step={1}
-                      value={[radiusKm]}
-                      onValueChange={([val]) => setRadiusKm(val)}
-                      className="pt-1"
-                    />
-                    <div className="flex justify-between text-[10px] text-muted-foreground font-mono">
-                      <span>1 km</span>
-                      <span>30 km</span>
-                      <span>60 km</span>
-                    </div>
+                  <Slider
+                    id="radius-slider"
+                    min={1}
+                    max={60}
+                    step={1}
+                    value={[radiusKm]}
+                    onValueChange={([val]) => setRadiusKm(val)}
+                    className="pt-1"
+                  />
+                  <div className="flex justify-between text-[10px] text-muted-foreground font-mono">
+                    <span>1 km</span>
+                    <span>30 km</span>
+                    <span>60 km</span>
                   </div>
                 </div>
               )}
 
               {/* Bounding Box Mode Settings */}
               {geofenceMode === "BBOX" && (
-                <div className="space-y-3 rounded-lg border border-border/70 bg-card p-4">
-                  <div className="text-xs font-medium text-foreground">Bounding Box Coordinates</div>
+                <div className="py-4 space-y-3">
+                  <div className="text-sm font-medium text-foreground">Map Box Coordinates</div>
                   <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 font-mono">
                     <div className="space-y-1.5">
-                      <Label htmlFor="lat-min" className="text-xs font-sans">Min Latitude</Label>
+                      <Label htmlFor="lat-min" className="text-xs font-sans">Min Lat</Label>
                       <Input
                         id="lat-min"
-                        type="number"
-                        step="0.0001"
+                        type="text"
                         value={latMin}
-                        onChange={(e) => setLatMin(e.target.value)}
-                        className="font-mono text-xs"
+                        onChange={(e) => {
+                          setLatMin(sanitizeSignedDecimal(e.target.value));
+                          setBboxError(null);
+                        }}
+                        className={`font-mono text-xs ${bboxError && !Number.isFinite(parseFloat(latMin)) ? "border-rose-500 focus-visible:ring-rose-500" : ""}`}
                         placeholder="51.4000"
                       />
                     </div>
                     <div className="space-y-1.5">
-                      <Label htmlFor="lat-max" className="text-xs font-sans">Max Latitude</Label>
+                      <Label htmlFor="lat-max" className="text-xs font-sans">Max Lat</Label>
                       <Input
                         id="lat-max"
-                        type="number"
-                        step="0.0001"
+                        type="text"
                         value={latMax}
-                        onChange={(e) => setLatMax(e.target.value)}
-                        className="font-mono text-xs"
+                        onChange={(e) => {
+                          setLatMax(sanitizeSignedDecimal(e.target.value));
+                          setBboxError(null);
+                        }}
+                        className={`font-mono text-xs ${bboxError && !Number.isFinite(parseFloat(latMax)) ? "border-rose-500 focus-visible:ring-rose-500" : ""}`}
                         placeholder="51.6000"
                       />
                     </div>
                     <div className="space-y-1.5">
-                      <Label htmlFor="lon-min" className="text-xs font-sans">Min Longitude</Label>
+                      <Label htmlFor="lon-min" className="text-xs font-sans">Min Lon</Label>
                       <Input
                         id="lon-min"
-                        type="number"
-                        step="0.0001"
+                        type="text"
                         value={lonMin}
-                        onChange={(e) => setLonMin(e.target.value)}
-                        className="font-mono text-xs"
+                        onChange={(e) => {
+                          setLonMin(sanitizeSignedDecimal(e.target.value));
+                          setBboxError(null);
+                        }}
+                        className={`font-mono text-xs ${bboxError && !Number.isFinite(parseFloat(lonMin)) ? "border-rose-500 focus-visible:ring-rose-500" : ""}`}
                         placeholder="-2.9000"
                       />
                     </div>
                     <div className="space-y-1.5">
-                      <Label htmlFor="lon-max" className="text-xs font-sans">Max Longitude</Label>
+                      <Label htmlFor="lon-max" className="text-xs font-sans">Max Lon</Label>
                       <Input
                         id="lon-max"
-                        type="number"
-                        step="0.0001"
+                        type="text"
                         value={lonMax}
-                        onChange={(e) => setLonMax(e.target.value)}
-                        className="font-mono text-xs"
+                        onChange={(e) => {
+                          setLonMax(sanitizeSignedDecimal(e.target.value));
+                          setBboxError(null);
+                        }}
+                        className={`font-mono text-xs ${bboxError && !Number.isFinite(parseFloat(lonMax)) ? "border-rose-500 focus-visible:ring-rose-500" : ""}`}
                         placeholder="-2.7000"
                       />
                     </div>
                   </div>
+                  {bboxError && (
+                    <p className="text-xs text-rose-500 font-medium">{bboxError}</p>
+                  )}
                 </div>
               )}
             </AccordionContent>
           </AccordionItem>
+          </div>
+        </div>
 
+        {/* ================================================================
+            GROUP 2: DISPLAY
+            ================================================================ */}
+        <div className="space-y-2">
+          <div className="px-1 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+            Display
+          </div>
+          <div className="rounded-xl border border-border/80 bg-card/60 backdrop-blur-sm divide-y divide-border/60 shadow-sm overflow-hidden">
           {/* ================================================================
               SECTION: DASHBOARD LAYOUT & ORDERING
               ================================================================ */}
@@ -962,7 +2612,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
               </div>
             </AccordionTrigger>
-            <AccordionContent className="space-y-6 px-3 sm:px-6 pt-2 pb-6 border-t border-border/40 bg-background/30">
+            <AccordionContent className="space-y-4 px-3 sm:px-6 pt-3 pb-6 border-t border-border/40 bg-background/30">
               <DashboardLayoutSettings
                 settingsData={settingsData}
                 onRefresh={onRefresh}
@@ -984,500 +2634,89 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
               </div>
             </AccordionTrigger>
-            <AccordionContent className="space-y-6 px-3 sm:px-6 pt-2 pb-6 border-t border-border/40 bg-background/30">
-              <div className="space-y-2">
-                <Label className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">
-                  Heading
-                </Label>
+            <AccordionContent className="px-3 sm:px-6 pt-2 pb-5 border-t border-border/40 bg-background/30 divide-y divide-border/50">
+              {/* Passage Direction Toggle */}
+              <div className="py-3 flex items-center justify-between gap-4">
+                <div className="space-y-0.5 pr-4">
+                  <Label className="text-sm font-medium text-foreground">
+                    Show Passage Direction (Left / Right)
+                  </Label>
+                  <p className="text-xs text-muted-foreground">
+                    Show whether ships are passing to your left or right.
+                  </p>
+                </div>
+                <Switch
+                  checked={relativeHeadingEnabled}
+                  onCheckedChange={setRelativeHeadingEnabled}
+                />
+              </div>
 
-                {/* Single UI Box for Passage Direction & Facing Direction */}
-                <div className="rounded-lg border border-border/70 bg-card p-4 space-y-4">
-                  {/* Passage Direction Toggle */}
-                  <div className="flex items-center justify-between gap-4">
+              {relativeHeadingEnabled && (
+                <>
+                  {/* Prioritise Passage Direction Toggle */}
+                  <div className="py-3.5 flex items-center justify-between gap-4 animate-in fade-in-50 duration-200">
                     <div className="space-y-0.5 pr-4">
-                      <Label className="text-sm font-semibold text-foreground">
-                        Show Passage Direction (Left / Right)
+                      <Label className="text-sm font-medium text-foreground">
+                        Show Left / Right First
                       </Label>
                       <p className="text-xs text-muted-foreground">
-                        Display whether passing ships are traveling to your left or right across your view.
+                        Display passage direction above the compass heading.
                       </p>
                     </div>
                     <Switch
-                      checked={relativeHeadingEnabled}
-                      onCheckedChange={setRelativeHeadingEnabled}
+                      checked={relativeHeadingPrioritised}
+                      onCheckedChange={setRelativeHeadingPrioritised}
                     />
                   </div>
 
-                  {/* Settings revealed when Show Passage Direction is toggled on */}
-                  {relativeHeadingEnabled && (
-                    <>
-                      {/* Prioritise Passage Direction Toggle */}
-                      <div className="border-t border-border/60 pt-4 flex items-center justify-between gap-4 animate-in fade-in-50 duration-200">
-                        <div className="space-y-0.5 pr-4">
-                          <Label className="text-sm font-semibold text-foreground">
-                            Prioritise Passage Direction
-                          </Label>
-                          <p className="text-xs text-muted-foreground">
-                            Show the passage direction as the main value, with compass heading and degrees underneath.
-                          </p>
-                        </div>
-                        <Switch
-                          checked={relativeHeadingPrioritised}
-                          onCheckedChange={setRelativeHeadingPrioritised}
-                        />
-                      </div>
-
-                      {/* Facing Direction Compass Selector */}
-                      <div className="border-t border-border/60 pt-4 space-y-3 animate-in fade-in-50 duration-200">
-                        <div className="space-y-1">
-                          <Label className="text-sm font-semibold text-foreground">
-                            Facing Direction
-                          </Label>
-                          <p className="text-xs text-muted-foreground">
-                            Choose the compass direction your window or vantage point faces.
-                          </p>
-                        </div>
-
-                        {/* Quick Compass Presets */}
-                        <div className="grid grid-cols-4 sm:grid-cols-8 gap-2">
-                          {[
-                            { label: "N", deg: 0 },
-                            { label: "NE", deg: 45 },
-                            { label: "E", deg: 90 },
-                            { label: "SE", deg: 135 },
-                            { label: "S", deg: 180 },
-                            { label: "SW", deg: 225 },
-                            { label: "W", deg: 270 },
-                            { label: "NW", deg: 315 },
-                          ].map((preset) => {
-                            const isSelected = Math.abs(observerFacingBearing - preset.deg) < 5;
-                            return (
-                              <Button
-                                key={preset.label}
-                                type="button"
-                                variant={isSelected ? "default" : "outline"}
-                                size="sm"
-                                onClick={() => setObserverFacingBearing(preset.deg)}
-                                className="h-8 text-xs font-mono"
-                              >
-                                {preset.label}
-                              </Button>
-                            );
-                          })}
-                        </div>
-
-                        {/* Dynamic simple explanation */}
-                        <div className="rounded-md bg-muted/60 p-2.5 text-xs text-muted-foreground font-mono">
-                          {(() => {
-                            const rightHeading = (observerFacingBearing + 90) % 360;
-                            const leftHeading = (observerFacingBearing - 90 + 360) % 360;
-                            const rightCardinal = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"][Math.round(rightHeading / 45) % 8];
-                            const leftCardinal = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"][Math.round(leftHeading / 45) % 8];
-                            return `Looking ${observerFacingBearing}°: Ships heading toward ${rightCardinal} pass to your Right →, and ships heading toward ${leftCardinal} pass to your ← Left.`;
-                          })()}
-                        </div>
-                      </div>
-                    </>
-                  )}
-                </div>
-              </div>
-            </AccordionContent>
-          </AccordionItem>
-
-          {/* ================================================================
-              SECTION 2: TRACKING & INACTIVITY THRESHOLDS
-              ================================================================ */}
-          <AccordionItem value="thresholds">
-            <AccordionTrigger>
-              <div className="flex items-center justify-between gap-3">
-                <div className="space-y-0.5 text-left">
-                  <div className="flex items-center gap-2 text-sm sm:text-base font-semibold text-foreground">
-                    <Timer className="h-4 w-4 text-emerald-400 shrink-0" />
-                    <span>Tracking Thresholds</span>
-                  </div>
-                </div>
-              </div>
-            </AccordionTrigger>
-            <AccordionContent className="space-y-6 px-3 sm:px-6 pt-2 pb-6 border-t border-border/40 bg-background/30">
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                <div className="space-y-3 rounded-lg border border-border/70 bg-card p-4">
-                  <div className="flex justify-between items-center text-xs">
-                    <Label className="font-medium text-foreground">Inactivity Timeout</Label>
-                    <span className="font-mono font-medium text-sky-400">{sessionTimeout} minutes</span>
-                  </div>
-                  <Slider
-                    min={1}
-                    max={60}
-                    step={1}
-                    value={[sessionTimeout]}
-                    onValueChange={([val]) => setSessionTimeout(val)}
-                  />
-                  <div className="flex justify-between text-[10px] text-muted-foreground font-mono">
-                    <span>1 min</span>
-                    <span>30 min</span>
-                    <span>60 min</span>
-                  </div>
-                  <p className="text-[11px] text-muted-foreground leading-relaxed pt-1">
-                    A vessel session is completed and saved to history when no new AIS position is received for this duration.
-                  </p>
-                </div>
-
-                <div className="space-y-3 rounded-lg border border-border/70 bg-card p-4">
-                  <div className="flex justify-between items-center text-xs">
-                    <Label className="font-medium text-foreground">Moored Speed Threshold</Label>
-                    <span className="font-mono font-medium text-emerald-400">{mooredThreshold} kn</span>
-                  </div>
-                  <Slider
-                    min={0.1}
-                    max={2.0}
-                    step={0.1}
-                    value={[mooredThreshold]}
-                    onValueChange={([val]) => setMooredThreshold(Math.round(val * 10) / 10)}
-                  />
-                  <div className="flex justify-between text-[10px] text-muted-foreground font-mono">
-                    <span>0.1 kn</span>
-                    <span>1.0 kn</span>
-                    <span>2.0 kn</span>
-                  </div>
-                  <p className="text-[11px] text-muted-foreground leading-relaxed pt-1">
-                    Vessels traveling below this speed accumulate low-speed time towards being classified as moored.
-                  </p>
-                </div>
-
-                <div className="space-y-3 rounded-lg border border-border/70 bg-card p-4">
-                  <div className="flex justify-between items-center text-xs">
-                    <Label className="font-medium text-foreground">Mooring Classification Delay</Label>
-                    <span className="font-mono font-medium text-amber-400">{mooredTimeThreshold} minutes</span>
-                  </div>
-                  <Slider
-                    min={0}
-                    max={60}
-                    step={1}
-                    value={[mooredTimeThreshold]}
-                    onValueChange={([val]) => setMooredTimeThreshold(val)}
-                  />
-                  <div className="flex justify-between text-[10px] text-muted-foreground font-mono">
-                    <span>0 min</span>
-                    <span>30 min</span>
-                    <span>60 min</span>
-                  </div>
-                  <p className="text-[11px] text-muted-foreground leading-relaxed pt-1">
-                    Minimum time spent at low speed before a vessel is counted as moored (0 = immediate).
-                  </p>
-                </div>
-              </div>
-            </AccordionContent>
-          </AccordionItem>
-
-          {/* ================================================================
-              SECTION 3: VESSEL FILTERS & WATCHLIST
-              ================================================================ */}
-          <AccordionItem value="filters">
-            <AccordionTrigger>
-              <div className="flex items-center justify-between gap-3">
-                <div className="space-y-0.5 text-left">
-                  <div className="flex items-center gap-2 text-sm sm:text-base font-semibold text-foreground">
-                    <Filter className="h-4 w-4 text-purple-400 shrink-0" />
-                    <span>Filters &amp; Watchlist</span>
-                  </div>
-                </div>
-              </div>
-            </AccordionTrigger>
-            <AccordionContent className="space-y-4 px-3 sm:px-6 pt-2 pb-6 border-t border-border/40 bg-background/30">
-              {/* Google Photos-style Toggle Row */}
-              <div className="flex items-center justify-between gap-4 p-4 rounded-lg border border-border/70 bg-card">
-                <div className="space-y-0.5">
-                  <Label htmlFor="class-b" className="text-sm font-medium text-foreground cursor-pointer">
-                    Include Class B Vessels
-                  </Label>
-                  <p className="text-xs text-muted-foreground">
-                    Track smaller pleasure craft, sailing yachts, and auxiliary boats in addition to commercial vessels
-                  </p>
-                </div>
-                <Switch
-                  id="class-b"
-                  checked={includeClassB}
-                  onCheckedChange={setIncludeClassB}
-                />
-              </div>
-
-              {/* Watchlist Input */}
-              <div className="space-y-2 p-4 rounded-lg border border-border/70 bg-card">
-                <Label htmlFor="watchlist" className="text-sm font-medium text-foreground">
-                  Priority MMSI Watchlist
-                </Label>
-                <Input
-                  id="watchlist"
-                  value={watchlist}
-                  onChange={(e) => setWatchlist(e.target.value)}
-                  placeholder="e.g. 235081100, 235092211, 235014455"
-                  className="font-mono text-xs"
-                />
-                <p className="text-[11px] text-muted-foreground">
-                  Comma-separated MMSI identifiers. Watchlist vessels receive highlight badges and priority notifications.
-                </p>
-              </div>
-
-              {/* Blacklist Input */}
-              <div className="space-y-2 p-4 rounded-lg border border-border/70 bg-card">
-                <Label htmlFor="blacklist" className="text-sm font-medium text-foreground">
-                  MMSI Blacklist (Excluded Vessels)
-                </Label>
-                <Input
-                  id="blacklist"
-                  value={blacklist}
-                  onChange={(e) => setBlacklist(e.target.value)}
-                  placeholder="e.g. 235999000, 235999111"
-                  className="font-mono text-xs"
-                />
-                <p className="text-[11px] text-muted-foreground">
-                  Comma-separated MMSI identifiers. Excludes recording and logging transits for any listed vessels.
-                </p>
-              </div>
-            </AccordionContent>
-          </AccordionItem>
-
-          {/* ================================================================
-              SECTION: TIDES & WATER LEVEL
-              ================================================================ */}
-          <AccordionItem value="tides">
-            <AccordionTrigger>
-              <div className="flex items-center justify-between gap-3">
-                <div className="space-y-0.5 text-left">
-                  <div className="flex items-center gap-2 text-sm sm:text-base font-semibold text-foreground">
-                    <Waves className="h-4 w-4 text-sky-400 shrink-0" />
-                    <span>Tides &amp; Water Level</span>
-                  </div>
-                </div>
-              </div>
-            </AccordionTrigger>
-            <AccordionContent className="space-y-4 px-3 sm:px-6 pt-2 pb-6 border-t border-border/40 bg-background/30">
-              {/* Toggle Row */}
-              <div className="flex items-center justify-between gap-4 p-4 rounded-lg border border-border/70 bg-card">
-                <div className="space-y-0.5">
-                  <Label htmlFor="tides-enabled" className="text-sm font-medium text-foreground cursor-pointer">
-                    Enable Tide Tracking
-                  </Label>
-                  <p className="text-xs text-muted-foreground">
-                    Show live water level curve and High/Low tide times on the dashboard
-                  </p>
-                </div>
-                <Switch
-                  id="tides-enabled"
-                  checked={tidesEnabled}
-                  onCheckedChange={setTidesEnabled}
-                />
-              </div>
-
-              {tidesEnabled && (
-                <>
-                  {/* Provider Selector */}
-                  <div className="space-y-2 p-4 rounded-lg border border-border/70 bg-card">
-                    <Label htmlFor="tide-provider" className="text-sm font-medium text-foreground">
-                      Tidal Data Provider
-                    </Label>
-                    <Select value={tideProvider} onValueChange={setTideProvider}>
-                      <SelectTrigger id="tide-provider" className="w-full">
-                        <SelectValue placeholder="Select tidal data provider" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="AUTO">Auto-Detect Nearest (Recommended)</SelectItem>
-                        <SelectItem value="UKHO">UK Hydrographic Office (Admiralty EasyTide - UK)</SelectItem>
-                        <SelectItem value="NOAA">NOAA CO-OPS (United States)</SelectItem>
-                        <SelectItem value="OPEN_METEO">Open-Meteo Marine (Global Fallback)</SelectItem>
-                        <SelectItem value="WORLDTIDES">WorldTides API (Requires User Key)</SelectItem>
-                      </SelectContent>
-                    </Select>
-                    <p className="text-[11px] text-muted-foreground">
-                      Auto selects the nearest official hydrographic authority (UKHO for UK/Europe waters, NOAA for US coasts, or Open-Meteo globally).
-                    </p>
-                  </div>
-
-                  {/* Station Override */}
-                  <div className="space-y-3 p-4 rounded-lg border border-border/70 bg-card">
-                    <div className="flex items-center justify-between gap-2">
-                      <Label htmlFor="tide-station" className="text-sm font-medium text-foreground">
-                        Reference Port / Station
+                  {/* Facing Direction Compass Selector */}
+                  <div className="py-3.5 space-y-3 animate-in fade-in-50 duration-200">
+                    <div className="space-y-0.5">
+                      <Label className="text-sm font-medium text-foreground">
+                        Which Way Are You Facing?
                       </Label>
-                      {tideStationId && (
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          onClick={() => {
-                            setTideStationId("");
-                            setTideStationName("");
-                          }}
-                          className="h-6 text-[11px] px-2 text-muted-foreground hover:text-sky-400"
-                        >
-                          <RotateCcw className="h-3 w-3 mr-1" />
-                          Reset to Auto-Nearest
-                        </Button>
-                      )}
-                    </div>
-
-                    <Select
-                      value={tideStationId ? tideStationId : "auto"}
-                      onValueChange={(val) => {
-                        if (val === "auto") {
-                          setTideStationId("");
-                          setTideStationName("");
-                        } else {
-                          setTideStationId(val);
-                          const matched = stationCandidates.find((s) => s.id === val);
-                          if (matched) {
-                            setTideStationName(matched.name);
-                          }
-                        }
-                      }}
-                    >
-                      <SelectTrigger id="tide-station" className="w-full">
-                        <SelectValue placeholder={loadingStations ? "Loading stations..." : "Select reference station"} />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="auto">
-                          📍 Auto-Detect Nearest Primary Port ({nearestPrimary ? (nearestPrimary.raw_name || nearestPrimary.name) : "Standard Port"})
-                        </SelectItem>
-                        {stationCandidates.map((st) => (
-                          <SelectItem key={`${st.provider}-${st.id}`} value={st.id}>
-                            {st.name} ({st.distance_km} km) · {st.provider}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                    <p className="text-[11px] text-muted-foreground">
-                      Probes nearby candidate ports. Secondary drying ports lacking low-water data are automatically bypassed in favor of deep-water standard ports.
-                    </p>
-                  </div>
-
-                  {/* Datum & Units in a 2-column grid */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    {/* Vertical Datum */}
-                    <div className="space-y-2 p-4 rounded-lg border border-border/70 bg-card">
-                      <Label htmlFor="tide-datum" className="text-sm font-medium text-foreground">
-                        Vertical Datum
-                      </Label>
-                      <Select value={tideDatum} onValueChange={setTideDatum}>
-                        <SelectTrigger id="tide-datum" className="w-full">
-                          <SelectValue placeholder="Select datum" />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="CHART_DATUM">Chart Datum / LAT (UK / Europe)</SelectItem>
-                          <SelectItem value="MLLW">Mean Lower Low Water / MLLW (US)</SelectItem>
-                          <SelectItem value="MSL">Mean Sea Level / MSL (Global Zero)</SelectItem>
-                        </SelectContent>
-                      </Select>
-                      <p className="text-[11px] text-muted-foreground">
-                        Chart Datum corresponds to Lowest Astronomical Tide (LAT) used on UK Admiralty charts.
+                      <p className="text-xs text-muted-foreground">
+                        Pick the compass direction your window or viewpoint faces.
                       </p>
                     </div>
 
-                    {/* Height Units */}
-                    <div className="space-y-2 p-4 rounded-lg border border-border/70 bg-card">
-                      <Label htmlFor="tide-unit" className="text-sm font-medium text-foreground">
-                        Height Units
-                      </Label>
-                      <Select value={tideUnit} onValueChange={setTideUnit}>
-                        <SelectTrigger id="tide-unit" className="w-full">
-                          <SelectValue placeholder="Select units" />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="METRES">Metres (m)</SelectItem>
-                          <SelectItem value="FEET">Feet (ft)</SelectItem>
-                        </SelectContent>
-                      </Select>
-                      <p className="text-[11px] text-muted-foreground">
-                        Display tidal curve heights and High/Low levels in metric metres or imperial feet.
-                      </p>
+                    {/* Quick Compass Presets */}
+                    <div className="grid grid-cols-4 sm:grid-cols-8 gap-2">
+                      {[
+                        { label: "N", deg: 0 },
+                        { label: "NE", deg: 45 },
+                        { label: "E", deg: 90 },
+                        { label: "SE", deg: 135 },
+                        { label: "S", deg: 180 },
+                        { label: "SW", deg: 225 },
+                        { label: "W", deg: 270 },
+                        { label: "NW", deg: 315 },
+                      ].map((preset) => {
+                        const isSelected = Math.abs(observerFacingBearing - preset.deg) < 5;
+                        return (
+                          <Button
+                            key={preset.label}
+                            type="button"
+                            variant={isSelected ? "default" : "outline"}
+                            size="sm"
+                            onClick={() => setObserverFacingBearing(preset.deg)}
+                            className="h-9 sm:h-8 text-xs font-mono"
+                          >
+                            {preset.label}
+                          </Button>
+                        );
+                      })}
                     </div>
-                  </div>
 
-                  {/* Time Offset Slider */}
-                  <div className="space-y-3 p-4 rounded-lg border border-border/70 bg-card">
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                      <div className="space-y-0.5">
-                        <Label className="text-sm font-medium text-foreground">
-                          Local Time Offset
-                        </Label>
-                        <p className="text-xs text-muted-foreground">
-                          Apply a lead/lag shift for upstream rivers or private moorings relative to the reference station
-                        </p>
-                      </div>
-                      <div className="flex items-center gap-2 self-start sm:self-auto">
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          onClick={handleAutoCalculateOffset}
-                          disabled={autoCalculatingOffset}
-                          className="h-7 text-xs px-2.5 text-sky-500 border-sky-500/30 hover:bg-sky-500/10 hover:text-sky-400"
-                          title="Automatically calculate tidal lead/lag between your home coordinates and the reference port"
-                        >
-                          {autoCalculatingOffset ? (
-                            <RefreshCw className="h-3.5 w-3.5 mr-1.5 animate-spin" />
-                          ) : (
-                            <Zap className="h-3.5 w-3.5 mr-1.5 text-amber-500 fill-amber-500" />
-                          )}
-                          Auto-Calculate
-                        </Button>
-                        <Badge variant="secondary" className="font-mono text-xs">
-                          {tideTimeOffsetMin === 0
-                            ? "0 min (Exact Station Time)"
-                            : tideTimeOffsetMin > 0
-                              ? `+${tideTimeOffsetMin} min (Lags Port)`
-                              : `${tideTimeOffsetMin} min (Leads Port)`}
-                        </Badge>
-                      </div>
-                    </div>
-                    <Slider
-                      value={[tideTimeOffsetMin]}
-                      min={-120}
-                      max={120}
-                      step={5}
-                      onValueChange={([val]) => setTideTimeOffsetMin(val)}
-                      className="py-2"
-                    />
-                    <div className="flex justify-between text-[10px] text-muted-foreground font-mono">
-                      <span>-120 min</span>
-                      <span>0 min</span>
-                      <span>+120 min</span>
-                    </div>
-                  </div>
-
-                  {/* Optional API Keys */}
-                  <div className="space-y-3 p-4 rounded-lg border border-border/70 bg-card">
-                    <Label className="text-sm font-medium text-foreground">
-                      Developer API Keys (Optional)
-                    </Label>
-                    <p className="text-xs text-muted-foreground">
-                      Shipsy works 100% free out of the box with zero API keys. Provide keys only if you have custom enterprise subscriptions.
-                    </p>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-                      <div className="space-y-1">
-                        <Label htmlFor="ukho-key" className="text-xs text-muted-foreground">
-                          UKHO Admiralty API Key
-                        </Label>
-                        <Input
-                          id="ukho-key"
-                          type="password"
-                          value={ukhoApiKey}
-                          onChange={(e) => setUkhoApiKey(e.target.value)}
-                          placeholder="Optional UKHO subscription key"
-                          className="font-mono text-xs"
-                        />
-                      </div>
-                      <div className="space-y-1">
-                        <Label htmlFor="worldtides-key" className="text-xs text-muted-foreground">
-                          WorldTides API Key
-                        </Label>
-                        <Input
-                          id="worldtides-key"
-                          type="password"
-                          value={worldtidesApiKey}
-                          onChange={(e) => setWorldtidesApiKey(e.target.value)}
-                          placeholder="Optional WorldTides key"
-                          className="font-mono text-xs"
-                        />
-                      </div>
+                    {/* Dynamic simple explanation */}
+                    <div className="rounded-md bg-muted/60 px-3 py-2 text-xs text-muted-foreground font-mono">
+                      {(() => {
+                        const cardinals = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
+                        const facingCardinal = cardinals[Math.round(observerFacingBearing / 45) % 8];
+                        const rightCardinal = cardinals[Math.round(((observerFacingBearing + 90) % 360) / 45) % 8];
+                        const leftCardinal = cardinals[Math.round(((observerFacingBearing - 90 + 360) % 360) / 45) % 8];
+                        return `Facing ${facingCardinal} (${observerFacingBearing}°): ← ${leftCardinal} passes Left · ${rightCardinal} passes Right →`;
+                      })()}
                     </div>
                   </div>
                 </>
@@ -1486,7 +2725,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </AccordionItem>
 
           {/* ================================================================
-              SECTION 4: DAILY WRAPPED SUMMARY DECK
+              SECTION: DAILY SUMMARY
               ================================================================ */}
           <AccordionItem value="wrapped">
             <AccordionTrigger>
@@ -1497,18 +2736,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <span>Daily Summary</span>
                   </div>
                 </div>
-
               </div>
             </AccordionTrigger>
-            <AccordionContent className="space-y-4 px-3 sm:px-6 pt-2 pb-6 border-t border-border/40 bg-background/30">
+            <AccordionContent className="px-3 sm:px-6 pt-2 pb-5 border-t border-border/40 bg-background/30 divide-y divide-border/50">
               {/* Story Awards Toggle Row */}
-              <div className="flex items-center justify-between gap-4 p-4 rounded-lg border border-border/70 bg-card">
-                <div className="space-y-0.5">
+              <div className="py-3 flex items-center justify-between gap-4">
+                <div className="space-y-0.5 pr-4">
                   <Label htmlFor="awards-toggle" className="text-sm font-medium text-foreground cursor-pointer">
-                    Story Card Awards &amp; Records
+                    Story Awards &amp; Records
                   </Label>
                   <p className="text-xs text-muted-foreground">
-                    Award record-breaking boats (largest, fastest, closest, 10th time seen, new country flag) with celebratory badges, confetti, and story cards
+                    Celebrate record-breaking ships (largest, fastest, closest, milestones) in daily recaps.
                   </p>
                 </div>
                 <Switch
@@ -1518,54 +2756,54 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 />
               </div>
 
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <div className="space-y-2 p-4 rounded-lg border border-border/70 bg-card">
+              <div className="py-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div className="space-y-2">
                   <Label htmlFor="ship-count" className="text-sm font-medium text-foreground">
-                    Featured Story Slides
+                    Featured Ships
                   </Label>
-                  <Input
+                  <NumericInput
                     id="ship-count"
-                    type="number"
                     min={1}
                     max={20}
+                    fallback={5}
                     value={dailyShipCount}
-                    onChange={(e) => setDailyShipCount(parseInt(e.target.value) || 5)}
+                    onChange={setDailyShipCount}
                     className="font-mono text-xs"
                   />
                   <p className="text-[11px] text-muted-foreground">
-                    Total number of featured ship cards presented in the daily recap story.
+                    Number of ships shown in the daily recap story.
                   </p>
                 </div>
 
-                <div className="space-y-2 p-4 rounded-lg border border-border/70 bg-card">
+                <div className="space-y-2">
                   <Label htmlFor="largest-pool" className="text-sm font-medium text-foreground">
-                    Largest Vessels Pool Size
+                    Top Ships Pool
                   </Label>
-                  <Input
+                  <NumericInput
                     id="largest-pool"
-                    type="number"
                     min={1}
                     max={30}
+                    fallback={7}
                     value={dailyLargestPool}
-                    onChange={(e) => setDailyLargestPool(parseInt(e.target.value) || 7)}
+                    onChange={setDailyLargestPool}
                     className="font-mono text-xs"
                   />
                   <p className="text-[11px] text-muted-foreground">
-                    Pool of the day's longest ships from which the story cards are selected.
+                    How many of the day&apos;s longest ships to pick from.
                   </p>
                 </div>
               </div>
 
               {/* Shipsy Wrapped Annual Availability Schedule (Hidden if ENABLE_WRAPPED=false) */}
               {enableWrapped && (
-                <div className="space-y-4 p-4 rounded-lg border border-border/70 bg-card">
+                <div className="py-4 space-y-4">
                   <div className="flex items-center justify-between gap-4">
-                    <div className="space-y-0.5">
+                    <div className="space-y-0.5 pr-4">
                       <Label htmlFor="wrapped-toggle" className="text-sm font-medium text-foreground cursor-pointer flex items-center gap-1.5">
                         <span>🎆 Shipsy Wrapped (Year in Review)</span>
                       </Label>
                       <p className="text-xs text-muted-foreground">
-                        Automatically reveal the annual Shipsy Wrapped button in the header starting on your chosen date
+                        Show the annual Wrapped button in the header starting on your chosen date.
                       </p>
                     </div>
                     <Switch
@@ -1576,10 +2814,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </div>
 
                   {wrappedEnabled && (
-                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 pt-2 border-t border-border/60">
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 pt-2">
                       <div className="space-y-1.5">
                         <Label htmlFor="wrapped-month" className="text-xs font-medium text-foreground">
-                          Release Month
+                          Start Month
                         </Label>
                         <Select
                           value={String(wrappedStartMonth)}
@@ -1613,34 +2851,30 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
                       <div className="space-y-1.5">
                         <Label htmlFor="wrapped-day" className="text-xs font-medium text-foreground">
-                          Release Day
+                          Start Day
                         </Label>
-                        <Input
+                        <NumericInput
                           id="wrapped-day"
-                          type="number"
                           min={1}
                           max={31}
+                          fallback={1}
                           value={wrappedStartDay}
-                          onChange={(e) =>
-                            setWrappedStartDay(Math.max(1, Math.min(31, parseInt(e.target.value, 10) || 1)))
-                          }
+                          onChange={setWrappedStartDay}
                           className="font-mono text-xs"
                         />
                       </div>
 
                       <div className="space-y-1.5">
                         <Label htmlFor="wrapped-duration" className="text-xs font-medium text-foreground">
-                          Available For (Days)
+                          Show For (Days)
                         </Label>
-                        <Input
+                        <NumericInput
                           id="wrapped-duration"
-                          type="number"
                           min={1}
                           max={90}
+                          fallback={14}
                           value={wrappedDurationDays}
-                          onChange={(e) =>
-                            setWrappedDurationDays(Math.max(1, Math.min(90, parseInt(e.target.value, 10) || 14)))
-                          }
+                          onChange={setWrappedDurationDays}
                           className="font-mono text-xs"
                         />
                       </div>
@@ -1650,35 +2884,451 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               )}
             </AccordionContent>
           </AccordionItem>
+          </div>
+        </div>
 
+        {/* ================================================================
+            GROUP 3: TRACKING & TIDES
+            ================================================================ */}
+        <div className="space-y-2">
+          <div className="px-1 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+            Tracking &amp; Tides
+          </div>
+          <div className="rounded-xl border border-border/80 bg-card/60 backdrop-blur-sm divide-y divide-border/60 shadow-sm overflow-hidden">
           {/* ================================================================
-              SECTION 5: FLEET SIMULATOR & TESTING
+              SECTION: TRACKING RULES
               ================================================================ */}
-          <AccordionItem value="simulator">
+          <AccordionItem value="thresholds">
             <AccordionTrigger>
               <div className="flex items-center justify-between gap-3">
                 <div className="space-y-0.5 text-left">
                   <div className="flex items-center gap-2 text-sm sm:text-base font-semibold text-foreground">
-                    <Cpu className="h-4 w-4 text-sky-400 shrink-0" />
-                    <span>Simulator</span>
+                    <Timer className="h-4 w-4 text-emerald-400 shrink-0" />
+                    <span>Tracking Rules</span>
                   </div>
                 </div>
               </div>
             </AccordionTrigger>
-            <AccordionContent className="space-y-5 px-3 sm:px-6 pt-2 pb-6 border-t border-border/40 bg-background/30">
-              {!enableDebug ? (
-                <div className="flex items-start gap-2.5 rounded-lg border border-amber-500/30 bg-amber-500/10 p-4 text-xs text-amber-900 dark:text-amber-200">
-                  <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400 mt-0.5" />
-                  <div className="leading-relaxed">
-                    Debug simulator is disabled. Set{" "}
-                    <code className="rounded border border-amber-500/30 bg-amber-500/15 px-1.5 py-0.5 font-mono font-semibold text-amber-950 dark:bg-amber-950/40 dark:text-amber-100">
-                      ENABLE_DEBUG=true
-                    </code>{" "}
-                    in your environment file to enable vessel injectors and simulation controls.
+            <AccordionContent className="px-3 sm:px-6 pt-2 pb-5 border-t border-border/40 bg-background/30 divide-y divide-border/50">
+              <div className="py-3.5 space-y-2.5">
+                <div className="flex justify-between items-center text-xs">
+                  <Label className="text-sm font-medium text-foreground">Finish transit after</Label>
+                  <span className="font-mono font-medium text-sky-400">{sessionTimeout} min</span>
+                </div>
+                <Slider
+                  min={1}
+                  max={60}
+                  step={1}
+                  value={[sessionTimeout]}
+                  onValueChange={([val]) => setSessionTimeout(val)}
+                />
+                <div className="flex justify-between text-[10px] text-muted-foreground font-mono">
+                  <span>1 min</span>
+                  <span>30 min</span>
+                  <span>60 min</span>
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  Save a ship&apos;s visit if no signal is heard for this long.
+                </p>
+              </div>
+
+              <div className="py-3.5 space-y-2.5">
+                <div className="flex justify-between items-center text-xs">
+                  <Label className="text-sm font-medium text-foreground">Moored speed</Label>
+                  <span className="font-mono font-medium text-emerald-400">{mooredThreshold} kn</span>
+                </div>
+                <Slider
+                  min={0.1}
+                  max={2.0}
+                  step={0.1}
+                  value={[mooredThreshold]}
+                  onValueChange={([val]) => setMooredThreshold(Math.round(val * 10) / 10)}
+                />
+                <div className="flex justify-between text-[10px] text-muted-foreground font-mono">
+                  <span>0.1 kn</span>
+                  <span>1.0 kn</span>
+                  <span>2.0 kn</span>
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  Ships moving slower than this count as stopped.
+                </p>
+              </div>
+
+              <div className="py-3.5 space-y-2.5">
+                <div className="flex justify-between items-center text-xs">
+                  <Label className="text-sm font-medium text-foreground">Wait before marking moored</Label>
+                  <span className="font-mono font-medium text-amber-400">{mooredTimeThreshold} min</span>
+                </div>
+                <Slider
+                  min={0}
+                  max={60}
+                  step={1}
+                  value={[mooredTimeThreshold]}
+                  onValueChange={([val]) => setMooredTimeThreshold(val)}
+                />
+                <div className="flex justify-between text-[10px] text-muted-foreground font-mono">
+                  <span>0 min</span>
+                  <span>30 min</span>
+                  <span>60 min</span>
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  How long a ship must stay slow before it&apos;s marked moored (0 = right away).
+                </p>
+              </div>
+            </AccordionContent>
+          </AccordionItem>
+
+          {/* ================================================================
+              SECTION: SHIP FILTERS
+              ================================================================ */}
+          <AccordionItem value="filters">
+            <AccordionTrigger>
+              <div className="flex items-center justify-between gap-3">
+                <div className="space-y-0.5 text-left">
+                  <div className="flex items-center gap-2 text-sm sm:text-base font-semibold text-foreground">
+                    <Filter className="h-4 w-4 text-purple-400 shrink-0" />
+                    <span>Ship Filters</span>
                   </div>
                 </div>
-              ) : (
+              </div>
+            </AccordionTrigger>
+            <AccordionContent className="px-3 sm:px-6 pt-2 pb-5 border-t border-border/40 bg-background/30 divide-y divide-border/50">
+              <div className="py-3 flex items-center justify-between gap-4">
+                <div className="space-y-0.5 pr-4">
+                  <Label htmlFor="class-b" className="text-sm font-medium text-foreground cursor-pointer">
+                    Include Smaller Boats (Class B)
+                  </Label>
+                  <p className="text-xs text-muted-foreground">
+                    Track pleasure craft, yachts, and small boats alongside commercial ships.
+                  </p>
+                </div>
+                <Switch
+                  id="class-b"
+                  checked={includeClassB}
+                  onCheckedChange={setIncludeClassB}
+                />
+              </div>
+
+              <div className="py-4 space-y-2">
+                <Label htmlFor="watchlist" className="text-sm font-medium text-foreground">
+                  Watchlist (MMSI)
+                </Label>
+                <Input
+                  id="watchlist"
+                  value={watchlist}
+                  onChange={(e) => setWatchlist(e.target.value)}
+                  placeholder="e.g. 235081100, 235092211"
+                  className="font-mono text-xs"
+                />
+                <p className="text-[11px] text-muted-foreground">
+                  Comma-separated MMSIs to highlight on the dashboard.
+                </p>
+              </div>
+
+              <div className="py-4 space-y-2">
+                <Label htmlFor="blacklist" className="text-sm font-medium text-foreground">
+                  Ignore List (MMSI)
+                </Label>
+                <Input
+                  id="blacklist"
+                  value={blacklist}
+                  onChange={(e) => setBlacklist(e.target.value)}
+                  placeholder="e.g. 235999000, 235999111"
+                  className="font-mono text-xs"
+                />
+                <p className="text-[11px] text-muted-foreground">
+                  Comma-separated MMSIs to ignore and never log.
+                </p>
+              </div>
+            </AccordionContent>
+          </AccordionItem>
+
+          {/* ================================================================
+              SECTION: TIDES
+              ================================================================ */}
+          <AccordionItem value="tides">
+            <AccordionTrigger>
+              <div className="flex items-center justify-between gap-3">
+                <div className="space-y-0.5 text-left">
+                  <div className="flex items-center gap-2 text-sm sm:text-base font-semibold text-foreground">
+                    <Waves className="h-4 w-4 text-sky-400 shrink-0" />
+                    <span>Tides</span>
+                  </div>
+                </div>
+              </div>
+            </AccordionTrigger>
+            <AccordionContent className="px-3 sm:px-6 pt-2 pb-5 border-t border-border/40 bg-background/30 divide-y divide-border/50">
+              {/* Toggle Row */}
+              <div className="py-3 flex items-center justify-between gap-4">
+                <div className="space-y-0.5 pr-4">
+                  <Label htmlFor="tides-enabled" className="text-sm font-medium text-foreground cursor-pointer">
+                    Show Tides on Dashboard
+                  </Label>
+                  <p className="text-xs text-muted-foreground">
+                    Display live water levels and High/Low tide times.
+                  </p>
+                </div>
+                <Switch
+                  id="tides-enabled"
+                  checked={tidesEnabled}
+                  onCheckedChange={setTidesEnabled}
+                />
+              </div>
+
+              {tidesEnabled && (
                 <>
+                  {/* Provider & Station */}
+                  <div className="py-4 grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div className="space-y-2">
+                      <Label htmlFor="tide-provider" className="text-sm font-medium text-foreground">
+                        Tide Source
+                      </Label>
+                      <Select value={tideProvider} onValueChange={setTideProvider}>
+                        <SelectTrigger id="tide-provider" className="w-full">
+                          <SelectValue placeholder="Select tide source" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="AUTO">Auto-Detect Nearest (Recommended)</SelectItem>
+                          <SelectItem value="UKHO">UK Hydrographic Office (UK)</SelectItem>
+                          <SelectItem value="NOAA">NOAA CO-OPS (US)</SelectItem>
+                          <SelectItem value="OPEN_METEO">Open-Meteo Marine (Global)</SelectItem>
+                          <SelectItem value="WORLDTIDES">WorldTides API (Needs Key)</SelectItem>
+                        </SelectContent>
+                      </Select>
+                      <p className="text-[11px] text-muted-foreground">
+                        Auto picks the best official source for your area.
+                      </p>
+                    </div>
+
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <Label htmlFor="tide-station" className="text-sm font-medium text-foreground">
+                          Reference Port
+                        </Label>
+                        {tideStationId && (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => {
+                              setTideStationId("");
+                              setTideStationName("");
+                            }}
+                            className="h-6 text-[11px] px-2 text-muted-foreground hover:text-sky-400"
+                          >
+                            <RotateCcw className="h-3 w-3 mr-1" />
+                            Reset to Auto
+                          </Button>
+                        )}
+                      </div>
+
+                      <Select
+                        value={tideStationId ? tideStationId : "auto"}
+                        onValueChange={(val) => {
+                          if (val === "auto") {
+                            setTideStationId("");
+                            setTideStationName("");
+                          } else {
+                            setTideStationId(val);
+                            const matched = stationCandidates.find((s) => s.id === val);
+                            if (matched) {
+                              setTideStationName(matched.name);
+                            }
+                          }
+                        }}
+                      >
+                        <SelectTrigger id="tide-station" className="w-full">
+                          <SelectValue placeholder={loadingStations ? "Loading ports..." : "Select port"} />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="auto">
+                            📍 Nearest Port ({nearestPrimary ? (nearestPrimary.raw_name || nearestPrimary.name) : "Auto"})
+                          </SelectItem>
+                          {stationCandidates.map((st) => (
+                            <SelectItem key={`${st.provider}-${st.id}`} value={st.id}>
+                              {st.name} ({st.distance_km} km) · {st.provider}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                      <p className="text-[11px] text-muted-foreground">
+                        Uses the nearest deep-water port by default.
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Datum & Units */}
+                  <div className="py-4 grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div className="space-y-2">
+                      <Label htmlFor="tide-datum" className="text-sm font-medium text-foreground">
+                        Tide Zero Reference
+                      </Label>
+                      <Select value={tideDatum} onValueChange={setTideDatum}>
+                        <SelectTrigger id="tide-datum" className="w-full">
+                          <SelectValue placeholder="Select reference" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="CHART_DATUM">Chart Datum / LAT (UK / Europe)</SelectItem>
+                          <SelectItem value="MLLW">Mean Lower Low Water (US)</SelectItem>
+                          <SelectItem value="MSL">Mean Sea Level (Global)</SelectItem>
+                        </SelectContent>
+                      </Select>
+                      <p className="text-[11px] text-muted-foreground">
+                        Baseline used for tide heights (Chart Datum matches UK charts).
+                      </p>
+                    </div>
+
+                    <div className="space-y-2">
+                      <Label htmlFor="tide-unit" className="text-sm font-medium text-foreground">
+                        Height Units
+                      </Label>
+                      <Select value={tideUnit} onValueChange={setTideUnit}>
+                        <SelectTrigger id="tide-unit" className="w-full">
+                          <SelectValue placeholder="Select units" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="METRES">Metres (m)</SelectItem>
+                          <SelectItem value="FEET">Feet (ft)</SelectItem>
+                        </SelectContent>
+                      </Select>
+                      <p className="text-[11px] text-muted-foreground">
+                        Show tide heights in metres or feet.
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Time Offset Slider */}
+                  <div className="py-4 space-y-3">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <div className="space-y-0.5">
+                        <Label className="text-sm font-medium text-foreground">
+                          Local Time Offset
+                        </Label>
+                        <p className="text-xs text-muted-foreground">
+                          Shift tide times if your river or mooring runs ahead or behind the port.
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2 self-start sm:self-auto">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={handleAutoCalculateOffset}
+                          disabled={autoCalculatingOffset}
+                          className="h-8 text-xs px-2.5 text-sky-500 border-sky-500/30 hover:bg-sky-500/10 hover:text-sky-400"
+                        >
+                          {autoCalculatingOffset ? (
+                            <RefreshCw className="h-3.5 w-3.5 mr-1.5 animate-spin" />
+                          ) : (
+                            <Zap className="h-3.5 w-3.5 mr-1.5 text-amber-500 fill-amber-500" />
+                          )}
+                          Auto-Calculate
+                        </Button>
+                        <Badge variant="secondary" className="font-mono text-xs">
+                          {tideTimeOffsetMin === 0
+                            ? "0 min"
+                            : tideTimeOffsetMin > 0
+                              ? `+${tideTimeOffsetMin} min`
+                              : `${tideTimeOffsetMin} min`}
+                        </Badge>
+                      </div>
+                    </div>
+                    <Slider
+                      value={[tideTimeOffsetMin]}
+                      min={-120}
+                      max={120}
+                      step={5}
+                      onValueChange={([val]) => setTideTimeOffsetMin(val)}
+                      className="py-2"
+                    />
+                    <div className="flex justify-between text-[10px] text-muted-foreground font-mono">
+                      <span>-120 min</span>
+                      <span>0 min</span>
+                      <span>+120 min</span>
+                    </div>
+                  </div>
+
+                  {/* Collapsible Optional API Keys */}
+                  <div className="pt-3">
+                    <button
+                      type="button"
+                      onClick={() => setShowTideKeys((v) => !v)}
+                      className="text-xs text-muted-foreground hover:text-foreground flex items-center gap-1 transition-colors py-1"
+                    >
+                      {showTideKeys ? (
+                        <ChevronUp className="h-3.5 w-3.5" />
+                      ) : (
+                        <ChevronDown className="h-3.5 w-3.5" />
+                      )}
+                      <span>Advanced: Optional API keys</span>
+                    </button>
+                    {showTideKeys && (
+                      <div className="mt-3 space-y-3 rounded-lg border border-border/60 bg-card p-3.5">
+                        <p className="text-xs text-muted-foreground">
+                          Shipsy works free without keys. Only add these if you have your own subscription.
+                        </p>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div className="space-y-1">
+                            <Label htmlFor="ukho-key" className="text-xs text-muted-foreground">
+                              UKHO Admiralty Key
+                            </Label>
+                            <Input
+                              id="ukho-key"
+                              type="password"
+                              value={ukhoApiKey}
+                              onChange={(e) => setUkhoApiKey(e.target.value)}
+                              placeholder="Optional UKHO key"
+                              className="font-mono text-xs"
+                            />
+                          </div>
+                          <div className="space-y-1">
+                            <Label htmlFor="worldtides-key" className="text-xs text-muted-foreground">
+                              WorldTides Key
+                            </Label>
+                            <Input
+                              id="worldtides-key"
+                              type="password"
+                              value={worldtidesApiKey}
+                              onChange={(e) => setWorldtidesApiKey(e.target.value)}
+                              placeholder="Optional WorldTides key"
+                              className="font-mono text-xs"
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </>
+              )}
+            </AccordionContent>
+          </AccordionItem>
+          </div>
+        </div>
+
+        {/* ================================================================
+            GROUP 4: MAINTENANCE
+            ================================================================ */}
+        <div className="space-y-2">
+          <div className="px-1 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+            Maintenance
+          </div>
+          <div className="rounded-xl border border-border/80 bg-card/60 backdrop-blur-sm divide-y divide-border/60 shadow-sm overflow-hidden">
+
+          {/* ================================================================
+              SECTION 5: FLEET SIMULATOR & TESTING
+              ================================================================ */}
+          {enableDebug && (
+            <AccordionItem value="simulator">
+              <AccordionTrigger>
+                <div className="flex items-center justify-between gap-3">
+                  <div className="space-y-0.5 text-left">
+                    <div className="flex items-center gap-2 text-sm sm:text-base font-semibold text-foreground">
+                      <Cpu className="h-4 w-4 text-sky-400 shrink-0" />
+                      <span>Simulator</span>
+                    </div>
+                  </div>
+                </div>
+              </AccordionTrigger>
+              <AccordionContent className="space-y-5 px-3 sm:px-6 pt-2 pb-6 border-t border-border/40 bg-background/30">
                   <div className="space-y-2">
                     <span className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">
                       Vessel Spawners (Inside Geofence)
@@ -1811,16 +3461,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     </div>
                   )}
 
-                  <div className="border-t border-border/60 pt-4">
+                  <div className="flex flex-wrap items-center gap-2.5 border-t border-border/60 pt-4">
                     <AlertDialog>
                       <AlertDialogTrigger asChild>
                         <Button
                           variant="destructive"
+                          size="sm"
                           disabled={actionBusy}
-                          className="gap-1.5 text-xs"
+                          className="gap-1.5 text-xs h-9"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
-                          <span>Factory Reset: Purge DB &amp; Sessions</span>
+                          <span>Purge DB &amp; Sessions</span>
                         </Button>
                       </AlertDialogTrigger>
                       <AlertDialogContent>
@@ -1830,8 +3481,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                             Purge All Shipsy Data?
                           </AlertDialogTitle>
                           <AlertDialogDescription>
-                            This will wipe all active in-memory sessions, clear all historical SQLite transit records,
-                            and reset all leaderboards. This cannot be undone.
+                            This will wipe all active in-memory sessions, clear all historical SQLite transit and
+                            concurrency records, delete all cached and blacklisted vessel photos, and reset all
+                            leaderboards. Your settings will not be affected. This cannot be undone.
                           </AlertDialogDescription>
                         </AlertDialogHeader>
                         <AlertDialogFooter>
@@ -1845,11 +3497,47 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         </AlertDialogFooter>
                       </AlertDialogContent>
                     </AlertDialog>
+
+                    <AlertDialog>
+                      <AlertDialogTrigger asChild>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled={actionBusy}
+                          className="gap-1.5 text-xs h-9 border-amber-500/40 text-amber-500 hover:bg-amber-500/10 hover:text-amber-400"
+                        >
+                          <RotateCcw className="h-3.5 w-3.5" />
+                          <span>Factory Reset Settings</span>
+                        </Button>
+                      </AlertDialogTrigger>
+                      <AlertDialogContent>
+                        <AlertDialogHeader>
+                          <AlertDialogTitle className="flex items-center gap-2 text-amber-400">
+                            <RotateCcw className="h-5 w-5" />
+                            Factory Reset All Settings?
+                          </AlertDialogTitle>
+                          <AlertDialogDescription>
+                            This will reset all system, geofence, ingest, tide, Wrapped, Daily Report, and
+                            dashboard layout settings back to your environment variable defaults (or app defaults
+                            where unset), and clear browser preferences (theme, map view, and layout). Ship records
+                            and sessions will not be affected.
+                          </AlertDialogDescription>
+                        </AlertDialogHeader>
+                        <AlertDialogFooter>
+                          <AlertDialogCancel>Cancel</AlertDialogCancel>
+                          <AlertDialogAction
+                            onClick={handleFactoryResetSettings}
+                            className="bg-amber-600 hover:bg-amber-600/90 text-white"
+                          >
+                            Yes, Factory Reset Settings
+                          </AlertDialogAction>
+                        </AlertDialogFooter>
+                      </AlertDialogContent>
+                    </AlertDialog>
                   </div>
-                </>
-              )}
-            </AccordionContent>
-          </AccordionItem>
+              </AccordionContent>
+            </AccordionItem>
+          )}
 
           {/* ================================================================
               SECTION 6: SYSTEM
@@ -1877,7 +3565,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <div className="text-[10px] uppercase text-muted-foreground">Version</div>
                     <div className="flex items-center gap-1.5 mt-0.5">
                       <span className="text-sm sm:text-base font-bold text-foreground">
-                        v{settingsData?.system?.version || "1.1.0"}
+                        v{settingsData?.system?.version || "0.0.11"}
                       </span>
                       <button
                         type="button"
@@ -1913,7 +3601,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
               </div>
 
-              {/* Photo Library Information & Storage Grid */}
+                {/* Photo Library Information & Storage Grid */}
               <div className="space-y-3 border-t border-border/60 pt-4">
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-1.5 text-xs font-semibold text-muted-foreground uppercase tracking-wider">
@@ -1924,7 +3612,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     {photoStats?.total_images || 0} images stored
                   </span>
                 </div>
-                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6 rounded-lg border border-border/70 bg-card p-4 font-mono text-xs min-w-0 max-w-full overflow-hidden">
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 rounded-lg border border-border/70 bg-card p-4 font-mono text-xs min-w-0 max-w-full overflow-hidden">
                   <div>
                     <div className="text-[10px] uppercase text-muted-foreground">Cached Images</div>
                     <div className="text-sm sm:text-base font-bold text-foreground mt-0.5">
@@ -1944,19 +3632,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     </div>
                   </div>
                   <div>
-                    <div className="text-[10px] uppercase text-muted-foreground">Blacklisted Photos</div>
+                    <div className="text-[10px] uppercase text-muted-foreground">Blacklisted</div>
                     <div className="text-sm sm:text-base font-bold text-amber-400 mt-0.5">
                       {photoStats?.blacklisted_count || 0}
                     </div>
                   </div>
                   <div>
-                    <div className="text-[10px] uppercase text-muted-foreground">Photo Storage</div>
+                    <div className="text-[10px] uppercase text-muted-foreground">Storage</div>
                     <div className="text-sm sm:text-base font-bold text-emerald-400 mt-0.5">
                       {photoStats?.total_size_human || "0 B"}
                     </div>
                   </div>
-                  <div className="col-span-2 sm:col-span-1 lg:col-span-1 min-w-0">
-                    <div className="text-[10px] uppercase text-muted-foreground">Directory</div>
+                  <div className="min-w-0">
+                    <div className="text-[10px] uppercase text-muted-foreground">Folder</div>
                     <div className="truncate text-xs text-muted-foreground mt-1" title={photoStats?.photos_dir}>
                       {photoStats?.photos_dir || "/data/photos"}
                     </div>
@@ -1964,17 +3652,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
 
                 {/* Photo Library Management Actions */}
-                <div className="rounded-lg border border-border/60 bg-card/60 p-3.5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2.5 pt-1">
                   <div className="text-xs text-muted-foreground">
-                    Manage vessel imagery: reset blacklisted images or delete all custom uploads.
+                    Reset blocked photos or remove custom uploads.
                   </div>
-                  <div className="flex flex-wrap items-center gap-2.5">
+                  <div className="flex flex-wrap items-center gap-2">
                     <Button
                       variant="outline"
                       size="sm"
                       disabled={actionBusy || (photoStats?.blacklisted_count || 0) === 0}
                       onClick={handleClearPhotoBlacklist}
-                      className="gap-1.5 text-xs h-8 shrink-0"
+                      className="gap-1.5 text-xs h-9 shrink-0"
                     >
                       <RotateCcw className="h-3.5 w-3.5 text-amber-400" />
                       <span>
@@ -1988,7 +3676,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           variant="outline"
                           size="sm"
                           disabled={actionBusy || (photoStats?.custom_photos_count || 0) === 0}
-                          className="gap-1.5 text-xs h-8 text-rose-400 hover:text-rose-300"
+                          className="gap-1.5 text-xs h-9 text-rose-400 hover:text-rose-300"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                           <span>
@@ -2000,12 +3688,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         <AlertDialogHeader>
                           <AlertDialogTitle className="flex items-center gap-2 text-rose-400">
                             <AlertTriangle className="h-5 w-5" />
-                            Delete All Custom Uploaded Photos?
+                            Delete All Custom Photos?
                           </AlertDialogTitle>
                           <AlertDialogDescription>
-                            This will permanently delete all {photoStats?.custom_photos_count || 0} user-uploaded
-                            photo(s) and revert those vessels to their standard photo or placeholder.
-                            This cannot be undone.
+                            This permanently deletes all {photoStats?.custom_photos_count || 0} uploaded
+                            photo(s) and reverts those ships to their default image.
                           </AlertDialogDescription>
                         </AlertDialogHeader>
                         <AlertDialogFooter>
@@ -2014,7 +3701,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                             onClick={handleDeleteCustomPhotos}
                             className="bg-destructive hover:bg-destructive/90"
                           >
-                            Yes, Delete Custom Photos
+                            Yes, Delete Photos
                           </AlertDialogAction>
                         </AlertDialogFooter>
                       </AlertDialogContent>
@@ -2023,46 +3710,46 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
               </div>
 
-              {/* Transit Deduplication & Data Integrity */}
+              {/* Fix Split Visits */}
               <div className="space-y-3 border-t border-border/60 pt-4">
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-1.5 text-xs font-semibold text-muted-foreground uppercase tracking-wider">
                     <GitMerge className="h-3.5 w-3.5 text-amber-400" />
-                    <span>Transit Data Integrity &amp; Deduplication</span>
+                    <span>Fix Split Visits</span>
                   </div>
                   {cullResult && cullResult.duplicates_found > 0 && (
                     <Badge variant="outline" className="text-amber-400 border-amber-400/40 text-[10px] font-mono">
-                      {cullResult.duplicates_found} split transit(s) detected
+                      {cullResult.duplicates_found} split visit(s) found
                     </Badge>
                   )}
                   {cullResult && cullResult.duplicates_found === 0 && (
                     <Badge variant="outline" className="text-emerald-400 border-emerald-400/40 text-[10px] font-mono">
-                      Database Clean
+                      Clean
                     </Badge>
                   )}
                 </div>
 
-                <div className="rounded-lg border border-border/70 bg-card p-4 space-y-3 font-mono text-xs">
-                  <div className="font-sans text-xs text-muted-foreground leading-relaxed">
-                    Scan and heal split transits caused by past manual restarts, power interruptions, or temporary AIS signal loss. Merges fragmented records into continuous voyages and safely removes duplicates.
+                <div className="space-y-3 text-xs">
+                  <div className="text-xs text-muted-foreground leading-relaxed">
+                    Combine visits that were split by a restart or signal drop.
                   </div>
 
                   {cullResult && cullResult.duplicates_found > 0 && (
                     <div className="rounded-md border border-amber-500/30 bg-amber-500/10 p-3 space-y-2">
                       <div className="flex items-center justify-between text-xs font-medium text-amber-300">
-                        <span className="flex items-center gap-1.5 font-sans">
+                        <span className="flex items-center gap-1.5">
                           <AlertTriangle className="h-4 w-4 text-amber-400 shrink-0" />
-                          <span>Detected {cullResult.duplicates_found} split duplicate(s)</span>
+                          <span>Found {cullResult.duplicates_found} split visit(s)</span>
                         </span>
                         <span className="font-mono text-[11px] text-amber-200">
-                          {cullResult.total_records_before} → {cullResult.total_records_after} records
+                          {cullResult.total_records_before} → {cullResult.total_records_after}
                         </span>
                       </div>
                       <div className="max-h-40 overflow-y-auto space-y-1.5 pt-1">
                         {cullResult.details.map((d, i) => (
                           <div key={i} className="flex items-center justify-between text-[11px] font-mono bg-background/50 rounded px-2 py-1 text-muted-foreground">
                             <span className="font-medium text-foreground truncate max-w-[180px] sm:max-w-xs">{d.vessel_name} (MMSI: {d.mmsi})</span>
-                            <span className="text-amber-400/90 shrink-0">Gap: {d.gap_seconds}s • Merged: {Math.round(d.merged_duration_seconds / 60)}m</span>
+                            <span className="text-amber-400/90 shrink-0">Gap: {d.gap_seconds}s • {Math.round(d.merged_duration_seconds / 60)}m</span>
                           </div>
                         ))}
                       </div>
@@ -2070,22 +3757,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   )}
 
                   {cullResult && cullResult.duplicates_found === 0 && (
-                    <div className="flex items-center gap-2 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-300 font-sans">
+                    <div className="flex items-center gap-2 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-300">
                       <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
-                      <span>Database is completely clean. No split or duplicate transits were detected.</span>
+                      <span>No split or duplicate visits found.</span>
                     </div>
                   )}
 
-                  <div className="flex flex-wrap items-center gap-2.5 font-sans">
+                  <div className="flex flex-wrap items-center gap-2.5">
                     <Button
                       variant="outline"
                       size="sm"
                       disabled={cullScanning || cullExecuting}
                       onClick={handleScanDuplicates}
-                      className="gap-1.5 text-xs h-8 shrink-0"
+                      className="gap-1.5 text-xs h-9 shrink-0"
                     >
                       <Search className={`h-3.5 w-3.5 text-sky-400 ${cullScanning ? "animate-spin" : ""}`} />
-                      <span>{cullScanning ? "Scanning Database..." : "Scan for Duplicates"}</span>
+                      <span>{cullScanning ? "Scanning..." : "Scan for Splits"}</span>
                     </Button>
 
                     {cullResult && cullResult.duplicates_found > 0 && (
@@ -2095,11 +3782,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                             variant="outline"
                             size="sm"
                             disabled={cullExecuting}
-                            className="gap-1.5 text-xs h-8 text-amber-400 hover:text-amber-300 border-amber-500/40 hover:bg-amber-500/10"
+                            className="gap-1.5 text-xs h-9 text-amber-400 hover:text-amber-300 border-amber-500/40 hover:bg-amber-500/10"
                           >
                             <GitMerge className="h-3.5 w-3.5" />
                             <span>
-                              {cullExecuting ? "Culling..." : `Cull & Merge (${cullResult.duplicates_found})`}
+                              {cullExecuting ? "Merging..." : `Merge Duplicates (${cullResult.duplicates_found})`}
                             </span>
                           </Button>
                         </AlertDialogTrigger>
@@ -2107,14 +3794,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           <AlertDialogHeader>
                             <AlertDialogTitle className="flex items-center gap-2 text-amber-400">
                               <GitMerge className="h-5 w-5" />
-                              Cull &amp; Merge {cullResult.duplicates_found} Duplicate Transit(s)?
+                              Merge {cullResult.duplicates_found} Split Visit(s)?
                             </AlertDialogTitle>
                             <AlertDialogDescription className="space-y-2">
                               <p>
-                                This will merge {cullResult.duplicates_found} split transit pair(s) into single continuous voyages, preserving all max speeds, closest approach distances, and photo attachments.
+                                Combines {cullResult.duplicates_found} split visit pair(s) into single visits while keeping top speeds, closest distances, and photos.
                               </p>
                               <p className="font-mono text-xs text-foreground bg-muted/40 p-2 rounded">
-                                Total database transits will adjust from {cullResult.total_records_before} to {cullResult.total_records_after}.
+                                Total visits: {cullResult.total_records_before} → {cullResult.total_records_after}
                               </p>
                             </AlertDialogDescription>
                           </AlertDialogHeader>
@@ -2124,7 +3811,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                               onClick={handleExecuteCull}
                               className="bg-amber-600 hover:bg-amber-500 text-white"
                             >
-                              Yes, Cull &amp; Merge
+                              Yes, Merge Duplicates
                             </AlertDialogAction>
                           </AlertDialogFooter>
                         </AlertDialogContent>
@@ -2140,85 +3827,47 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <Clock className="h-3.5 w-3.5 text-amber-400" />
                   <span>Timezone</span>
                 </div>
-                <div className="rounded-lg border border-border/70 bg-card p-4 space-y-2">
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                    <div>
-                      <Label htmlFor="system-timezone" className="text-sm font-medium text-foreground">
-                        Display Timezone
-                      </Label>
-                      <p className="text-xs text-muted-foreground mt-0.5">
-                        Defaults to GMT London time. Used across all timestamps, transits, and daily recaps.
-                      </p>
-                    </div>
-                    <Select value={timezone} onValueChange={setTimezone}>
-                      <SelectTrigger id="system-timezone" className="w-full sm:w-72 font-mono text-xs">
-                        <SelectValue placeholder="Select Timezone" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="Europe/London">Europe/London (GMT / BST) • Default</SelectItem>
-                        <SelectItem value="Europe/Dublin">Europe/Dublin</SelectItem>
-                        <SelectItem value="Europe/Paris">Europe/Paris (CET)</SelectItem>
-                        <SelectItem value="Europe/Amsterdam">Europe/Amsterdam</SelectItem>
-                        <SelectItem value="Europe/Brussels">Europe/Brussels</SelectItem>
-                        <SelectItem value="Europe/Berlin">Europe/Berlin</SelectItem>
-                        <SelectItem value="Europe/Rome">Europe/Rome</SelectItem>
-                        <SelectItem value="Europe/Madrid">Europe/Madrid</SelectItem>
-                        <SelectItem value="Europe/Oslo">Europe/Oslo</SelectItem>
-                        <SelectItem value="Europe/Stockholm">Europe/Stockholm</SelectItem>
-                        <SelectItem value="Europe/Helsinki">Europe/Helsinki</SelectItem>
-                        <SelectItem value="Europe/Athens">Europe/Athens (EET)</SelectItem>
-                        <SelectItem value="America/New_York">America/New_York (Eastern)</SelectItem>
-                        <SelectItem value="America/Chicago">America/Chicago (Central)</SelectItem>
-                        <SelectItem value="America/Denver">America/Denver (Mountain)</SelectItem>
-                        <SelectItem value="America/Los_Angeles">America/Los_Angeles (Pacific)</SelectItem>
-                        <SelectItem value="Asia/Dubai">Asia/Dubai (GST)</SelectItem>
-                        <SelectItem value="Asia/Singapore">Asia/Singapore (SGT)</SelectItem>
-                        <SelectItem value="Asia/Tokyo">Asia/Tokyo (JST)</SelectItem>
-                        <SelectItem value="Australia/Sydney">Australia/Sydney (AEST)</SelectItem>
-                      </SelectContent>
-                    </Select>
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
+                  <div>
+                    <Label htmlFor="system-timezone" className="text-sm font-medium text-foreground">
+                      Display Timezone
+                    </Label>
+                    <p className="text-xs text-muted-foreground mt-0.5">
+                      Used for all ship times and daily recaps.
+                    </p>
                   </div>
+                  <Select value={timezone} onValueChange={setTimezone}>
+                    <SelectTrigger id="system-timezone" className="w-full sm:w-72 font-mono text-xs">
+                      <SelectValue placeholder="Select Timezone" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="Europe/London">Europe/London (GMT / BST) • Default</SelectItem>
+                      <SelectItem value="Europe/Dublin">Europe/Dublin</SelectItem>
+                      <SelectItem value="Europe/Paris">Europe/Paris (CET)</SelectItem>
+                      <SelectItem value="Europe/Amsterdam">Europe/Amsterdam</SelectItem>
+                      <SelectItem value="Europe/Brussels">Europe/Brussels</SelectItem>
+                      <SelectItem value="Europe/Berlin">Europe/Berlin</SelectItem>
+                      <SelectItem value="Europe/Rome">Europe/Rome</SelectItem>
+                      <SelectItem value="Europe/Madrid">Europe/Madrid</SelectItem>
+                      <SelectItem value="Europe/Oslo">Europe/Oslo</SelectItem>
+                      <SelectItem value="Europe/Stockholm">Europe/Stockholm</SelectItem>
+                      <SelectItem value="Europe/Helsinki">Europe/Helsinki</SelectItem>
+                      <SelectItem value="Europe/Athens">Europe/Athens (EET)</SelectItem>
+                      <SelectItem value="America/New_York">America/New_York (Eastern)</SelectItem>
+                      <SelectItem value="America/Chicago">America/Chicago (Central)</SelectItem>
+                      <SelectItem value="America/Denver">America/Denver (Mountain)</SelectItem>
+                      <SelectItem value="America/Los_Angeles">America/Los_Angeles (Pacific)</SelectItem>
+                      <SelectItem value="Asia/Dubai">Asia/Dubai (GST)</SelectItem>
+                      <SelectItem value="Asia/Singapore">Asia/Singapore (SGT)</SelectItem>
+                      <SelectItem value="Asia/Tokyo">Asia/Tokyo (JST)</SelectItem>
+                      <SelectItem value="Australia/Sydney">Australia/Sydney (AEST)</SelectItem>
+                    </SelectContent>
+                  </Select>
                 </div>
               </div>
 
               {/* Actions & Process Control */}
               <div className="flex flex-wrap items-center justify-end gap-3 border-t border-border/60 pt-4">
-                <AlertDialog>
-                  <AlertDialogTrigger asChild>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      disabled={saving || resetting}
-                      className="gap-1.5 text-xs h-9"
-                    >
-                      <RotateCcw className={`h-3.5 w-3.5 ${resetting ? "animate-spin" : ""}`} />
-                      <span>{resetting ? "Resetting..." : "Reset to Defaults"}</span>
-                    </Button>
-                  </AlertDialogTrigger>
-                  <AlertDialogContent>
-                    <AlertDialogHeader>
-                      <AlertDialogTitle className="flex items-center gap-2 text-foreground">
-                        <RotateCcw className="h-5 w-5 text-sky-400" />
-                        Reset to Defaults?
-                      </AlertDialogTitle>
-                      <AlertDialogDescription className="space-y-2">
-                        <p>
-                          This will reset all system configuration back to initial environment defaults.
-                        </p>
-                      </AlertDialogDescription>
-                    </AlertDialogHeader>
-                    <AlertDialogFooter>
-                      <AlertDialogCancel>Cancel</AlertDialogCancel>
-                      <AlertDialogAction
-                        onClick={handleResetSettings}
-                        className="bg-primary hover:bg-primary/90 text-primary-foreground"
-                      >
-                        Reset to Defaults
-                      </AlertDialogAction>
-                    </AlertDialogFooter>
-                  </AlertDialogContent>
-                </AlertDialog>
-
                 <AlertDialog>
                   <AlertDialogTrigger asChild>
                     <Button
@@ -2228,18 +3877,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       className="gap-1.5 text-xs h-9"
                     >
                       <RotateCcw className={`h-3.5 w-3.5 ${restarting ? "animate-spin" : ""}`} />
-                      <span>{restarting ? "Restarting..." : "Restart Shipsy Server"}</span>
+                      <span>{restarting ? "Restarting..." : "Restart Shipsy"}</span>
                     </Button>
                   </AlertDialogTrigger>
                   <AlertDialogContent>
                     <AlertDialogHeader>
                       <AlertDialogTitle className="flex items-center gap-2 text-rose-400">
                         <AlertTriangle className="h-5 w-5" />
-                        Restart Shipsy Server?
+                        Restart Shipsy?
                       </AlertDialogTitle>
                       <AlertDialogDescription>
-                        Active vessel sessions will be gracefully flushed to SQLite before the server process restarts.
-                        The dashboard will automatically reconnect once Uvicorn is back online.
+                        Saves active ships and restarts Shipsy. The page will reconnect automatically.
                       </AlertDialogDescription>
                     </AlertDialogHeader>
                     <AlertDialogFooter>
@@ -2254,32 +3902,200 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </AlertDialogContent>
                 </AlertDialog>
               </div>
+
+              {/* Danger Zone Dropdown */}
+              <div className="border-t border-border/60 pt-4">
+                <button
+                  type="button"
+                  onClick={() => setShowDangerZone((v) => !v)}
+                  className="text-xs text-muted-foreground hover:text-rose-400 flex items-center gap-1.5 transition-colors py-1"
+                >
+                  {showDangerZone ? (
+                    <ChevronUp className="h-3.5 w-3.5" />
+                  ) : (
+                    <ChevronDown className="h-3.5 w-3.5" />
+                  )}
+                  <AlertTriangle className="h-3.5 w-3.5 text-rose-400" />
+                  <span>Danger Zone</span>
+                </button>
+
+                {showDangerZone && (
+                  <div className="mt-3 rounded-lg border border-destructive/30 bg-destructive/5 p-3.5 sm:p-4 space-y-3">
+                    <p className="text-xs text-muted-foreground">
+                      Permanent actions that reset all configuration or erase all stored ship records.
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <AlertDialog
+                        open={resetDialogOpen}
+                        onOpenChange={(open) => {
+                          setResetDialogOpen(open);
+                          if (!open) setResetConfirmText("");
+                        }}
+                      >
+                        <AlertDialogTrigger asChild>
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            disabled={saving || resetting || purging}
+                            className="gap-1.5 text-xs h-9 border-amber-500/40 text-amber-500 hover:bg-amber-500/10 hover:text-amber-400"
+                          >
+                            <RotateCcw className={`h-3.5 w-3.5 ${resetting ? "animate-spin" : ""}`} />
+                            <span>{resetting ? "Resetting..." : "Reset to Defaults"}</span>
+                          </Button>
+                        </AlertDialogTrigger>
+                        <AlertDialogContent>
+                          <AlertDialogHeader>
+                            <AlertDialogTitle className="flex items-center gap-2 text-amber-400">
+                              <RotateCcw className="h-5 w-5" />
+                              Reset to Defaults?
+                            </AlertDialogTitle>
+                            <AlertDialogDescription>
+                              This resets all settings, deselects your connection method, removes your home location,
+                              clears your tracking area selection, removes any tides location, and resets browser
+                              preferences. Ship records will not be affected.
+                            </AlertDialogDescription>
+                          </AlertDialogHeader>
+                          <div className="space-y-2 py-1">
+                            <Label htmlFor="confirm-reset-input" className="text-xs text-muted-foreground">
+                              Type <span className="font-mono font-semibold text-foreground">reset</span> to confirm:
+                            </Label>
+                            <Input
+                              id="confirm-reset-input"
+                              type="text"
+                              value={resetConfirmText}
+                              onChange={(e) => setResetConfirmText(e.target.value)}
+                              placeholder="reset"
+                              autoComplete="off"
+                              className="font-mono text-xs"
+                            />
+                          </div>
+                          <AlertDialogFooter>
+                            <AlertDialogCancel>Cancel</AlertDialogCancel>
+                            <AlertDialogAction
+                              disabled={resetConfirmText.trim().toLowerCase() !== "reset" || resetting}
+                              onClick={(e) => {
+                                e.preventDefault();
+                                void handleResetSettings();
+                              }}
+                              className="bg-amber-600 hover:bg-amber-600/90 text-white"
+                            >
+                              {resetting ? "Resetting..." : "Reset to Defaults"}
+                            </AlertDialogAction>
+                          </AlertDialogFooter>
+                        </AlertDialogContent>
+                      </AlertDialog>
+
+                      <AlertDialog
+                        open={purgeDialogOpen}
+                        onOpenChange={(open) => {
+                          setPurgeDialogOpen(open);
+                          if (!open) setDeleteConfirmText("");
+                        }}
+                      >
+                        <AlertDialogTrigger asChild>
+                          <Button
+                            variant="destructive"
+                            size="sm"
+                            disabled={saving || resetting || purging}
+                            className="gap-1.5 text-xs h-9"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            <span>{purging ? "Clearing..." : "Clear All Ships from Database"}</span>
+                          </Button>
+                        </AlertDialogTrigger>
+                        <AlertDialogContent>
+                          <AlertDialogHeader>
+                            <AlertDialogTitle className="flex items-center gap-2 text-rose-400">
+                              <AlertTriangle className="h-5 w-5" />
+                              Clear All Ships from Database?
+                            </AlertDialogTitle>
+                            <AlertDialogDescription>
+                              This will wipe all active in-memory sessions, clear all historical transit and
+                              concurrency records, delete all cached and blacklisted vessel photos, and reset all
+                              leaderboards. Your settings will not be affected. This cannot be undone.
+                            </AlertDialogDescription>
+                          </AlertDialogHeader>
+                          <div className="space-y-2 py-1">
+                            <Label htmlFor="confirm-delete-input" className="text-xs text-muted-foreground">
+                              Type <span className="font-mono font-semibold text-foreground">delete</span> to confirm:
+                            </Label>
+                            <Input
+                              id="confirm-delete-input"
+                              type="text"
+                              value={deleteConfirmText}
+                              onChange={(e) => setDeleteConfirmText(e.target.value)}
+                              placeholder="delete"
+                              autoComplete="off"
+                              className="font-mono text-xs"
+                            />
+                          </div>
+                          <AlertDialogFooter>
+                            <AlertDialogCancel>Cancel</AlertDialogCancel>
+                            <AlertDialogAction
+                              disabled={deleteConfirmText.trim().toLowerCase() !== "delete" || purging}
+                              onClick={(e) => {
+                                e.preventDefault();
+                                void handlePurgeDatabase();
+                              }}
+                              className="bg-destructive hover:bg-destructive/90"
+                            >
+                              {purging ? "Clearing..." : "OK"}
+                            </AlertDialogAction>
+                          </AlertDialogFooter>
+                        </AlertDialogContent>
+                      </AlertDialog>
+                    </div>
+                  </div>
+                )}
+              </div>
             </AccordionContent>
           </AccordionItem>
-        </Accordion>
-      </div>
-
-      {/* Floating / Bottom Save Bar */}
-      <div className="flex items-center justify-between p-4 rounded-xl border border-border/80 bg-card/80 backdrop-blur-sm shadow-sm">
-        <div className="text-xs text-muted-foreground">
-          Changes take effect immediately upon saving and apply live without restarting the stream.
+          </div>
         </div>
-        <Button
-          variant="cyan"
-          size="sm"
-          onClick={handleSaveSettings}
-          disabled={saving}
-          className="gap-1.5 shadow-sm shrink-0"
+      </Accordion>
+
+      {/* Floating Unsaved Changes Bar */}
+      {hasUnsavedChanges && (
+        <div
+          style={{ bottom: "max(1rem, env(safe-area-inset-bottom))" }}
+          className="fixed inset-x-3 sm:inset-x-auto sm:left-1/2 sm:-translate-x-1/2 z-50 flex items-center justify-between gap-3 sm:gap-5 px-4 py-2.5 rounded-2xl sm:rounded-full border border-sky-500/35 bg-card/90 backdrop-blur-lg shadow-xl animate-in fade-in slide-in-from-bottom-3 duration-200"
         >
-          <Save className="h-4 w-4" />
-          <span>{saving ? "Saving..." : "Save Settings"}</span>
-        </Button>
-      </div>
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="h-2 w-2 rounded-full bg-sky-400 animate-pulse shrink-0" />
+            <span className="text-xs font-medium text-foreground truncate">
+              Unsaved changes
+            </span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={handleDiscardChanges}
+              disabled={saving}
+              className="h-9 sm:h-8 px-3 text-xs rounded-full text-muted-foreground hover:text-foreground"
+            >
+              Discard
+            </Button>
+            <Button
+              type="button"
+              variant="cyan"
+              size="sm"
+              onClick={handleSaveSettings}
+              disabled={saving}
+              className="h-9 sm:h-8 px-3.5 gap-1.5 shadow-sm text-xs rounded-full"
+            >
+              <Save className="h-3.5 w-3.5" />
+              <span>{saving ? "Saving..." : "Save"}</span>
+            </Button>
+          </div>
+        </div>
+      )}
       {/* Release Notes Modal */}
       <ReleaseNotesDialog
         open={releaseNotesOpen}
         onOpenChange={setReleaseNotesOpen}
-        currentVersion={settingsData?.system?.version || "1.1.0"}
+        currentVersion={settingsData?.system?.version || "0.0.11"}
       />
     </div>
   );

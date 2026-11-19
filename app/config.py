@@ -44,17 +44,20 @@ def _parse_optional_int(val: Any) -> int | None:
 class _SettingsMixin:
     """Shared computed properties for Settings."""
 
+    ingest_source_preset: str
     ingest_mode: str
     mqtt_host: str
     mqtt_port: int
     mqtt_username: str | None
     mqtt_password: str | None
     mqtt_topic: str
+    mqtt_tls: bool
     stream_host: str
     stream_port: int
     udp_port: int | None
     tcp_host: str | None
     tcp_port: int | None
+    aiscatcher_url: str | None
     geofence_mode: str
     home_address: str | None
     home_lat: float | None
@@ -66,6 +69,7 @@ class _SettingsMixin:
     lon_max: float | None
     exit_hysteresis_factor: float
     session_timeout_minutes: float
+    stale_feed_minutes: int
     moored_sog_threshold_knots: float
     moored_time_threshold_minutes: float
     include_class_b: bool
@@ -108,6 +112,18 @@ class _SettingsMixin:
         ):
             return "BBOX"
         return "RADIUS"
+
+    @property
+    def has_home_location(self) -> bool:
+        """Return True when a home location (or bounding box) has been explicitly configured."""
+        if self.home_lat is not None and self.home_lon is not None:
+            return True
+        if (
+            self.effective_geofence_mode == "BBOX"
+            and all(v is not None for v in (self.lat_min, self.lat_max, self.lon_min, self.lon_max))
+        ):
+            return True
+        return False
 
     @property
     def effective_home_coords(self) -> tuple[float, float]:
@@ -164,7 +180,39 @@ class _SettingsMixin:
         valid, _ = parse_watchlist_mmsis(self.vessel_blacklist)
         return valid
 
+    @property
+    def effective_ingest_source_preset(self) -> Literal["NONE", "AISCATCHER", "HOME_ASSISTANT", "MQTT", "STREAM"]:
+        """Return the active UI source preset, inferred from ingest_mode/mqtt_host if AUTO or unset."""
+        preset = (self.ingest_source_preset or "NONE").strip().upper()
+        if preset in ("AISCATCHER", "HOME_ASSISTANT", "MQTT", "STREAM"):
+            if preset == "STREAM":
+                return "AISCATCHER"
+            return preset  # type: ignore[return-value]
+        mode = (self.ingest_mode or "NONE").strip().upper()
+        if mode == "NONE":
+            return "NONE"
+        if mode in ("AISCATCHER_HTTP", "UDP", "TCP", "TCP_LISTEN", "TCP_CONNECT"):
+            return "AISCATCHER"
+        host = (self.mqtt_host or "").strip().lower()
+        if host in ("", "none", "disabled", "false"):
+            return "AISCATCHER"
+        if host in ("auto", "homeassistant.local", "homeassistant", "core-mosquitto", "mosquitto"):
+            return "HOME_ASSISTANT"
+        return "MQTT"
+
     CONFIGURABLE_FIELDS: tuple[str, ...] = (
+        "ingest_source_preset",
+        "ingest_mode",
+        "aiscatcher_url",
+        "mqtt_host",
+        "mqtt_port",
+        "mqtt_username",
+        "mqtt_password",
+        "mqtt_topic",
+        "mqtt_tls",
+        "udp_port",
+        "tcp_host",
+        "tcp_port",
         "geofence_mode",
         "home_address",
         "home_lat",
@@ -176,6 +224,7 @@ class _SettingsMixin:
         "lon_max",
         "exit_hysteresis_factor",
         "session_timeout_minutes",
+        "stale_feed_minutes",
         "moored_sog_threshold_knots",
         "moored_time_threshold_minutes",
         "include_class_b",
@@ -233,6 +282,42 @@ class _SettingsMixin:
                 ):
                     continue
                 setattr(self, k_lower, val)
+            elif k_lower == "ingest_source_preset":
+                preset = str(v or "NONE").strip().upper()
+                if preset in ("NONE", "AUTO", "AISCATCHER", "HOME_ASSISTANT", "MQTT", "STREAM"):
+                    setattr(self, k_lower, preset)
+            elif k_lower == "ingest_mode":
+                mode = str(v or "NONE").strip().upper()
+                if mode in ("NONE", "AUTO", "AISCATCHER_HTTP", "MQTT", "MOSQUITTO", "UDP", "TCP", "TCP_LISTEN", "TCP_CONNECT"):
+                    setattr(self, k_lower, mode)
+            elif k_lower == "aiscatcher_url":
+                val = str(v).strip() if v is not None and str(v).strip() not in ("", "none", "null") else None
+                setattr(self, k_lower, val)
+            elif k_lower == "mqtt_host":
+                val = str(v).strip() if v is not None else "auto"
+                setattr(self, k_lower, val or "auto")
+            elif k_lower == "mqtt_port":
+                parsed_port = _parse_optional_int(v)
+                if parsed_port is not None and 1 <= parsed_port <= 65535:
+                    setattr(self, k_lower, parsed_port)
+            elif k_lower == "mqtt_username":
+                val = str(v).strip() if v is not None and str(v).strip() not in ("", "none", "null") else None
+                setattr(self, k_lower, val)
+            elif k_lower == "mqtt_password":
+                val = str(v) if v is not None and str(v) not in ("", "none", "null") else None
+                setattr(self, k_lower, val)
+            elif k_lower == "mqtt_topic":
+                val = str(v or DEFAULT_MQTT_TOPIC_STR).strip()
+                setattr(self, k_lower, val or DEFAULT_MQTT_TOPIC_STR)
+            elif k_lower == "mqtt_tls":
+                setattr(self, k_lower, _parse_bool(v, default=False))
+            elif k_lower in ("udp_port", "tcp_port"):
+                parsed_port = _parse_optional_int(v)
+                if parsed_port is None or (1 <= parsed_port <= 65535):
+                    setattr(self, k_lower, parsed_port)
+            elif k_lower == "tcp_host":
+                val = str(v).strip() if v is not None and str(v).strip() not in ("", "none", "null") else None
+                setattr(self, k_lower, val)
             elif k_lower == "include_class_b":
                 setattr(self, k_lower, _parse_bool(v, default=True))
             elif k_lower == "vessel_watchlist":
@@ -263,6 +348,10 @@ class _SettingsMixin:
                     setattr(self, k_lower, int(v))
                 except (ValueError, TypeError):
                     setattr(self, k_lower, 0)
+            elif k_lower == "stale_feed_minutes":
+                parsed_stale = _parse_optional_int(v)
+                if parsed_stale is not None and parsed_stale >= 0:
+                    setattr(self, k_lower, parsed_stale)
             elif k_lower == "tide_datum":
                 setattr(self, k_lower, str(v or "CHART_DATUM").strip().upper())
             elif k_lower == "tide_unit":
@@ -282,6 +371,18 @@ def sync_to_env_file(updates: dict[str, Any], env_path: Path | str = ".env") -> 
         return False
 
     key_map = {
+        "ingest_source_preset": "INGEST_SOURCE_PRESET",
+        "ingest_mode": "INGEST_MODE",
+        "aiscatcher_url": "AISCATCHER_URL",
+        "mqtt_host": "MQTT_HOST",
+        "mqtt_port": "MQTT_PORT",
+        "mqtt_username": "MQTT_USERNAME",
+        "mqtt_password": "MQTT_PASSWORD",
+        "mqtt_topic": "MQTT_TOPIC",
+        "mqtt_tls": "MQTT_TLS",
+        "udp_port": "UDP_PORT",
+        "tcp_host": "TCP_HOST",
+        "tcp_port": "TCP_PORT",
         "geofence_mode": "GEOFENCE_MODE",
         "home_address": "HOME_ADDRESS",
         "home_lat": "HOME_LAT",
@@ -296,10 +397,10 @@ def sync_to_env_file(updates: dict[str, Any], env_path: Path | str = ".env") -> 
         "moored_time_threshold_minutes": "MOORED_TIME_THRESHOLD_MINUTES",
         "include_class_b": "INCLUDE_CLASS_B",
         "session_timeout_minutes": "SESSION_TIMEOUT_MINUTES",
+        "stale_feed_minutes": "STALE_FEED_MINUTES",
         "vessel_watchlist": "VESSEL_WATCHLIST",
         "vessel_blacklist": "VESSEL_BLACKLIST",
         "timezone": "TIMEZONE",
-        "ingest_mode": "INGEST_MODE",
         "tides_enabled": "TIDES_ENABLED",
         "tide_provider": "TIDE_PROVIDER",
         "tide_station_id": "TIDE_STATION_ID",
@@ -365,26 +466,29 @@ if _HAS_PYDANTIC_SETTINGS:
             extra="ignore",
         )
 
-        ingest_mode: str = Field(default="AUTO", validation_alias="INGEST_MODE")
+        ingest_source_preset: str = Field(default="NONE", validation_alias="INGEST_SOURCE_PRESET")
+        ingest_mode: str = Field(default="NONE", validation_alias="INGEST_MODE")
 
         mqtt_host: str = Field(default="auto", validation_alias="MQTT_HOST")
         mqtt_port: int = Field(default=1883, validation_alias="MQTT_PORT")
         mqtt_username: str | None = Field(default=None, validation_alias="MQTT_USERNAME")
         mqtt_password: str | None = Field(default=None, validation_alias="MQTT_PASSWORD")
         mqtt_topic: str = Field(default=DEFAULT_MQTT_TOPIC_STR, validation_alias="MQTT_TOPIC")
+        mqtt_tls: bool = Field(default=False, validation_alias="MQTT_TLS")
 
         stream_host: str = Field(default="0.0.0.0", validation_alias="STREAM_HOST")
         stream_port: int = Field(default=5001, validation_alias="STREAM_PORT")
         udp_port: int | None = Field(default=None, validation_alias="UDP_PORT")
         tcp_host: str | None = Field(default=None, validation_alias="TCP_HOST")
         tcp_port: int | None = Field(default=None, validation_alias="TCP_PORT")
+        aiscatcher_url: str | None = Field(default=None, validation_alias="AISCATCHER_URL")
 
         geofence_mode: Literal["AUTO", "RADIUS", "BBOX", "NONE"] = Field(
             default="AUTO", validation_alias="GEOFENCE_MODE"
         )
         home_address: str | None = Field(default=None, validation_alias="HOME_ADDRESS")
-        home_lat: float | None = Field(default=51.05, validation_alias="HOME_LAT")
-        home_lon: float | None = Field(default=1.50, validation_alias="HOME_LON")
+        home_lat: float | None = Field(default=None, validation_alias="HOME_LAT")
+        home_lon: float | None = Field(default=None, validation_alias="HOME_LON")
         radius_km: float = Field(default=15.0, validation_alias="RADIUS_KM")
 
         lat_min: float | None = Field(default=None, validation_alias="LAT_MIN")
@@ -398,6 +502,9 @@ if _HAS_PYDANTIC_SETTINGS:
 
         session_timeout_minutes: float = Field(
             default=15.0, validation_alias="SESSION_TIMEOUT_MINUTES"
+        )
+        stale_feed_minutes: int = Field(
+            default=60, validation_alias="STALE_FEED_MINUTES"
         )
         moored_sog_threshold_knots: float = Field(
             default=0.5, validation_alias="MOORED_SOG_THRESHOLD_KNOTS"
@@ -433,6 +540,7 @@ if _HAS_PYDANTIC_SETTINGS:
             "udp_port",
             "tcp_host",
             "tcp_port",
+            "aiscatcher_url",
             "home_address",
             "home_lat",
             "home_lon",
@@ -459,7 +567,7 @@ if _HAS_PYDANTIC_SETTINGS:
                 return ""
             return str(v).strip()
 
-        @field_validator("include_class_b", "enable_debug", "enable_wrapped", "tides_enabled", mode="before")
+        @field_validator("include_class_b", "enable_debug", "enable_wrapped", "tides_enabled", "mqtt_tls", mode="before")
         @classmethod
         def _normalize_bools(cls, v: Any, info: Any) -> bool:
             default = True if info.field_name in ("include_class_b", "tides_enabled", "enable_wrapped") else False
@@ -490,7 +598,8 @@ else:
                     return env[alias]
                 return default
 
-            self.ingest_mode = str(_get("ingest_mode", "INGEST_MODE", "AUTO"))
+            self.ingest_source_preset = str(_get("ingest_source_preset", "INGEST_SOURCE_PRESET", "NONE"))
+            self.ingest_mode = str(_get("ingest_mode", "INGEST_MODE", "NONE"))
             self.mqtt_host = str(_get("mqtt_host", "MQTT_HOST", "auto"))
             self.mqtt_port = int(_get("mqtt_port", "MQTT_PORT", 1883))
             self.mqtt_username = _get("mqtt_username", "MQTT_USERNAME", None)
@@ -498,16 +607,20 @@ else:
             self.mqtt_topic = str(
                 _get("mqtt_topic", "MQTT_TOPIC", DEFAULT_MQTT_TOPIC_STR)
             )
+            self.mqtt_tls = _parse_bool(
+                _get("mqtt_tls", "MQTT_TLS", False), False
+            )
             self.stream_host = str(_get("stream_host", "STREAM_HOST", "0.0.0.0"))
             self.stream_port = int(_get("stream_port", "STREAM_PORT", 5001))
             self.udp_port = _parse_optional_int(_get("udp_port", "UDP_PORT", None))
             self.tcp_host = _get("tcp_host", "TCP_HOST", None)
             self.tcp_port = _parse_optional_int(_get("tcp_port", "TCP_PORT", None))
+            self.aiscatcher_url = _get("aiscatcher_url", "AISCATCHER_URL", None)
             self.geofence_mode = str(_get("geofence_mode", "GEOFENCE_MODE", "AUTO"))
             raw_addr = _get("home_address", "HOME_ADDRESS", None)
             self.home_address = str(raw_addr).strip() if raw_addr is not None and str(raw_addr).strip() not in ("", "none", "null") else None
-            self.home_lat = _parse_optional_float(_get("home_lat", "HOME_LAT", 51.05))
-            self.home_lon = _parse_optional_float(_get("home_lon", "HOME_LON", 1.50))
+            self.home_lat = _parse_optional_float(_get("home_lat", "HOME_LAT", None))
+            self.home_lon = _parse_optional_float(_get("home_lon", "HOME_LON", None))
             self.radius_km = float(_get("radius_km", "RADIUS_KM", 15.0))
             self.lat_min = _parse_optional_float(_get("lat_min", "LAT_MIN", None))
             self.lat_max = _parse_optional_float(_get("lat_max", "LAT_MAX", None))
@@ -518,6 +631,9 @@ else:
             )
             self.session_timeout_minutes = float(
                 _get("session_timeout_minutes", "SESSION_TIMEOUT_MINUTES", 15.0)
+            )
+            self.stale_feed_minutes = int(
+                _get("stale_feed_minutes", "STALE_FEED_MINUTES", 60)
             )
             self.moored_sog_threshold_knots = float(
                 _get("moored_sog_threshold_knots", "MOORED_SOG_THRESHOLD_KNOTS", 0.5)

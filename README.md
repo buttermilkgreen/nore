@@ -12,7 +12,7 @@ For detailed technical design, data flows, and subsystem specifications, see [AR
 
 - **Zero-Friction Multi-Transport Ingestion (`INGEST_MODE=AUTO`)**:
   - **MQTT**: Subscribes to AIS-catcher JSON topics (`ais/#, aiscatcher/#`). When `MQTT_HOST=auto`, Shipsy automatically probes your local network for Home Assistant's Mosquitto broker (`homeassistant.local`, `homeassistant`, `mosquitto`).
-  - **Standalone UDP / TCP / HTTP (No Home Assistant or MQTT Broker Required)**: Listens simultaneously on UDP `:5001`, TCP `:5001`, and `POST /api/ingest` (`:8000`) so standalone AIS-catcher users can point AIS-catcher directly at Shipsy.
+  - **Standalone UDP / TCP / HTTP (No Home Assistant or MQTT Broker Required)**: Listens simultaneously on UDP `:5001`, TCP `:5001`, and `POST /api/ingest` (`:8050`) so standalone AIS-catcher users can point AIS-catcher directly at Shipsy.
 - **Geofencing & Closest Point of Approach (CPA)**:
   - Filter incoming pings using either a **Centre-Coordinate Radius** (`HOME_LAT`, `HOME_LON`, `RADIUS_KM`) or a **Bounding Box** (`LAT_MIN`, `LAT_MAX`, `LON_MIN`, `LON_MAX`).
   - Automatically calculates Haversine distance (`min_distance_km`) to your home coordinates on every ping.
@@ -35,20 +35,20 @@ For detailed technical design, data flows, and subsystem specifications, see [AR
 
 1. **Authenticate with GitHub Packages:**
    ```bash
-   echo $CR_PAT | docker login ghcr.io -u YOUR_GITHUB_USERNAME --password-stdin
+   echo $CR_PAT | docker login ghcr.io -u buttermilkgreen --password-stdin
    ```
 
 2. **Build and push (single-arch or multi-arch for Raspberry Pi / x86_64):**
    ```bash
    # Standard local architecture build & push
-   docker build -t ghcr.io/YOUR_GITHUB_USERNAME/shipsy:latest .
-   docker push ghcr.io/YOUR_GITHUB_USERNAME/shipsy:latest
+   docker build -t ghcr.io/buttermilkgreen/shipsy:latest .
+   docker push ghcr.io/buttermilkgreen/shipsy:latest
 
    # Or multi-arch (linux/amd64 + linux/arm64 for Raspberry Pi / Home Server)
    docker buildx create --use --name shipsy-builder || true
    docker buildx build \
      --platform linux/amd64,linux/arm64 \
-     -t ghcr.io/YOUR_GITHUB_USERNAME/shipsy:latest \
+     -t ghcr.io/buttermilkgreen/shipsy:latest \
      --push .
    ```
 
@@ -71,11 +71,11 @@ docker push YOUR_DOCKERHUB_USER/shipsy:latest
 ```yaml
 services:
   shipsy:
-    image: ghcr.io/YOUR_GITHUB_USERNAME/shipsy:latest
+    image: ghcr.io/buttermilkgreen/shipsy:latest
     container_name: shipsy
     restart: unless-stopped
     ports:
-      - "8000:8000"
+      - "${PORT:-8050}:8000"
       - "5001:5001/udp"
       - "5001:5001/tcp"
     volumes:
@@ -109,7 +109,9 @@ volumes:
    - **For Radial Geofence:** Set `GEOFENCE_MODE=RADIUS`, `HOME_LAT`, `HOME_LON`, and `RADIUS_KM`.
    - **For Bounding Box Geofence:** Set `GEOFENCE_MODE=BBOX`, `LAT_MIN`, `LAT_MAX`, `LON_MIN`, `LON_MAX` (plus optional `HOME_LAT`/`HOME_LON` for closest-approach distance calculation).
 5. Click **Deploy the stack**.
-6. Open `http://<YOUR_SERVER_IP>:8000` to view the live Shipsy dashboard!
+6. Open `http://<YOUR_SERVER_IP>:8050` to view the live Shipsy dashboard!
+
+> **Running with Docker Compose CLI:** End-users can download `docker-compose.yml` and run `docker compose up -d` to pull the prebuilt image without cloning the repo. To build locally from source instead, run `docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build`.
 
 > **Note on Configuration Precedence**: Environment variables provide initial seed defaults when you first deploy Shipsy. Once you adjust and save settings in the Web UI, those settings are stored persistently in SQLite and take precedence across container restarts. You can revert back to your environment variable defaults at any time using the **Reset to Defaults** button in the Settings view.
 
@@ -135,10 +137,10 @@ AIS-catcher -P <SHIPSY_HOST_IP> 5001
 ```
 
 ### Method C: Standalone AIS-catcher via HTTP POST
-Send JSON payloads directly to Shipsy's web port (`8000`):
+Send JSON payloads directly to Shipsy's web port (`8050`):
 
 ```bash
-AIS-catcher -H http://<SHIPSY_HOST_IP>:8000/api/ingest
+AIS-catcher -H http://<SHIPSY_HOST_IP>:8050/api/ingest
 ```
 
 ### Method D: Via MQTT (Home Assistant Mosquitto or Standalone Broker)
@@ -159,13 +161,13 @@ In Shipsy:
 
 Shipsy exposes `/api/ha/state` and `/ws/live` with 100% attribute parity (`name`, `mmsi`, `spotted_time`, `latitude`, `longitude`, `sog`, `cog`, `heading`, `nav_status_string`, `vessel_class`, `icon`, `destination`, `eta`, `ship_length`, `imo_number`, `call_sign`, `vessel_type`) for the `ais_ship_tracker` integration, plus live `counts` and `leaderboards`.
 
-You can also embed Shipsy's dark-mode dashboard directly into any Home Assistant Lovelace view using a **Webpage (`iframe`) Card** pointing to `http://<SHIPSY_HOST_IP>:8000`.
+You can also embed Shipsy's dark-mode dashboard directly into any Home Assistant Lovelace view using a **Webpage (`iframe`) Card** pointing to `http://<SHIPSY_HOST_IP>:8050`.
 
 ---
 
 ## ⚙️ 5. Web-Based Settings & Live Configuration
 
-You can configure Shipsy directly from the web interface at **`http://<SHIPSY_HOST_IP>:8000/settings`** without needing to manually edit the `.env` file or recreate containers:
+You can configure Shipsy directly from the web interface at **`http://<SHIPSY_HOST_IP>:8050/settings`** without needing to manually edit the `.env` file or recreate containers:
 
 * **Geofence Mode & Boundary Coordinates**:
   * Switch between **Bounding Box (`BBOX`)**, **Radial (`RADIUS`)**, **Automatic (`AUTO`)**, and **None (`NONE`)**.

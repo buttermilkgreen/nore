@@ -215,7 +215,7 @@ export const DashboardLayoutSettings: React.FC<DashboardLayoutSettingsProps> = (
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
         <div>
           <p className="text-xs text-muted-foreground">
-            Customize the order and visibility of tables on the dashboard. Drag the parallel lines on the right to re-order, or toggle the eye icon to show or hide a table.
+            Drag or use arrows to reorder. Tap the eye to show or hide. Changes save automatically.
           </p>
         </div>
         <div className="flex items-center gap-2 shrink-0">
@@ -225,7 +225,7 @@ export const DashboardLayoutSettings: React.FC<DashboardLayoutSettingsProps> = (
           {savedSuccess && (
             <span className="flex items-center gap-1 text-xs text-emerald-500 font-medium animate-in fade-in">
               <Check className="h-3.5 w-3.5" />
-              Saved
+              Auto-saved
             </span>
           )}
           <Button
@@ -233,16 +233,16 @@ export const DashboardLayoutSettings: React.FC<DashboardLayoutSettingsProps> = (
             variant="outline"
             size="sm"
             onClick={handleResetDefaults}
-            className="h-8 gap-1.5 text-xs text-muted-foreground hover:text-foreground"
+            className="h-9 sm:h-8 gap-1.5 text-xs text-muted-foreground hover:text-foreground"
           >
             <ResetIcon className="h-3.5 w-3.5" />
-            <span>Reset to Default</span>
+            <span>Reset</span>
           </Button>
         </div>
       </div>
 
       {/* Home Assistant style list */}
-      <div className="rounded-lg border border-border/70 bg-card overflow-hidden divide-y divide-border/40 select-none">
+      <div className="rounded-lg border border-border/70 bg-card overflow-hidden divide-y divide-border/40 select-none min-w-0 max-w-full">
         {layout.map((item, index) => {
           const meta = DASHBOARD_TABLE_METADATA[item.id] || {
             id: item.id,
@@ -295,10 +295,10 @@ export const DashboardLayoutSettings: React.FC<DashboardLayoutSettingsProps> = (
                 </div>
               </div>
 
-              {/* Right: Actions (Eye toggle + Parallel lines handle) */}
+              {/* Right: Actions (Up/Down + Eye toggle + Drag handle) */}
               <div className="flex items-center gap-1 sm:gap-2 shrink-0">
                 {/* Nudge up/down arrows for mobile & accessibility */}
-                <div className="hidden sm:flex items-center -space-x-1">
+                <div className="flex items-center -space-x-1">
                   <Button
                     type="button"
                     variant="ghost"
@@ -306,7 +306,7 @@ export const DashboardLayoutSettings: React.FC<DashboardLayoutSettingsProps> = (
                     disabled={index === 0}
                     onClick={() => handleMove(index, "up")}
                     aria-label={`Move ${meta.label} up`}
-                    className="h-7 w-7 text-muted-foreground/60 hover:text-foreground disabled:opacity-20"
+                    className="h-9 w-9 sm:h-7 sm:w-7 text-muted-foreground/70 hover:text-foreground disabled:opacity-20"
                   >
                     <ChevronUp className="h-4 w-4" />
                   </Button>
@@ -317,7 +317,7 @@ export const DashboardLayoutSettings: React.FC<DashboardLayoutSettingsProps> = (
                     disabled={index === layout.length - 1}
                     onClick={() => handleMove(index, "down")}
                     aria-label={`Move ${meta.label} down`}
-                    className="h-7 w-7 text-muted-foreground/60 hover:text-foreground disabled:opacity-20"
+                    className="h-9 w-9 sm:h-7 sm:w-7 text-muted-foreground/70 hover:text-foreground disabled:opacity-20"
                   >
                     <ChevronDown className="h-4 w-4" />
                   </Button>
@@ -331,7 +331,7 @@ export const DashboardLayoutSettings: React.FC<DashboardLayoutSettingsProps> = (
                   onClick={() => handleToggleVisibility(item.id)}
                   title={item.visible ? `Hide ${meta.label}` : `Show ${meta.label}`}
                   aria-label={item.visible ? `Hide ${meta.label}` : `Show ${meta.label}`}
-                  className="h-8 w-8 text-muted-foreground hover:text-foreground"
+                  className="h-9 w-9 sm:h-8 sm:w-8 text-muted-foreground hover:text-foreground"
                 >
                   {item.visible ? (
                     <Eye className="h-5 w-5 text-foreground hover:text-sky-400 transition-colors" />
@@ -340,9 +340,9 @@ export const DashboardLayoutSettings: React.FC<DashboardLayoutSettingsProps> = (
                   )}
                 </Button>
 
-                {/* 2 Parallel lines drag handle */}
+                {/* 2 Parallel lines drag handle (desktop pointer only) */}
                 <div
-                  className="p-1.5 text-muted-foreground/70 hover:text-foreground cursor-grab active:cursor-grabbing transition-colors"
+                  className="hidden sm:block p-1.5 text-muted-foreground/70 hover:text-foreground cursor-grab active:cursor-grabbing transition-colors"
                   title="Drag to reorder"
                   aria-label="Drag to reorder"
                 >

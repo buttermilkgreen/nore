@@ -17,6 +17,7 @@ import json
 import logging
 import math
 import os
+import re
 import ssl
 import time
 from typing import Any
@@ -605,17 +606,23 @@ class TideManager:
         lat: float,
         lon: float,
         reference_station_id: str | None = None,
+        reference_station: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Automatically calculate the tidal lead/lag time offset between local coordinates and a reference port."""
         # 1. Identify the reference port
-        ref_st: dict[str, Any] | None = None
+        ref_st: dict[str, Any] | None = reference_station
         clean_ref_id = str(reference_station_id).strip() if reference_station_id and str(reference_station_id).strip().lower() not in ("", "none", "null", "auto") else None
 
-        if clean_ref_id:
+        if not ref_st and clean_ref_id:
             for s in _UK_STATIONS_FALLBACK:
                 if s["id"] == clean_ref_id:
                     ref_st = s
                     break
+            if not ref_st and self._stations_cache:
+                for s in self._stations_cache:
+                    if s["id"] == clean_ref_id:
+                        ref_st = s
+                        break
             if not ref_st:
                 for s in _NOAA_STATIONS_FALLBACK:
                     if s["id"] == clean_ref_id:
@@ -623,9 +630,12 @@ class TideManager:
                         break
 
         if not ref_st:
-            # Fall back to nearest primary standard port
-            primaries = [s for s in _UK_STATIONS_FALLBACK if s.get("is_primary", True)]
-            ref_st = min(primaries, key=lambda s: haversine_km(lat, lon, float(s["lat"]), float(s["lon"])))
+            # Fall back to nearest cached station or primary standard port
+            if self._stations_cache:
+                ref_st = min(self._stations_cache, key=lambda s: haversine_km(lat, lon, float(s["lat"]), float(s["lon"])))
+            else:
+                primaries = [s for s in _UK_STATIONS_FALLBACK if s.get("is_primary", True)]
+                ref_st = min(primaries, key=lambda s: haversine_km(lat, lon, float(s["lat"]), float(s["lon"])))
 
         ref_name = ref_st["name"]
         ref_id = ref_st["id"]
@@ -978,7 +988,8 @@ class TideManager:
                         try:
                             raw_data = await self._fetch_worldtides(lat, lon, effective_wt_key, datum=datum_key)
                         except Exception as err:  # noqa: BLE001
-                            _LOGGER.debug("WorldTides fetch failed: %s", err)
+                            safe_err = re.sub(r"([?&]key=)[^&\s]+", r"\1REDACTED", str(err))
+                            _LOGGER.debug("WorldTides fetch failed: %s", safe_err)
 
                 if not raw_data and prov_key == "OPEN_METEO":
                     try:

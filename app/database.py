@@ -1769,13 +1769,23 @@ class Database:
             "moored_time_threshold_minutes",
             "session_timeout_minutes",
         }
-        bool_keys = {"include_class_b", "tides_enabled"}
-        int_keys = {"daily_report_ship_count", "daily_report_largest_pool", "tide_time_offset_min"}
+        bool_keys = {"include_class_b", "tides_enabled", "mqtt_tls"}
+        int_keys = {
+            "daily_report_ship_count",
+            "daily_report_largest_pool",
+            "tide_time_offset_min",
+            "mqtt_port",
+            "udp_port",
+            "tcp_port",
+        }
+
+        # Keys where the literal string "NONE" is a valid value rather than null
+        literal_none_keys = {"geofence_mode", "ingest_source_preset", "ingest_mode"}
 
         for row in rows:
             k = row["key"]
             v = row["value"]
-            if v is None or v == "" or v.lower() == "none" or v.lower() == "null":
+            if v is None or v == "" or (k not in literal_none_keys and v.lower() in ("none", "null")):
                 settings[k] = None
                 continue
 
@@ -1829,6 +1839,18 @@ class Database:
                 )
             else:
                 sys_keys = [
+                    "ingest_source_preset",
+                    "ingest_mode",
+                    "aiscatcher_url",
+                    "mqtt_host",
+                    "mqtt_port",
+                    "mqtt_username",
+                    "mqtt_password",
+                    "mqtt_topic",
+                    "mqtt_tls",
+                    "udp_port",
+                    "tcp_host",
+                    "tcp_port",
                     "geofence_mode",
                     "home_address",
                     "home_lat",
@@ -1862,6 +1884,13 @@ class Database:
                     sys_keys,
                 )
             await self.conn.commit()
+
+    async def reset_all_app_settings(self) -> None:
+        """Delete all persisted settings overrides (system, UI, and layout) from app_settings."""
+        async with self._write_lock:
+            await self.conn.execute("DELETE FROM app_settings;")
+            await self.conn.commit()
+        _LOGGER.warning("🔄 Cleared all persisted settings from app_settings.")
 
     async def get_ui_settings(self) -> dict[str, Any]:
         """Return persistent frontend settings with sensible defaults."""
@@ -2609,17 +2638,18 @@ class Database:
         )
 
     async def purge_all(self) -> None:
-        """Delete all historical transits and concurrency records from SQLite."""
+        """Delete all historical transits, concurrency peaks, and blacklisted photos from SQLite."""
         async with self._write_lock:
             await self.conn.execute("DELETE FROM transits;")
             await self.conn.execute("DELETE FROM hourly_concurrency;")
+            await self.conn.execute("DELETE FROM blacklisted_photos;")
             try:
                 await self.conn.execute(
-                    "DELETE FROM sqlite_sequence WHERE name='transits';"
+                    "DELETE FROM sqlite_sequence WHERE name IN ('transits', 'blacklisted_photos');"
                 )
             except Exception:  # noqa: BLE001
                 pass
             await self.conn.commit()
-        _LOGGER.warning("🧹 Purged all records from SQLite database.")
+        _LOGGER.warning("🧹 Purged all ship records and photo blacklists from SQLite database.")
 
 

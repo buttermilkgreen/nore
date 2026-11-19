@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback, Suspense } from "react";
-import { Ship } from "lucide-react";
+import { Ship, MapPin, ArrowRight } from "lucide-react";
 import {
   Card,
   CardHeader,
@@ -7,6 +7,7 @@ import {
   CardDescription,
   CardContent,
 } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
 import {
   Table,
   TableHeader,
@@ -27,6 +28,8 @@ import {
   formatNavStatus,
   formatVesselName,
   formatVesselType,
+  hasMooredStatusMismatch,
+  isVesselCurrentlyMoored,
   parseHeading,
 } from "@/lib/formatters";
 import { apiUrl, resolvePhotoUrl } from "@/lib/api";
@@ -35,12 +38,14 @@ import type { LiveSnapshot, LiveVessel } from "@/types/shipsy";
 interface LiveVesselsPanelProps {
   live: LiveSnapshot | null;
   onSelectVessel?: (vessel: LiveVessel) => void;
+  onConfigureTrackingArea?: () => void;
 }
 
 const MAP_MINIMIZED_STORAGE_KEY = "shipsy_map_minimized";
 
 const VesselThumbnail: React.FC<{ vessel: LiveVessel }> = ({ vessel }) => {
   const [hasError, setHasError] = useState(false);
+  const [isLoaded, setIsLoaded] = useState(false);
   const [retryCount, setRetryCount] = useState(0);
   const [cacheBuster, setCacheBuster] = useState<number>(0);
   const retryTimeoutRef = useRef<number | null>(null);
@@ -53,6 +58,7 @@ const VesselThumbnail: React.FC<{ vessel: LiveVessel }> = ({ vessel }) => {
 
   useEffect(() => {
     setHasError(false);
+    setIsLoaded(false);
     setRetryCount(0);
     setCacheBuster(0);
     if (retryTimeoutRef.current !== null) {
@@ -70,6 +76,8 @@ const VesselThumbnail: React.FC<{ vessel: LiveVessel }> = ({ vessel }) => {
   }, []);
 
   const handleError = () => {
+    setIsLoaded(false);
+    setHasError(true);
     if (retryCount < 4) {
       const delay = Math.min(8000, (retryCount + 1) * 2000);
       if (retryTimeoutRef.current !== null) {
@@ -78,13 +86,13 @@ const VesselThumbnail: React.FC<{ vessel: LiveVessel }> = ({ vessel }) => {
       retryTimeoutRef.current = window.setTimeout(() => {
         setRetryCount((prev) => prev + 1);
         setCacheBuster(Date.now());
+        setHasError(false);
       }, delay);
-    } else {
-      setHasError(true);
     }
   };
 
   const handleLoad = () => {
+    setIsLoaded(true);
     setHasError(false);
     if (retryTimeoutRef.current !== null) {
       window.clearTimeout(retryTimeoutRef.current);
@@ -97,18 +105,21 @@ const VesselThumbnail: React.FC<{ vessel: LiveVessel }> = ({ vessel }) => {
     : basePhotoUrl;
 
   return (
-    <div className="flex h-10 w-14 shrink-0 items-center justify-center overflow-hidden rounded-md border border-border bg-muted">
-      {!hasError ? (
+    <div className="relative flex h-10 w-14 shrink-0 items-center justify-center overflow-hidden rounded-md border border-border bg-muted">
+      {!isLoaded && <Ship className="h-4 w-4 text-sky-400/60" />}
+      {!hasError && (
         <img
           key={currentSrc}
           src={currentSrc}
-          alt={vessel.vessel_name}
-          className="h-full w-full object-cover"
+          alt={formatVesselName(vessel.vessel_name)}
+          className={
+            isLoaded
+              ? "h-full w-full object-cover"
+              : "absolute inset-0 h-full w-full object-cover opacity-0 pointer-events-none"
+          }
           onLoad={handleLoad}
           onError={handleError}
         />
-      ) : (
-        <Ship className="h-4 w-4 text-sky-400/60" />
       )}
     </div>
   );
@@ -117,6 +128,7 @@ const VesselThumbnail: React.FC<{ vessel: LiveVessel }> = ({ vessel }) => {
 export const LiveVesselsPanel: React.FC<LiveVesselsPanelProps> = ({
   live,
   onSelectVessel,
+  onConfigureTrackingArea,
 }) => {
   const [internalSelectedVessel, setInternalSelectedVessel] = useState<LiveVessel | null>(null);
   const handleVesselClick = useCallback(
@@ -153,7 +165,57 @@ export const LiveVesselsPanel: React.FC<LiveVesselsPanelProps> = ({
   const vessels = live?.vessels || [];
   const count = live?.count ?? vessels.length;
 
+  const isTrackingAreaUnset =
+    live?.geofence?.has_home_location === false &&
+    live?.geofence?.mode !== "NONE";
+  const droppedCount = live?.ingestion?.outside_geofence_dropped ?? 0;
+  const totalMsgs = live?.ingestion?.total_messages_received ?? 0;
+  const isReceivingShips = droppedCount > 0 || totalMsgs > 0;
+
   if (vessels.length === 0) {
+    if (isTrackingAreaUnset && isReceivingShips) {
+      return (
+        <Card className="w-full min-w-0 max-w-full overflow-hidden border-amber-500/40 bg-card">
+          <CardContent className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4">
+            <div className="flex items-start sm:items-center gap-3 min-w-0">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-amber-500/30 bg-amber-500/10 text-amber-500">
+                <MapPin className="h-4 w-4" />
+              </div>
+              <div className="min-w-0 space-y-0.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="h-2 w-2 rounded-full bg-amber-400 animate-pulse shrink-0" />
+                  <span className="text-sm font-semibold text-foreground">
+                    Receiving ships — no tracking area selected
+                  </span>
+                  {droppedCount > 0 && (
+                    <Badge variant="outline" className="font-mono text-[11px] border-amber-500/40 text-amber-600 dark:text-amber-400 bg-amber-500/10">
+                      {droppedCount.toLocaleString()} filtered
+                    </Badge>
+                  )}
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  {droppedCount > 0
+                    ? "Incoming AIS vessels are being filtered out until you set a Home Location and Tracking Area."
+                    : `AIS data is arriving (${totalMsgs.toLocaleString()} msgs). Set a Home Location and Tracking Area to display ships here.`}
+                </p>
+              </div>
+            </div>
+            {onConfigureTrackingArea && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={onConfigureTrackingArea}
+                className="shrink-0 gap-1.5 self-start sm:self-center"
+              >
+                <span>Set Tracking Area</span>
+                <ArrowRight className="h-3.5 w-3.5" />
+              </Button>
+            )}
+          </CardContent>
+        </Card>
+      );
+    }
     return null;
   }
 
@@ -209,9 +271,14 @@ export const LiveVesselsPanel: React.FC<LiveVesselsPanelProps> = ({
                 </TableHeader>
                 <TableBody>
                   {vessels.map((v) => {
-                    const isMoored =
-                      (v.sog !== null && v.sog < 0.5) ||
-                      v.nav_status_string === "Moored";
+                    const isMoored = isVesselCurrentlyMoored(
+                      v.sog,
+                      v.nav_status_string
+                    );
+                    const statusMismatch = hasMooredStatusMismatch(
+                      v.sog,
+                      v.nav_status_string
+                    );
 
                     return (
                       <TableRow
@@ -297,6 +364,8 @@ export const LiveVesselsPanel: React.FC<LiveVesselsPanelProps> = ({
                             navStatusString={v.nav_status_string}
                             isMoored={isMoored}
                             mooredSeconds={v.moored_seconds}
+                            sog={v.sog}
+                            statusMismatch={statusMismatch}
                           />
                         </TableCell>
 
@@ -315,9 +384,14 @@ export const LiveVesselsPanel: React.FC<LiveVesselsPanelProps> = ({
             {/* Mobile View: Edge-to-Edge shadcn Card Deck */}
             <div className="flex flex-col gap-3 p-3 md:hidden">
               {vessels.map((v) => {
-                const isMoored =
-                  (v.sog !== null && v.sog < 0.5) ||
-                  v.nav_status_string === "Moored";
+                const isMoored = isVesselCurrentlyMoored(
+                  v.sog,
+                  v.nav_status_string
+                );
+                const statusMismatch = hasMooredStatusMismatch(
+                  v.sog,
+                  v.nav_status_string
+                );
 
                 return (
                   <div
@@ -339,11 +413,13 @@ export const LiveVesselsPanel: React.FC<LiveVesselsPanelProps> = ({
                         </div>
                       </div>
                       <div className="shrink-0">
-                        {isMoored ? (
+                        {isMoored || statusMismatch ? (
                           <NavStatusBadge
                             navStatusString={v.nav_status_string}
-                            isMoored={true}
+                            isMoored={isMoored}
                             mooredSeconds={v.moored_seconds}
+                            sog={v.sog}
+                            statusMismatch={statusMismatch}
                           />
                         ) : (
                           <Badge variant="live">
@@ -385,7 +461,7 @@ export const LiveVesselsPanel: React.FC<LiveVesselsPanelProps> = ({
                       {!isMoored &&
                         v.nav_status_string &&
                         v.nav_status_string !== "Not defined" &&
-                        formatNavStatus(v.nav_status_string) !== "Under way" && (
+                        formatNavStatus(v.nav_status_string) !== "Under Way" && (
                           <NavStatusBadge
                             navStatusString={v.nav_status_string}
                             isMoored={false}

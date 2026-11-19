@@ -39,12 +39,16 @@ export function formatVesselName(name?: string | null): string {
 }
 
 export function formatNavStatus(status?: string | null): string {
-  if (!status) return "Under way";
+  if (!status) return "Under Way";
   const s = String(status).trim();
   const lower = s.toLowerCase();
 
-  if (lower === "under way using engine" || lower === "under way by engine") {
-    return "Under way";
+  if (
+    lower === "under way" ||
+    lower === "under way using engine" ||
+    lower === "under way by engine"
+  ) {
+    return "Under Way";
   }
   if (lower === "under way sailing") {
     return "Sailing";
@@ -62,24 +66,62 @@ export function formatNavStatus(status?: string | null): string {
     return "Constrained";
   }
   if (lower.includes("towing astern")) {
-    return "Towing astern";
+    return "Towing Astern";
   }
   if (lower.includes("pushing ahead") || lower.includes("towing alongside")) {
     return "Pushing / Towing";
   }
   if (lower.startsWith("power-driven vessel")) {
-    return "Power-driven";
+    return "Power-Driven";
+  }
+  if (lower.includes("not under command")) {
+    return "No Command";
+  }
+  if (lower.startsWith("reserved")) {
+    return "Reserved";
   }
   if (lower.includes("ais-sart")) {
     return "AIS-SART";
   }
   if (lower === "not defined" || lower === "undefined") {
-    return "Under way";
+    return "Under Way";
   }
   if (lower.includes("(regional use)")) {
     return s.replace(/\s*\(regional use\)/gi, "").trim();
   }
   return s;
+}
+
+/**
+ * Determine whether a vessel is physically moored based on measured SOG.
+ * Falls back to AIS navigational status only when SOG is unavailable.
+ */
+export function isVesselCurrentlyMoored(
+  sog: number | null | undefined,
+  navStatusString?: string | null,
+  mooredThresholdKnots = 0.5
+): boolean {
+  if (sog !== null && sog !== undefined) {
+    return sog < mooredThresholdKnots;
+  }
+  return navStatusString?.trim().toLowerCase() === "moored";
+}
+
+/**
+ * Return true when a vessel is moving at or above the moored speed threshold
+ * while its AIS navigational status still reports "Moored".
+ */
+export function hasMooredStatusMismatch(
+  sog: number | null | undefined,
+  navStatusString?: string | null,
+  mooredThresholdKnots = 0.5
+): boolean {
+  return (
+    sog !== null &&
+    sog !== undefined &&
+    sog >= mooredThresholdKnots &&
+    navStatusString?.trim().toLowerCase() === "moored"
+  );
 }
 
 let activeTimezone = "Europe/London";

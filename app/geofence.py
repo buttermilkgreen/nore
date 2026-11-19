@@ -34,6 +34,7 @@ class Geofence:
     def reload(self, settings: Settings) -> None:
         """Reload geofence parameters from application settings."""
         self.mode = settings.effective_geofence_mode
+        self.has_home_location = settings.has_home_location
         self.home_address = settings.home_address
         self.home_lat, self.home_lon = settings.effective_home_coords
         self.radius_km = float(settings.radius_km)
@@ -125,6 +126,7 @@ class Geofence:
         if self.mode == "BBOX":
             return {
                 "mode": "BBOX",
+                "has_home_location": self.has_home_location,
                 "label": f"Bounding Box ({self.lat_min:.3f}, {self.lon_min:.3f} to {self.lat_max:.3f}, {self.lon_max:.3f})",
                 "home_address": self.home_address,
                 "home_lat": round(self.home_lat, 5),
@@ -138,6 +140,7 @@ class Geofence:
         if self.mode == "NONE":
             return {
                 "mode": "NONE",
+                "has_home_location": self.has_home_location,
                 "label": "Unfiltered (All Local Antenna Hits)",
                 "home_address": self.home_address,
                 "home_lat": round(self.home_lat, 5),
@@ -147,6 +150,7 @@ class Geofence:
             }
         return {
             "mode": "RADIUS",
+            "has_home_location": self.has_home_location,
             "label": f"{self.radius_km:.1f} km radius around ({self.home_lat:.4f}, {self.home_lon:.4f})",
             "home_address": self.home_address,
             "home_lat": round(self.home_lat, 5),

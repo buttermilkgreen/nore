@@ -36,6 +36,8 @@ import {
   formatVesselName,
   formatVesselType,
   getFlagForMmsi,
+  hasMooredStatusMismatch,
+  isVesselCurrentlyMoored,
   parseHeading,
 } from "@/lib/formatters";
 import { apiUrl, resolvePhotoUrl } from "@/lib/api";
@@ -512,13 +514,13 @@ export const VesselInspectorDialog: React.FC<VesselInspectorDialogProps> = ({
               </Badge>
             )}
             {vessel.is_live && (
-              vessel.was_moored || (vessel.sog !== null && vessel.sog < 0.5) ? (
+              isVesselCurrentlyMoored(vessel.sog, vessel.nav_status_string) ? (
                 <Badge
                   variant="secondary"
                   className="shadow-md font-mono text-xs bg-background/90 backdrop-blur-md border border-border/80 text-foreground pointer-events-auto"
                 >
                   <span className="mr-1">⚓</span>
-                  Moored ({formatDuration(vessel.moored_seconds)})
+                  Moored
                 </Badge>
               ) : (
                 <Badge
@@ -555,8 +557,16 @@ export const VesselInspectorDialog: React.FC<VesselInspectorDialogProps> = ({
                   vessel.nav_status_string !== "Not defined" && (
                     <NavStatusBadge
                       navStatusString={vessel.nav_status_string}
-                      isMoored={vessel.was_moored || (vessel.sog !== null && vessel.sog < 0.5)}
+                      isMoored={isVesselCurrentlyMoored(
+                        vessel.sog,
+                        vessel.nav_status_string
+                      )}
                       mooredSeconds={vessel.moored_seconds}
+                      sog={vessel.sog}
+                      statusMismatch={hasMooredStatusMismatch(
+                        vessel.sog,
+                        vessel.nav_status_string
+                      )}
                     />
                   )}
               </div>

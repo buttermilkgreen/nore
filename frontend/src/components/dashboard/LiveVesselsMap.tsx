@@ -13,7 +13,6 @@ import {
   Home,
   Lock,
   Unlock,
-  Radio,
 } from "lucide-react";
 import {
   Card,
@@ -24,6 +23,7 @@ import {
 } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { isVesselCurrentlyMoored } from "@/lib/formatters";
 import type { GeofenceInfo, LiveVessel } from "@/types/shipsy";
 
 interface LiveVesselsMapProps {
@@ -98,9 +98,7 @@ function escapeHtml(str: string): string {
 }
 
 function buildVesselMarkerIcon(vessel: LiveVessel, isDark: boolean): L.DivIcon {
-  const isMoored =
-    (vessel.sog !== null && vessel.sog < 0.5) ||
-    vessel.nav_status_string === "Moored";
+  const isMoored = isVesselCurrentlyMoored(vessel.sog, vessel.nav_status_string);
   const rotation =
     vessel.heading !== null && vessel.heading !== undefined
       ? vessel.heading
@@ -114,9 +112,9 @@ function buildVesselMarkerIcon(vessel: LiveVessel, isDark: boolean): L.DivIcon {
     ? "rgba(245, 158, 11, 0.6)"
     : "rgba(14, 165, 233, 0.6)";
   const accentColor = isMoored ? "#f59e0b" : "#0284c7";
-  const pulseColor = isMoored
-    ? "rgba(245, 158, 11, 0.35)"
-    : "rgba(14, 165, 233, 0.35)";
+  const pulseRing = isMoored
+    ? ""
+    : `<span style="position:absolute;inset:0;border-radius:9999px;background:rgba(14, 165, 233, 0.35);animation:ping 2s cubic-bezier(0,0,0.2,1) infinite;"></span>`;
 
   const speedLabel = isMoored
     ? "⚓ Moored"
@@ -141,7 +139,7 @@ function buildVesselMarkerIcon(vessel: LiveVessel, isDark: boolean): L.DivIcon {
   const html = `
     <div style="position:relative;display:flex;flex-direction:column;align-items:center;cursor:pointer;user-select:none;transform:translate(-50%, -14px);">
       <div style="position:relative;display:flex;align-items:center;justify-content:center;width:34px;height:34px;">
-        <span style="position:absolute;inset:0;border-radius:9999px;background:${pulseColor};animation:ping 2s cubic-bezier(0,0,0.2,1) infinite;"></span>
+        ${pulseRing}
         ${centerGlyph}
       </div>
       <div style="margin-top:2px;padding:1px 6px;border-radius:6px;background:${badgeBg};color:${badgeText};border:1px solid ${badgeBorder};box-shadow:0 2px 6px rgba(0,0,0,0.22);font-size:10px;font-weight:600;white-space:nowrap;display:flex;align-items:center;gap:4px;line-height:1.35;">
@@ -200,10 +198,8 @@ export const LiveVesselsMap: React.FC<LiveVesselsMapProps> = ({
         glowLine: L.Polyline | null;
         trailLine: L.Polyline | null;
         courseLine: L.Polyline | null;
-        waypointDots: L.CircleMarker[];
         lastLat: number;
         lastLon: number;
-        lastTrackLen: number;
         lastIsMoored: boolean;
         lastHeadingDeg: number | null;
         lastIconKey: string;
@@ -213,6 +209,8 @@ export const LiveVesselsMap: React.FC<LiveVesselsMapProps> = ({
   const onSelectVesselRef = useRef(onSelectVessel);
   onSelectVesselRef.current = onSelectVessel;
   const prevBboxKeyRef = useRef<string>("");
+
+  const hasZoneBounds = geofence?.mode === "BBOX" || geofence?.mode === "RADIUS";
 
   const [showBoundingBox, setShowBoundingBox] = useState<boolean>(() => {
     try {
@@ -228,28 +226,6 @@ export const LiveVesselsMap: React.FC<LiveVesselsMapProps> = ({
       const next = !prev;
       try {
         localStorage.setItem("shipsy_show_bbox", next ? "1" : "0");
-      } catch {
-        // ignore
-      }
-      return next;
-    });
-  };
-
-  // Toggle for showing vessel path pings/waypoint dots (defaults to false)
-  const [showPings, setShowPings] = useState<boolean>(() => {
-    try {
-      const stored = localStorage.getItem("shipsy_show_pings");
-      return stored === "1";
-    } catch {
-      return false;
-    }
-  });
-
-  const handleTogglePings = () => {
-    setShowPings((prev) => {
-      const next = !prev;
-      try {
-        localStorage.setItem("shipsy_show_pings", next ? "1" : "0");
       } catch {
         // ignore
       }
@@ -522,36 +498,37 @@ export const LiveVesselsMap: React.FC<LiveVesselsMapProps> = ({
 
     group.clearLayers();
 
-    // Draw the Bounding Box rectangle & radial geofence if enabled
-    if (showBoundingBox) {
-      const rectBounds: L.LatLngBoundsExpression = [
-        [bbox[0], bbox[1]],
-        [bbox[2], bbox[3]],
-      ];
-      L.rectangle(rectBounds, {
-        color: "#0284c7",
-        weight: 2,
-        opacity: 0.85,
-        dashArray: "6 6",
-        fillColor: "#38bdf8",
-        fillOpacity: isDark ? 0.06 : 0.05,
-        interactive: false,
-      }).addTo(group);
-
-      if (
-        geofence &&
-        geofence.mode === "RADIUS" &&
-        geofence.home_lat &&
-        geofence.home_lon &&
-        geofence.radius_km
+    // Draw the Bounding Box rectangle (BBOX) or radial circle (RADIUS) if enabled; none for NONE
+    if (showBoundingBox && hasZoneBounds) {
+      if (geofence?.mode === "BBOX") {
+        const rectBounds: L.LatLngBoundsExpression = [
+          [bbox[0], bbox[1]],
+          [bbox[2], bbox[3]],
+        ];
+        L.rectangle(rectBounds, {
+          color: "#0284c7",
+          weight: 2,
+          opacity: 0.85,
+          dashArray: "6 6",
+          fillColor: "#38bdf8",
+          fillOpacity: isDark ? 0.06 : 0.05,
+          interactive: false,
+        }).addTo(group);
+      } else if (
+        geofence?.mode === "RADIUS" &&
+        typeof geofence.home_lat === "number" &&
+        typeof geofence.home_lon === "number" &&
+        typeof geofence.radius_km === "number" &&
+        geofence.radius_km > 0
       ) {
         L.circle([geofence.home_lat, geofence.home_lon], {
           radius: geofence.radius_km * 1000,
-          color: "#10b981",
-          weight: 1.5,
-          opacity: 0.65,
-          dashArray: "4 6",
-          fill: false,
+          color: "#0284c7",
+          weight: 2,
+          opacity: 0.85,
+          dashArray: "6 6",
+          fillColor: "#38bdf8",
+          fillOpacity: isDark ? 0.06 : 0.05,
           interactive: false,
         }).addTo(group);
       }
@@ -576,7 +553,7 @@ export const LiveVesselsMap: React.FC<LiveVesselsMapProps> = ({
         zIndexOffset: 500,
       }).addTo(group);
     }
-  }, [minimized, bbox, geofence, isDark, showBoundingBox]);
+  }, [minimized, bbox, geofence, isDark, showBoundingBox, hasZoneBounds]);
 
   // 2. Diff and smoothly update dynamic vessel markers and movement trails without DOM layer churn
   useEffect(() => {
@@ -596,9 +573,7 @@ export const LiveVesselsMap: React.FC<LiveVesselsMapProps> = ({
       }
       currentMmsis.add(vessel.mmsi);
 
-      const isMoored =
-        (vessel.sog !== null && vessel.sog < 0.5) ||
-        vessel.nav_status_string === "Moored";
+      const isMoored = isVesselCurrentlyMoored(vessel.sog, vessel.nav_status_string);
       const trailColor = isMoored ? "#f59e0b" : "#0284c7";
 
       const rawTrack: [number, number][] = Array.isArray(vessel.track)
@@ -676,30 +651,11 @@ export const LiveVesselsMap: React.FC<LiveVesselsMapProps> = ({
             existing.glowLine = glowLine;
             existing.trailLine = trailLine;
           }
-
-          if (showPings && rawTrack.length !== existing.lastTrackLen) {
-            existing.waypointDots.forEach((d) => group.removeLayer(d));
-            existing.waypointDots = [];
-            rawTrack.slice(0, -1).forEach((pt, idx) => {
-              const dot = L.circleMarker(pt, {
-                radius: idx === 0 ? 3.5 : 2.5,
-                color: trailColor,
-                fillColor: "#ffffff",
-                fillOpacity: 0.95,
-                weight: 1.5,
-              });
-              dot.on("click", () => onSelectVesselRef.current(vessel));
-              dot.addTo(group);
-              existing.waypointDots.push(dot);
-            });
-          }
         } else if (existing.trailLine && existing.glowLine) {
           group.removeLayer(existing.trailLine);
           group.removeLayer(existing.glowLine);
           existing.trailLine = null;
           existing.glowLine = null;
-          existing.waypointDots.forEach((d) => group.removeLayer(d));
-          existing.waypointDots = [];
         }
 
         // Projected course line
@@ -722,14 +678,12 @@ export const LiveVesselsMap: React.FC<LiveVesselsMapProps> = ({
           existing.courseLine = null;
         }
 
-        existing.lastTrackLen = rawTrack.length;
         existing.lastIsMoored = isMoored;
         existing.lastHeadingDeg = courseDeg ?? null;
       } else {
         // Create new layers for entering vessel
         let glowLine: L.Polyline | null = null;
         let trailLine: L.Polyline | null = null;
-        const waypointDots: L.CircleMarker[] = [];
 
         if (rawTrack.length >= 2) {
           glowLine = L.polyline(rawTrack, {
@@ -752,21 +706,6 @@ export const LiveVesselsMap: React.FC<LiveVesselsMapProps> = ({
           });
           trailLine.on("click", () => onSelectVesselRef.current(vessel));
           trailLine.addTo(group);
-
-          if (showPings) {
-            rawTrack.slice(0, -1).forEach((pt, idx) => {
-              const dot = L.circleMarker(pt, {
-                radius: idx === 0 ? 3.5 : 2.5,
-                color: trailColor,
-                fillColor: "#ffffff",
-                fillOpacity: 0.95,
-                weight: 1.5,
-              });
-              dot.on("click", () => onSelectVesselRef.current(vessel));
-              dot.addTo(group);
-              waypointDots.push(dot);
-            });
-          }
         }
 
         let courseLine: L.Polyline | null = null;
@@ -794,10 +733,8 @@ export const LiveVesselsMap: React.FC<LiveVesselsMapProps> = ({
           glowLine,
           trailLine,
           courseLine,
-          waypointDots,
           lastLat: vessel.latitude,
           lastLon: vessel.longitude,
-          lastTrackLen: rawTrack.length,
           lastIsMoored: isMoored,
           lastHeadingDeg: courseDeg ?? null,
           lastIconKey: iconKey,
@@ -812,11 +749,10 @@ export const LiveVesselsMap: React.FC<LiveVesselsMapProps> = ({
         if (entry.glowLine) group.removeLayer(entry.glowLine);
         if (entry.trailLine) group.removeLayer(entry.trailLine);
         if (entry.courseLine) group.removeLayer(entry.courseLine);
-        entry.waypointDots.forEach((d) => group.removeLayer(d));
         vesselLayersRef.current.delete(mmsi);
       }
     }
-  }, [vessels, bbox, isDark, minimized, showPings]);
+  }, [vessels, bbox, isDark, minimized]);
 
   // Minimised Accordion Strip View
   if (minimized) {
@@ -906,39 +842,30 @@ export const LiveVesselsMap: React.FC<LiveVesselsMapProps> = ({
             )}
           </Button>
 
-          <Button
-            variant="outline"
-            size="sm"
-            className="h-7 w-7 p-0 bg-background/80 hover:bg-accent"
-            onClick={handleTogglePings}
-            title={showPings ? "Hide ship pings (waypoint dots)" : "Show ship pings (waypoint dots)"}
-            aria-label={showPings ? "Hide ship pings" : "Show ship pings"}
-          >
-            <Radio className={`h-3.5 w-3.5 ${showPings ? "text-sky-400" : "text-muted-foreground"}`} />
-          </Button>
-
-          <Button
-            variant="outline"
-            size="sm"
-            className="h-7 w-7 p-0 bg-background/80 hover:bg-accent"
-            onClick={handleToggleBbox}
-            title={showBoundingBox ? "Hide bounding box" : "Show bounding box"}
-            aria-label={showBoundingBox ? "Hide bounding box" : "Show bounding box"}
-          >
-            {showBoundingBox ? (
-              <Eye className="h-3.5 w-3.5 text-sky-400" />
-            ) : (
-              <EyeOff className="h-3.5 w-3.5 text-muted-foreground" />
-            )}
-          </Button>
+          {hasZoneBounds && (
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-7 w-7 p-0 bg-background/80 hover:bg-accent"
+              onClick={handleToggleBbox}
+              title={showBoundingBox ? "Hide zone bounds" : "Show zone bounds"}
+              aria-label={showBoundingBox ? "Hide zone bounds" : "Show zone bounds"}
+            >
+              {showBoundingBox ? (
+                <Eye className="h-3.5 w-3.5 text-sky-400" />
+              ) : (
+                <EyeOff className="h-3.5 w-3.5 text-muted-foreground" />
+              )}
+            </Button>
+          )}
 
           <Button
             variant="outline"
             size="sm"
             className="h-7 w-7 p-0 bg-background/80 hover:bg-accent"
             onClick={fitMapToBoundingBox}
-            title="Re-center map on bounding box"
-            aria-label="Re-center map on bounding box"
+            title={hasZoneBounds ? "Re-center map on bounding box" : "Re-center map"}
+            aria-label={hasZoneBounds ? "Re-center map on bounding box" : "Re-center map"}
           >
             <Maximize2 className="h-3.5 w-3.5 text-sky-400" />
           </Button>
@@ -970,7 +897,7 @@ export const LiveVesselsMap: React.FC<LiveVesselsMapProps> = ({
           <span className="flex items-center gap-1 text-foreground">
             <span className="text-amber-400">⚓</span> Moored
           </span>
-          {showBoundingBox && (
+          {hasZoneBounds && showBoundingBox && (
             <>
               <span>•</span>
               <span className="text-sky-400">--- Zone Bounds</span>

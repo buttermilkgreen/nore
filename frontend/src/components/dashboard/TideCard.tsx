@@ -1,5 +1,5 @@
 import React, { useState, useRef, useMemo, useId } from "react";
-import { Waves, ArrowUp, ArrowDown } from "lucide-react";
+import { Waves, ArrowUp, ArrowDown, MapPin } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import type { TideData } from "@/types/shipsy";
 
@@ -65,10 +65,6 @@ export function formatTideTime(rawTime?: string | null, isoTimestamp?: string | 
 }
 
 export const TideCard: React.FC<TideCardProps> = ({ tides }) => {
-  if (tides?.enabled === false) {
-    return null;
-  }
-
   const uid = useId().replace(/:/g, "");
   const chartRef = useRef<HTMLDivElement | null>(null);
   const [hoverIndex, setHoverIndex] = useState<number | null>(null);
@@ -152,10 +148,12 @@ export const TideCard: React.FC<TideCardProps> = ({ tides }) => {
   const lowHeight = nextLowObj?.height ?? nextLowObj?.height_m;
   const highHeight = nextHighObj?.height ?? nextHighObj?.height_m;
 
-  const activeHeight = activeCoord
-    ? `${(activeCoord.pt.height ?? activeCoord.pt.height_m).toFixed(1)}${unit}`
-    : tides
-      ? `${(tides.current_height ?? tides.current_height_m).toFixed(1)}${unit}`
+  const rawActiveHeight = activeCoord
+    ? (activeCoord.pt.height ?? activeCoord.pt.height_m)
+    : (tides?.current_height ?? tides?.current_height_m);
+  const activeHeight =
+    typeof rawActiveHeight === "number" && Number.isFinite(rawActiveHeight)
+      ? `${rawActiveHeight.toFixed(1)}${unit}`
       : "--";
 
   // Map today's extrema to curve coordinates for crest/trough markers
@@ -195,6 +193,64 @@ export const TideCard: React.FC<TideCardProps> = ({ tides }) => {
       y: number;
     }>;
   }, [geometry, tides?.extrema]);
+
+  if (tides?.enabled === false) {
+    return null;
+  }
+
+  if (tides?.location_configured === false) {
+    return (
+      <Card className="relative min-w-0 max-w-full overflow-hidden select-none">
+        {/* Blurred decorative placeholder content */}
+        <CardContent
+          aria-hidden="true"
+          className="relative flex h-full flex-col justify-between p-2 sm:p-4 blur-[3px] opacity-40 pointer-events-none"
+        >
+          <div className="flex items-center justify-between gap-1 sm:gap-2 min-w-0">
+            <span className="text-[10px] sm:text-xs font-medium text-muted-foreground truncate">
+              Tide
+            </span>
+            <span className="font-mono text-[10px] sm:text-xs font-semibold text-sky-400">
+              — m
+            </span>
+          </div>
+          <div className="relative my-0.5 sm:my-1 h-8 sm:h-10 w-full min-w-0">
+            <svg
+              viewBox={`0 0 ${SVG_WIDTH} ${SVG_HEIGHT}`}
+              preserveAspectRatio="none"
+              className="h-full w-full overflow-visible"
+            >
+              <path
+                d="M 0 40 C 40 12, 80 12, 120 34 C 160 50, 200 18, 240 28 L 240 56 L 0 56 Z"
+                fill="rgba(56, 189, 248, 0.22)"
+              />
+              <path
+                d="M 0 40 C 40 12, 80 12, 120 34 C 160 50, 200 18, 240 28"
+                fill="none"
+                stroke="#38bdf8"
+                strokeWidth="2.2"
+                strokeLinecap="round"
+              />
+            </svg>
+          </div>
+          <div className="flex items-center justify-between border-t border-border/60 pt-1.5 sm:pt-2 text-[9px] sm:text-[11px] text-muted-foreground">
+            <span>L: --:--</span>
+            <span>H: --:--</span>
+          </div>
+        </CardContent>
+
+        {/* Centered notification overlay */}
+        <div className="absolute inset-0 z-10 flex items-center justify-center p-2">
+          <div className="inline-flex items-center gap-1.5 rounded-full border border-border/80 bg-card/90 px-2.5 py-1 shadow-sm backdrop-blur-md">
+            <MapPin className="h-3 w-3 shrink-0 text-sky-400" />
+            <span className="text-[10px] sm:text-xs font-medium text-foreground whitespace-nowrap">
+              No home location selected
+            </span>
+          </div>
+        </div>
+      </Card>
+    );
+  }
 
   return (
     <Card className="relative min-w-0 max-w-full overflow-hidden select-none transition-colors hover:border-sky-500/50">
@@ -349,7 +405,7 @@ export const TideCard: React.FC<TideCardProps> = ({ tides }) => {
         <div
           className="flex items-center justify-between border-t border-border/60 pt-1.5 sm:pt-2 text-[9px] sm:text-[11px] text-muted-foreground min-w-0"
           title={
-            lowHeight !== undefined && highHeight !== undefined
+            typeof lowHeight === "number" && typeof highHeight === "number"
               ? `Next Low Tide: ${lowTime}${nextLowObj?.is_tomorrow ? " (Tomorrow)" : ""} (${lowHeight.toFixed(1)}${unit}) · Next High Tide: ${highTime}${nextHighObj?.is_tomorrow ? " (Tomorrow)" : ""} (${highHeight.toFixed(1)}${unit})`
               : undefined
           }
@@ -359,7 +415,7 @@ export const TideCard: React.FC<TideCardProps> = ({ tides }) => {
             <span className="font-mono font-semibold text-foreground">
               {lowTime}
             </span>
-            {lowHeight !== undefined && (
+            {typeof lowHeight === "number" && (
               <span className="hidden xl:inline text-muted-foreground/75 font-mono text-[9px] ml-0.5">
                 ({lowHeight.toFixed(1)}{unit})
               </span>
@@ -371,7 +427,7 @@ export const TideCard: React.FC<TideCardProps> = ({ tides }) => {
             <span className="font-mono font-semibold text-foreground">
               {highTime}
             </span>
-            {highHeight !== undefined && (
+            {typeof highHeight === "number" && (
               <span className="hidden xl:inline text-muted-foreground/75 font-mono text-[9px] ml-0.5">
                 ({highHeight.toFixed(1)}{unit})
               </span>

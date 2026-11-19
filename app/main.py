@@ -27,7 +27,14 @@ from .config import Settings
 from .database import Database
 from .geocoding import geocode_address
 from .geofence import Geofence, haversine_km
-from .ingestor import IngestionManager
+from .ingestor import (
+    IngestionManager,
+    discover_aiscatcher_sources,
+    discover_ha_mqtt_broker,
+    get_local_lan_ip,
+    test_aiscatcher_connection,
+    test_mqtt_connection,
+)
 from .photos import PhotoManager
 from .tides import TideManager
 from .tracker import TransitTracker
@@ -309,8 +316,15 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
     @app.get("/api/tides")
     async def get_tides() -> dict[str, Any]:
         """Return 24-hour tidal curve and Low/High tide times for the active home coordinates."""
+        if not settings.has_home_location:
+            return {
+                "enabled": settings.tides_enabled,
+                "location_configured": False,
+                "station_name": None,
+                "unit": "ft" if (settings.tide_unit or "").upper() == "FEET" else "m",
+            }
         home_lat, home_lon = settings.effective_home_coords
-        return await tide_manager.get_tide_data(
+        data = await tide_manager.get_tide_data(
             lat=home_lat,
             lon=home_lon,
             tz_name=settings.timezone or "Europe/London",
@@ -324,6 +338,9 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
             ukho_api_key=settings.ukho_api_key,
             worldtides_api_key=settings.worldtides_api_key,
         )
+        if isinstance(data, dict):
+            data["location_configured"] = True
+        return data
 
     @app.get("/api/tides/stations")
     async def get_tide_stations(
@@ -353,10 +370,47 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
         target_lat = lat if lat is not None else home_lat
         target_lon = lon if lon is not None else home_lon
         target_station_id = station_id or settings.tide_station_id
+
+        matched_station: dict[str, Any] | None = None
+        try:
+            candidates = await tide_manager.list_candidate_stations(
+                lat=target_lat,
+                lon=target_lon,
+                provider=settings.tide_provider,
+            )
+            clean_id = (
+                str(target_station_id).strip()
+                if target_station_id and str(target_station_id).strip().lower() not in ("", "none", "null", "auto")
+                else None
+            )
+            if clean_id:
+                for c in candidates:
+                    if str(c.get("id")) == clean_id:
+                        matched_station = {
+                            "id": str(c["id"]),
+                            "name": str(c.get("raw_name") or c["name"]),
+                            "lat": float(c["lat"]),
+                            "lon": float(c["lon"]),
+                            "is_primary": bool(c.get("is_primary", True)),
+                        }
+                        break
+            elif candidates:
+                c = candidates[0]
+                matched_station = {
+                    "id": str(c["id"]),
+                    "name": str(c.get("raw_name") or c["name"]),
+                    "lat": float(c["lat"]),
+                    "lon": float(c["lon"]),
+                    "is_primary": bool(c.get("is_primary", True)),
+                }
+        except Exception:  # noqa: BLE001
+            matched_station = None
+
         return tide_manager.calculate_time_offset(
             lat=target_lat,
             lon=target_lon,
             reference_station_id=target_station_id,
+            reference_station=matched_station,
         )
 
     # -------------------------------------------------------------------------
@@ -753,107 +807,189 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
         results = await geocode_address(q, limit=limit)
         return {"query": q, "results": results}
 
+    _ALL_SYS_KEYS = {
+        "ingest_source_preset",
+        "ingest_mode",
+        "aiscatcher_url",
+        "mqtt_host",
+        "mqtt_port",
+        "mqtt_username",
+        "mqtt_password",
+        "mqtt_topic",
+        "mqtt_tls",
+        "udp_port",
+        "tcp_host",
+        "tcp_port",
+        "geofence_mode",
+        "home_address",
+        "home_lat",
+        "home_lon",
+        "radius_km",
+        "lat_min",
+        "lat_max",
+        "lon_min",
+        "lon_max",
+        "exit_hysteresis_factor",
+        "moored_sog_threshold_knots",
+        "moored_time_threshold_minutes",
+        "include_class_b",
+        "session_timeout_minutes",
+        "stale_feed_minutes",
+        "vessel_watchlist",
+        "vessel_blacklist",
+        "timezone",
+        "tides_enabled",
+        "tide_provider",
+        "tide_station_id",
+        "tide_station_name",
+        "tide_time_offset_min",
+        "tide_datum",
+        "tide_unit",
+        "ukho_api_key",
+        "worldtides_api_key",
+    }
+
+    _INGEST_SYS_KEYS = {
+        "ingest_source_preset",
+        "ingest_mode",
+        "aiscatcher_url",
+        "mqtt_host",
+        "mqtt_port",
+        "mqtt_username",
+        "mqtt_password",
+        "mqtt_topic",
+        "mqtt_tls",
+        "udp_port",
+        "tcp_host",
+        "tcp_port",
+    }
+
+    _MASKED_SECRET = "••••••••"
+    _SECRET_SYS_KEYS = ("mqtt_password", "ukho_api_key", "worldtides_api_key")
+
+    def _mask_secret(value: str | None) -> str:
+        return _MASKED_SECRET if value else ""
+
+    def _build_settings_config_payload() -> dict[str, Any]:
+        return {
+            "ingest_source_preset": settings.ingest_source_preset,
+            "effective_ingest_source_preset": settings.effective_ingest_source_preset,
+            "ingest_mode": settings.ingest_mode.upper(),
+            "aiscatcher_url": settings.aiscatcher_url,
+            "local_ip": get_local_lan_ip(),
+            "mqtt_host": settings.mqtt_host,
+            "mqtt_port": settings.mqtt_port,
+            "mqtt_username": settings.mqtt_username,
+            "mqtt_password": _mask_secret(settings.mqtt_password),
+            "has_mqtt_password": bool(settings.mqtt_password),
+            "mqtt_topic": settings.mqtt_topic,
+            "mqtt_tls": settings.mqtt_tls,
+            "udp_port": settings.udp_port,
+            "effective_udp_port": settings.effective_udp_port,
+            "tcp_host": settings.tcp_host,
+            "effective_tcp_host": settings.effective_tcp_host,
+            "tcp_port": settings.tcp_port,
+            "effective_tcp_port": settings.effective_tcp_port,
+            "ingestor_status": tracker.ingestor_status,
+            "ingestor_details": tracker.ingestor_details,
+            "total_messages_received": tracker.total_messages_received,
+            "geofence_mode": settings.geofence_mode,
+            "effective_geofence_mode": settings.effective_geofence_mode,
+            "home_address": settings.home_address,
+            "home_lat": settings.home_lat,
+            "home_lon": settings.home_lon,
+            "radius_km": settings.radius_km,
+            "lat_min": settings.lat_min,
+            "lat_max": settings.lat_max,
+            "lon_min": settings.lon_min,
+            "lon_max": settings.lon_max,
+            "exit_hysteresis_factor": settings.exit_hysteresis_factor,
+            "moored_sog_threshold_knots": settings.moored_sog_threshold_knots,
+            "moored_time_threshold_minutes": settings.moored_time_threshold_minutes,
+            "include_class_b": settings.include_class_b,
+            "session_timeout_minutes": settings.session_timeout_minutes,
+            "stale_feed_minutes": settings.stale_feed_minutes,
+            "vessel_watchlist": settings.vessel_watchlist,
+            "vessel_blacklist": settings.vessel_blacklist,
+            "timezone": settings.timezone,
+            "enable_debug": settings.enable_debug,
+            "enable_wrapped": settings.enable_wrapped,
+            "tides_enabled": settings.tides_enabled,
+            "tide_provider": settings.tide_provider,
+            "tide_station_id": settings.tide_station_id,
+            "tide_station_name": settings.tide_station_name,
+            "tide_time_offset_min": settings.tide_time_offset_min,
+            "tide_datum": settings.tide_datum,
+            "tide_unit": settings.tide_unit,
+            "ukho_api_key": _mask_secret(settings.ukho_api_key),
+            "has_ukho_api_key": bool(settings.ukho_api_key),
+            "worldtides_api_key": _mask_secret(settings.worldtides_api_key),
+            "has_worldtides_api_key": bool(settings.worldtides_api_key),
+        }
+
+    def _build_settings_system_payload() -> dict[str, Any]:
+        return {
+            "version": __version__,
+            "geofence": geofence.describe(),
+            "home_address": settings.home_address,
+            "session_timeout_minutes": settings.session_timeout_minutes,
+            "stale_feed_minutes": settings.stale_feed_minutes,
+            "moored_sog_threshold_knots": settings.moored_sog_threshold_knots,
+            "moored_time_threshold_minutes": settings.moored_time_threshold_minutes,
+            "include_class_b": settings.include_class_b,
+            "vessel_watchlist": settings.vessel_watchlist,
+            "vessel_blacklist": settings.vessel_blacklist,
+            "timezone": settings.timezone,
+            "ingest_source_preset": settings.ingest_source_preset,
+            "effective_ingest_source_preset": settings.effective_ingest_source_preset,
+            "ingest_mode": settings.ingest_mode.upper(),
+            "mqtt_host": settings.mqtt_host,
+            "mqtt_port": settings.mqtt_port,
+            "mqtt_username": settings.mqtt_username,
+            "has_mqtt_password": bool(settings.mqtt_password),
+            "mqtt_topic": settings.mqtt_topic,
+            "mqtt_tls": settings.mqtt_tls,
+            "udp_port": settings.udp_port,
+            "effective_udp_port": settings.effective_udp_port,
+            "tcp_host": settings.tcp_host,
+            "effective_tcp_host": settings.effective_tcp_host,
+            "tcp_port": settings.tcp_port,
+            "effective_tcp_port": settings.effective_tcp_port,
+            "ingestor_status": tracker.ingestor_status,
+            "ingestor_details": tracker.ingestor_details,
+            "total_messages_received": tracker.total_messages_received,
+            "enable_debug": settings.enable_debug,
+            "enable_wrapped": settings.enable_wrapped,
+            "tides_enabled": settings.tides_enabled,
+            "tide_provider": settings.tide_provider,
+            "tide_station_id": settings.tide_station_id,
+            "tide_station_name": settings.tide_station_name,
+            "tide_time_offset_min": settings.tide_time_offset_min,
+            "tide_datum": settings.tide_datum,
+            "tide_unit": settings.tide_unit,
+            "has_ukho_api_key": bool(settings.ukho_api_key),
+            "has_worldtides_api_key": bool(settings.worldtides_api_key),
+        }
+
     @app.get("/api/settings")
     async def get_settings_api() -> dict[str, Any]:
         """Return frontend settings, image library statistics, database metrics, and system configuration."""
         ui_settings = await database.get_ui_settings()
         db_settings = await database.get_system_settings()
-        sys_keys = {
-            "geofence_mode",
-            "home_address",
-            "home_lat",
-            "home_lon",
-            "radius_km",
-            "lat_min",
-            "lat_max",
-            "lon_min",
-            "lon_max",
-            "exit_hysteresis_factor",
-            "moored_sog_threshold_knots",
-            "moored_time_threshold_minutes",
-            "include_class_b",
-            "session_timeout_minutes",
-            "vessel_watchlist",
-            "vessel_blacklist",
-            "timezone",
-            "tides_enabled",
-            "tide_provider",
-            "tide_station_id",
-            "tide_station_name",
-            "tide_time_offset_min",
-            "tide_datum",
-            "tide_unit",
-            "ukho_api_key",
-            "worldtides_api_key",
-        }
-        overridden_keys = [k for k in db_settings.keys() if k in sys_keys and db_settings[k] is not None]
+        overridden_keys = [k for k in db_settings.keys() if k in _ALL_SYS_KEYS and db_settings[k] is not None]
         return {
             "ui_settings": ui_settings,
             "has_custom_overrides": len(overridden_keys) > 0,
             "overridden_keys": overridden_keys,
             "photo_library": await photo_manager.get_library_stats_async(),
             "database": await database.get_database_stats(),
-            "config": {
-                "geofence_mode": settings.geofence_mode,
-                "effective_geofence_mode": settings.effective_geofence_mode,
-                "home_address": settings.home_address,
-                "home_lat": settings.home_lat,
-                "home_lon": settings.home_lon,
-                "radius_km": settings.radius_km,
-                "lat_min": settings.lat_min,
-                "lat_max": settings.lat_max,
-                "lon_min": settings.lon_min,
-                "lon_max": settings.lon_max,
-                "exit_hysteresis_factor": settings.exit_hysteresis_factor,
-                "moored_sog_threshold_knots": settings.moored_sog_threshold_knots,
-                "moored_time_threshold_minutes": settings.moored_time_threshold_minutes,
-                "include_class_b": settings.include_class_b,
-                "session_timeout_minutes": settings.session_timeout_minutes,
-                "vessel_watchlist": settings.vessel_watchlist,
-                "vessel_blacklist": settings.vessel_blacklist,
-                "timezone": settings.timezone,
-                "ingest_mode": settings.ingest_mode.upper(),
-                "enable_debug": settings.enable_debug,
-                "enable_wrapped": settings.enable_wrapped,
-                "tides_enabled": settings.tides_enabled,
-                "tide_provider": settings.tide_provider,
-                "tide_station_id": settings.tide_station_id,
-                "tide_station_name": settings.tide_station_name,
-                "tide_time_offset_min": settings.tide_time_offset_min,
-                "tide_datum": settings.tide_datum,
-                "tide_unit": settings.tide_unit,
-                "ukho_api_key": settings.ukho_api_key,
-                "worldtides_api_key": settings.worldtides_api_key,
-            },
-            "system": {
-                "version": __version__,
-                "geofence": geofence.describe(),
-                "home_address": settings.home_address,
-                "session_timeout_minutes": settings.session_timeout_minutes,
-                "moored_sog_threshold_knots": settings.moored_sog_threshold_knots,
-                "moored_time_threshold_minutes": settings.moored_time_threshold_minutes,
-                "include_class_b": settings.include_class_b,
-                "vessel_watchlist": settings.vessel_watchlist,
-                "vessel_blacklist": settings.vessel_blacklist,
-                "timezone": settings.timezone,
-                "ingest_mode": settings.ingest_mode.upper(),
-                "enable_debug": settings.enable_debug,
-                "enable_wrapped": settings.enable_wrapped,
-                "tides_enabled": settings.tides_enabled,
-                "tide_provider": settings.tide_provider,
-                "tide_station_id": settings.tide_station_id,
-                "tide_station_name": settings.tide_station_name,
-                "tide_time_offset_min": settings.tide_time_offset_min,
-                "tide_datum": settings.tide_datum,
-                "tide_unit": settings.tide_unit,
-                "ukho_api_key": settings.ukho_api_key,
-                "worldtides_api_key": settings.worldtides_api_key,
-            },
+            "config": _build_settings_config_payload(),
+            "system": _build_settings_system_payload(),
         }
 
     @app.post("/api/settings")
     async def update_settings_api(request: Request) -> dict[str, Any]:
-        """Update configurable frontend settings (e.g. Daily Ship Report ship count, Bounding Box, Home coords)."""
+        """Update configurable frontend and system settings live (including AIS data sources)."""
         payload = await request.json()
 
         ui_updates: dict[str, Any] = {}
@@ -904,107 +1040,118 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
         if ui_updates:
             await database.update_ui_settings(ui_updates)
 
-        sys_keys = {
-            "geofence_mode",
-            "home_address",
-            "home_lat",
-            "home_lon",
-            "radius_km",
-            "lat_min",
-            "lat_max",
-            "lon_min",
-            "lon_max",
-            "exit_hysteresis_factor",
-            "moored_sog_threshold_knots",
-            "moored_time_threshold_minutes",
-            "include_class_b",
-            "session_timeout_minutes",
-            "vessel_watchlist",
-            "vessel_blacklist",
-            "timezone",
-            "tides_enabled",
-            "tide_provider",
-            "tide_station_id",
-            "tide_station_name",
-            "tide_time_offset_min",
-            "tide_datum",
-            "tide_unit",
-            "ukho_api_key",
-            "worldtides_api_key",
-        }
-        sys_updates = {k: payload[k] for k in sys_keys if k in payload}
+        sys_updates = {k: payload[k] for k in _ALL_SYS_KEYS if k in payload}
+        # Preserve stored secrets if the masked placeholder was submitted unchanged
+        for secret_key in _SECRET_SYS_KEYS:
+            if sys_updates.get(secret_key) == _MASKED_SECRET:
+                del sys_updates[secret_key]
+
+        ingest_changed = False
         if sys_updates:
+            ingest_changed = any(
+                k in _INGEST_SYS_KEYS and getattr(settings, k, None) != sys_updates[k]
+                for k in sys_updates
+            )
             await database.update_system_settings(sys_updates)
             async with tracker._lock:
                 settings.apply_overrides(sys_updates)
                 geofence.reload(settings)
                 tracker.geofence = geofence
 
+        if ingest_changed:
+            await ingestor.reload(settings)
+
         ui_settings = await database.get_ui_settings()
         db_settings = await database.get_system_settings()
-        overridden_keys = [k for k in db_settings.keys() if k in sys_keys and db_settings[k] is not None]
+        overridden_keys = [k for k in db_settings.keys() if k in _ALL_SYS_KEYS and db_settings[k] is not None]
         return {
             "status": "ok",
             "message": "Settings saved and applied live! (No restart required)",
             "ui_settings": ui_settings,
             "has_custom_overrides": len(overridden_keys) > 0,
             "overridden_keys": overridden_keys,
-            "config": {
-                "geofence_mode": settings.geofence_mode,
-                "effective_geofence_mode": settings.effective_geofence_mode,
-                "home_address": settings.home_address,
-                "home_lat": settings.home_lat,
-                "home_lon": settings.home_lon,
-                "radius_km": settings.radius_km,
-                "lat_min": settings.lat_min,
-                "lat_max": settings.lat_max,
-                "lon_min": settings.lon_min,
-                "lon_max": settings.lon_max,
-                "exit_hysteresis_factor": settings.exit_hysteresis_factor,
-                "moored_sog_threshold_knots": settings.moored_sog_threshold_knots,
-                "moored_time_threshold_minutes": settings.moored_time_threshold_minutes,
-                "include_class_b": settings.include_class_b,
-                "session_timeout_minutes": settings.session_timeout_minutes,
-                "vessel_watchlist": settings.vessel_watchlist,
-                "vessel_blacklist": settings.vessel_blacklist,
-                "timezone": settings.timezone,
-                "ingest_mode": settings.ingest_mode.upper(),
-                "enable_debug": settings.enable_debug,
-                "enable_wrapped": settings.enable_wrapped,
-                "tides_enabled": settings.tides_enabled,
-                "tide_provider": settings.tide_provider,
-                "tide_station_id": settings.tide_station_id,
-                "tide_station_name": settings.tide_station_name,
-                "tide_time_offset_min": settings.tide_time_offset_min,
-                "tide_datum": settings.tide_datum,
-                "tide_unit": settings.tide_unit,
-                "ukho_api_key": settings.ukho_api_key,
-                "worldtides_api_key": settings.worldtides_api_key,
-            },
-            "system": {
-                "version": __version__,
-                "geofence": geofence.describe(),
-                "home_address": settings.home_address,
-                "session_timeout_minutes": settings.session_timeout_minutes,
-                "moored_sog_threshold_knots": settings.moored_sog_threshold_knots,
-                "moored_time_threshold_minutes": settings.moored_time_threshold_minutes,
-                "include_class_b": settings.include_class_b,
-                "vessel_watchlist": settings.vessel_watchlist,
-                "vessel_blacklist": settings.vessel_blacklist,
-                "timezone": settings.timezone,
-                "ingest_mode": settings.ingest_mode.upper(),
-                "enable_debug": settings.enable_debug,
-                "enable_wrapped": settings.enable_wrapped,
-                "tides_enabled": settings.tides_enabled,
-                "tide_provider": settings.tide_provider,
-                "tide_station_id": settings.tide_station_id,
-                "tide_station_name": settings.tide_station_name,
-                "tide_time_offset_min": settings.tide_time_offset_min,
-                "tide_datum": settings.tide_datum,
-                "tide_unit": settings.tide_unit,
-                "ukho_api_key": settings.ukho_api_key,
-                "worldtides_api_key": settings.worldtides_api_key,
-            },
+            "config": _build_settings_config_payload(),
+            "system": _build_settings_system_payload(),
+            "photo_library": await photo_manager.get_library_stats_async(),
+        }
+
+    async def _apply_settings_reset_live(fresh_install: bool = False) -> None:
+        """Reset in-memory runtime settings, geofence, and ingestor back to env/default values."""
+        async with tracker._lock:
+            settings.reset_to_defaults(base_settings=base_settings)
+            if fresh_install:
+                settings.ingest_source_preset = "NONE"
+                settings.ingest_mode = "NONE"
+                settings.geofence_mode = "AUTO"
+                settings.home_address = None
+                settings.home_lat = None
+                settings.home_lon = None
+                settings.lat_min = None
+                settings.lat_max = None
+                settings.lon_min = None
+                settings.lon_max = None
+                settings.tide_station_id = None
+                settings.tide_station_name = None
+                settings.tide_time_offset_min = 0
+                settings.tide_provider = "AUTO"
+                settings.tide_datum = "CHART_DATUM"
+                settings.tide_unit = "METRES"
+            geofence.reload(settings)
+            tracker.geofence = geofence
+        tide_manager._prediction_cache.clear()
+        await ingestor.reload(settings)
+
+    async def _perform_factory_reset() -> dict[str, Any]:
+        """Clear all persisted settings and reset runtime state to a fresh-install baseline."""
+        await database.reset_all_app_settings()
+        if base_settings is None:
+            fresh_baseline: dict[str, Any] = {
+                "ingest_source_preset": "NONE",
+                "ingest_mode": "NONE",
+                "geofence_mode": "AUTO",
+                "home_address": None,
+                "home_lat": None,
+                "home_lon": None,
+                "lat_min": None,
+                "lat_max": None,
+                "lon_min": None,
+                "lon_max": None,
+                "tide_station_id": None,
+                "tide_station_name": None,
+                "tide_time_offset_min": 0,
+                "tide_provider": "AUTO",
+                "tide_datum": "CHART_DATUM",
+                "tide_unit": "METRES",
+            }
+            env_defaults = Settings()
+            env_overrides = {
+                k: v
+                for k, v in fresh_baseline.items()
+                if getattr(env_defaults, k, None) != v
+            }
+            if env_overrides:
+                await database.update_system_settings(env_overrides)
+        await _apply_settings_reset_live(fresh_install=True)
+        ui_settings = await database.get_ui_settings()
+        return {
+            "status": "ok",
+            "message": "All settings reset to defaults!",
+            "ui_settings": ui_settings,
+            "has_custom_overrides": False,
+            "overridden_keys": [],
+            "config": _build_settings_config_payload(),
+            "system": _build_settings_system_payload(),
+            "photo_library": await photo_manager.get_library_stats_async(),
+        }
+
+    async def _perform_system_purge() -> dict[str, Any]:
+        """Purge all active ship sessions, database transit records, and cached/blacklisted photos."""
+        await tracker.purge_all_memory()
+        await database.purge_all()
+        deleted_photos = await photo_manager.purge_all_photos()
+        return {
+            "status": "ok",
+            "message": f"Purged all in-memory sessions, ship records, blacklisted photos, and {deleted_photos} cached photo(s).",
             "photo_library": await photo_manager.get_library_stats_async(),
         }
 
@@ -1012,10 +1159,7 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
     async def reset_settings_api() -> dict[str, Any]:
         """Reset system configuration to initial environment variable / .env defaults."""
         await database.reset_system_settings()
-        async with tracker._lock:
-            settings.reset_to_defaults(base_settings=base_settings)
-            geofence.reload(settings)
-            tracker.geofence = geofence
+        await _apply_settings_reset_live()
 
         ui_settings = await database.get_ui_settings()
         return {
@@ -1024,64 +1168,99 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
             "ui_settings": ui_settings,
             "has_custom_overrides": False,
             "overridden_keys": [],
-            "config": {
-                "geofence_mode": settings.geofence_mode,
-                "effective_geofence_mode": settings.effective_geofence_mode,
-                "home_address": settings.home_address,
-                "home_lat": settings.home_lat,
-                "home_lon": settings.home_lon,
-                "radius_km": settings.radius_km,
-                "lat_min": settings.lat_min,
-                "lat_max": settings.lat_max,
-                "lon_min": settings.lon_min,
-                "lon_max": settings.lon_max,
-                "exit_hysteresis_factor": settings.exit_hysteresis_factor,
-                "moored_sog_threshold_knots": settings.moored_sog_threshold_knots,
-                "moored_time_threshold_minutes": settings.moored_time_threshold_minutes,
-                "include_class_b": settings.include_class_b,
-                "session_timeout_minutes": settings.session_timeout_minutes,
-                "vessel_watchlist": settings.vessel_watchlist,
-                "vessel_blacklist": settings.vessel_blacklist,
-                "timezone": settings.timezone,
-                "ingest_mode": settings.ingest_mode.upper(),
-                "enable_debug": settings.enable_debug,
-                "enable_wrapped": settings.enable_wrapped,
-                "tides_enabled": settings.tides_enabled,
-                "tide_provider": settings.tide_provider,
-                "tide_station_id": settings.tide_station_id,
-                "tide_station_name": settings.tide_station_name,
-                "tide_time_offset_min": settings.tide_time_offset_min,
-                "tide_datum": settings.tide_datum,
-                "tide_unit": settings.tide_unit,
-                "ukho_api_key": settings.ukho_api_key,
-                "worldtides_api_key": settings.worldtides_api_key,
-            },
-            "system": {
-                "version": __version__,
-                "geofence": geofence.describe(),
-                "home_address": settings.home_address,
-                "session_timeout_minutes": settings.session_timeout_minutes,
-                "moored_sog_threshold_knots": settings.moored_sog_threshold_knots,
-                "moored_time_threshold_minutes": settings.moored_time_threshold_minutes,
-                "include_class_b": settings.include_class_b,
-                "vessel_watchlist": settings.vessel_watchlist,
-                "vessel_blacklist": settings.vessel_blacklist,
-                "timezone": settings.timezone,
-                "ingest_mode": settings.ingest_mode.upper(),
-                "enable_debug": settings.enable_debug,
-                "enable_wrapped": settings.enable_wrapped,
-                "tides_enabled": settings.tides_enabled,
-                "tide_provider": settings.tide_provider,
-                "tide_station_id": settings.tide_station_id,
-                "tide_station_name": settings.tide_station_name,
-                "tide_time_offset_min": settings.tide_time_offset_min,
-                "tide_datum": settings.tide_datum,
-                "tide_unit": settings.tide_unit,
-                "ukho_api_key": settings.ukho_api_key,
-                "worldtides_api_key": settings.worldtides_api_key,
-            },
+            "config": _build_settings_config_payload(),
+            "system": _build_settings_system_payload(),
             "photo_library": await photo_manager.get_library_stats_async(),
         }
+
+    @app.post("/api/settings/factory-reset")
+    async def factory_reset_settings_api() -> dict[str, Any]:
+        """Reset all backend, UI, and layout settings back to a fresh-install state."""
+        return await _perform_factory_reset()
+
+    @app.post("/api/system/purge")
+    async def purge_system_database_api() -> dict[str, Any]:
+        """Clear all active ship sessions, database transit records, and cached/blacklisted photos."""
+        return await _perform_system_purge()
+
+    @app.post("/api/settings/test-mqtt")
+    async def test_mqtt_settings_api(request: Request) -> dict[str, Any]:
+        """Test an MQTT broker connection and topic subscription without saving."""
+        payload = await request.json()
+        host = str(payload.get("mqtt_host", settings.mqtt_host) or "").strip()
+        try:
+            port = int(payload.get("mqtt_port") or settings.mqtt_port or 1883)
+        except (ValueError, TypeError):
+            port = 1883
+        username = payload.get("mqtt_username", settings.mqtt_username)
+        if isinstance(username, str):
+            username = username.strip() or None
+        raw_password = payload.get("mqtt_password")
+        if raw_password == _MASKED_SECRET:
+            password = settings.mqtt_password
+        elif isinstance(raw_password, str):
+            password = raw_password if raw_password != "" else None
+        else:
+            password = settings.mqtt_password
+        tls = bool(payload.get("mqtt_tls", settings.mqtt_tls))
+        topic = str(payload.get("mqtt_topic") or settings.mqtt_topic or "ais/#, aiscatcher/#").strip()
+
+        return await test_mqtt_connection(
+            host=host,
+            port=port,
+            username=username,
+            password=password,
+            tls=tls,
+            topic=topic,
+        )
+
+    @app.post("/api/settings/discover-mqtt")
+    async def discover_mqtt_settings_api(request: Request) -> dict[str, Any]:
+        """Auto-probe local network candidates for a Home Assistant / Mosquitto MQTT broker."""
+        try:
+            payload = await request.json()
+        except Exception:  # noqa: BLE001
+            payload = {}
+        try:
+            port = int(payload.get("mqtt_port") or settings.mqtt_port or 1883)
+        except (ValueError, TypeError):
+            port = 1883
+        found_host = await discover_ha_mqtt_broker(port=port)
+        if found_host:
+            return {
+                "found": True,
+                "host": found_host,
+                "port": port,
+                "message": f"Discovered MQTT broker at {found_host}:{port}",
+            }
+        return {
+            "found": False,
+            "host": None,
+            "port": port,
+            "message": (
+                f"No local Home Assistant / Mosquitto broker responded on port {port}. "
+                "Enter your Home Assistant IP address manually (e.g. 192.168.1.x)."
+            ),
+        }
+
+    @app.post("/api/settings/discover-aiscatcher")
+    async def discover_aiscatcher_settings_api(request: Request) -> dict[str, Any]:
+        """Scan local hostnames and LAN subnet for AIS-catcher Web UI (:8100/:8080/:80) or TCP servers."""
+        try:
+            payload = await request.json()
+        except Exception:  # noqa: BLE001
+            payload = {}
+        hint_host = payload.get("hint_host")
+        forwarded = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
+        client_ip = forwarded or (request.client.host if request.client else None)
+        return await discover_aiscatcher_sources(hint_host=hint_host, client_ip=client_ip)
+
+    @app.post("/api/settings/test-aiscatcher")
+    async def test_aiscatcher_settings_api(request: Request) -> dict[str, Any]:
+        """Verify connectivity to a user-specified AIS-catcher Web UI URL without saving."""
+        payload = await request.json()
+        url = str(payload.get("aiscatcher_url") or "").strip()
+        return await test_aiscatcher_connection(url)
 
     @app.post("/api/system/restart")
     async def restart_system_api() -> dict[str, Any]:
@@ -1553,13 +1732,13 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
             }
 
         if action == "purge":
-            await tracker.purge_all_memory()
-            await database.purge_all()
-            deleted_photos = await photo_manager.purge_all_photos()
+            return await _perform_system_purge()
+
+        if action == "factory_reset_settings":
+            await _perform_factory_reset()
             return {
                 "status": "ok",
-                "message": f"Purged all in-memory sessions, wiped SQLite database tables, and removed {deleted_photos} cached photo(s).",
-                "photo_library": photo_manager.get_library_stats(),
+                "message": "Factory-reset all settings to a fresh-install state.",
             }
 
         raise HTTPException(status_code=400, detail=f"Unknown debug action: {action}")
