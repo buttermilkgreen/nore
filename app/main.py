@@ -5,6 +5,7 @@ import asyncio
 import base64
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
+import hmac
 import json
 import logging
 import math
@@ -17,8 +18,9 @@ import sys
 from typing import Any
 import urllib.parse
 
-from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, RedirectResponse, Response
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
@@ -160,6 +162,63 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
     app.state.tracker = tracker
     app.state.ingestor = ingestor
 
+    if settings.cors_origins:
+        allowed_origins = [
+            o.strip() for o in settings.cors_origins.split(",") if o.strip()
+        ]
+        if allowed_origins:
+            app.add_middleware(
+                CORSMiddleware,
+                allow_origins=allowed_origins,
+                allow_credentials=False,
+                allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+                allow_headers=["Authorization", "Content-Type", "X-Admin-Token", "X-Ingest-Token", "X-Filename"],
+            )
+
+    def _extract_token(request: Request, header_name: str, allow_query: bool = False) -> str | None:
+        auth_header = request.headers.get("authorization", "")
+        if auth_header.lower().startswith("bearer "):
+            token = auth_header[7:].strip()
+            if token:
+                return token
+        custom_header = request.headers.get(header_name, "").strip()
+        if custom_header:
+            return custom_header
+        if allow_query:
+            q_token = request.query_params.get("token", "").strip()
+            if q_token:
+                return q_token
+        return None
+
+    def _is_admin_authenticated(request: Request) -> bool:
+        expected = settings.admin_token
+        if not expected:
+            return True
+        provided = _extract_token(request, "x-admin-token")
+        if not provided:
+            return False
+        return hmac.compare_digest(provided.encode("utf-8"), expected.encode("utf-8"))
+
+    def _require_admin(request: Request) -> None:
+        if not _is_admin_authenticated(request):
+            raise HTTPException(
+                status_code=401,
+                detail="Admin authentication required.",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+
+    def _require_ingest(request: Request) -> None:
+        expected = settings.ingest_token
+        if not expected:
+            return
+        provided = _extract_token(request, "x-ingest-token", allow_query=True)
+        if not provided or not hmac.compare_digest(provided.encode("utf-8"), expected.encode("utf-8")):
+            raise HTTPException(
+                status_code=401,
+                detail="Ingest authentication required.",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+
     def _require_debug() -> None:
         if not settings.enable_debug:
             raise HTTPException(
@@ -270,7 +329,7 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
     async def get_stats_leaderboards(
         limit: int = Query(default=10, ge=1, le=50),
     ) -> dict[str, Any]:
-        """Return leaderboards for most frequent, fastest, longest moored, longest ships, closest distance, time in zone, and peak concurrency."""
+        """Return leaderboards for most frequent, fastest, longest moored, longest/widest/deepest draught ships, closest distance, time in zone, and peak concurrency."""
         return await database.get_leaderboards(
             limit=limit, current_live_count=len(tracker.active_transits)
         )
@@ -287,7 +346,7 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
             r["photo_urls"] = photo_manager.get_photo_urls(int(r["mmsi"]))
         return {"count": len(rows), "transits": rows}
 
-    @app.get("/api/transits/deduplicate/preview")
+    @app.get("/api/transits/deduplicate/preview", dependencies=[Depends(_require_admin)])
     async def preview_duplicate_transits(
         max_gap_minutes: float = Query(default=15.0, ge=1.0, le=120.0),
     ) -> dict[str, Any]:
@@ -297,7 +356,7 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
             max_gap_seconds=max_gap_seconds, dry_run=True
         )
 
-    @app.post("/api/transits/deduplicate")
+    @app.post("/api/transits/deduplicate", dependencies=[Depends(_require_admin)])
     async def cull_duplicate_transits(
         request: Request,
     ) -> dict[str, Any]:
@@ -672,12 +731,12 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
             headers={"Cache-Control": "no-cache"},
         )
 
-    @app.post("/api/photos/{mmsi}/blacklist")
-    async def blacklist_vessel_photo_api(mmsi: int) -> dict[str, Any]:
-        """Blacklist the current photo for `mmsi` and attempt to fetch an alternative photo."""
+    @app.post("/api/photos/{mmsi}/restore", dependencies=[Depends(_require_admin)])
+    async def restore_vessel_photo_api(mmsi: int) -> dict[str, Any]:
+        """Clear any deleted state for `mmsi` and restore its default photo."""
         meta = await _lookup_vessel_meta(mmsi)
         is_dbg = photo_manager.is_debug_vessel(mmsi, meta.get("vessel_name"))
-        urls = await photo_manager.reject_and_replace_photo(
+        urls = await photo_manager.restore_default_photo(
             mmsi=mmsi,
             imo_number=meta.get("imo_number"),
             vessel_name=meta.get("vessel_name"),
@@ -691,34 +750,10 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
             "mmsi": int(mmsi),
             "has_photo": len(urls) > 0,
             "photo_urls": urls,
-            "blacklisted_count": stats.get("blacklisted_count", 0),
             "photo_library": stats,
         }
 
-    @app.post("/api/photos/{mmsi}/refresh")
-    async def refresh_vessel_photo_api(mmsi: int) -> dict[str, Any]:
-        """Re-attempt photo search for `mmsi`, excluding any blacklisted photos."""
-        meta = await _lookup_vessel_meta(mmsi)
-        is_dbg = photo_manager.is_debug_vessel(mmsi, meta.get("vessel_name"))
-        urls = await photo_manager.refresh_vessel_photo(
-            mmsi=mmsi,
-            imo_number=meta.get("imo_number"),
-            vessel_name=meta.get("vessel_name"),
-            vessel_type=meta.get("vessel_type"),
-            ship_length=meta.get("ship_length"),
-            is_debug=is_dbg,
-        )
-        stats = await photo_manager.get_library_stats_async()
-        return {
-            "status": "ok",
-            "mmsi": int(mmsi),
-            "has_photo": len(urls) > 0,
-            "photo_urls": urls,
-            "blacklisted_count": stats.get("blacklisted_count", 0),
-            "photo_library": stats,
-        }
-
-    @app.post("/api/photos/{mmsi}/upload")
+    @app.post("/api/photos/{mmsi}/upload", dependencies=[Depends(_require_admin)])
     async def upload_vessel_photo_api(mmsi: int, request: Request) -> dict[str, Any]:
         """Save a single user-uploaded photo for `mmsi`, replacing any existing photos."""
         content_type = request.headers.get("content-type", "")
@@ -755,11 +790,10 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
             "mmsi": int(mmsi),
             "has_photo": len(urls) > 0,
             "photo_urls": urls,
-            "blacklisted_count": stats.get("blacklisted_count", 0),
             "photo_library": stats,
         }
 
-    @app.delete("/api/photos/{mmsi}")
+    @app.delete("/api/photos/{mmsi}", dependencies=[Depends(_require_admin)])
     async def delete_vessel_photos_api(mmsi: int) -> dict[str, Any]:
         """Delete all photos associated with `mmsi` and revert to the placeholder."""
         urls = await photo_manager.delete_vessel_photos(mmsi=mmsi)
@@ -769,24 +803,11 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
             "mmsi": int(mmsi),
             "has_photo": False,
             "photo_urls": urls,
-            "blacklisted_count": stats.get("blacklisted_count", 0),
             "photo_library": stats,
         }
 
-    @app.post("/api/photos/blacklist/clear")
-    async def clear_photo_blacklist_api() -> dict[str, Any]:
-        """Clear all blacklisted ship photos so previously rejected images can be searched again."""
-        cleared = await photo_manager.clear_blacklist()
-        stats = await photo_manager.get_library_stats_async()
-        return {
-            "status": "ok",
-            "cleared": cleared,
-            "photo_library": stats,
-            "message": f"Cleared {cleared} blacklisted ship photo(s).",
-        }
-
-    @app.delete("/api/photos/custom")
-    @app.post("/api/photos/custom/clear")
+    @app.delete("/api/photos/custom", dependencies=[Depends(_require_admin)])
+    @app.post("/api/photos/custom/clear", dependencies=[Depends(_require_admin)])
     async def delete_custom_photos_api() -> dict[str, Any]:
         """Delete all user-uploaded vessel photos and revert those vessels to default photos or placeholders."""
         deleted = await photo_manager.delete_all_custom_photos()
@@ -971,7 +992,29 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
             "has_worldtides_api_key": bool(settings.worldtides_api_key),
         }
 
-    @app.get("/api/settings")
+    @app.get("/api/auth/status")
+    async def get_auth_status(request: Request) -> dict[str, Any]:
+        """Return whether admin authentication is enabled and whether the caller is authenticated."""
+        return {
+            "auth_required": bool(settings.admin_token),
+            "authenticated": _is_admin_authenticated(request),
+            "ingest_auth_required": bool(settings.ingest_token),
+        }
+
+    @app.get("/api/ui-settings")
+    async def get_public_ui_settings_api() -> dict[str, Any]:
+        """Return non-sensitive UI display settings for the public dashboard."""
+        ui_settings = await database.get_ui_settings()
+        return {
+            "ui_settings": ui_settings,
+            "config": {
+                "timezone": settings.timezone,
+                "enable_debug": settings.enable_debug,
+                "enable_wrapped": settings.enable_wrapped,
+            },
+        }
+
+    @app.get("/api/settings", dependencies=[Depends(_require_admin)])
     async def get_settings_api() -> dict[str, Any]:
         """Return frontend settings, image library statistics, database metrics, and system configuration."""
         ui_settings = await database.get_ui_settings()
@@ -987,7 +1030,7 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
             "system": _build_settings_system_payload(),
         }
 
-    @app.post("/api/settings")
+    @app.post("/api/settings", dependencies=[Depends(_require_admin)])
     async def update_settings_api(request: Request) -> dict[str, Any]:
         """Update configurable frontend and system settings live (including AIS data sources)."""
         payload = await request.json()
@@ -1145,17 +1188,17 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
         }
 
     async def _perform_system_purge() -> dict[str, Any]:
-        """Purge all active ship sessions, database transit records, and cached/blacklisted photos."""
+        """Purge all active ship sessions, database transit records, and cached photos."""
         await tracker.purge_all_memory()
         await database.purge_all()
         deleted_photos = await photo_manager.purge_all_photos()
         return {
             "status": "ok",
-            "message": f"Purged all in-memory sessions, ship records, blacklisted photos, and {deleted_photos} cached photo(s).",
+            "message": f"Purged all in-memory sessions, ship records, and {deleted_photos} cached photo(s).",
             "photo_library": await photo_manager.get_library_stats_async(),
         }
 
-    @app.post("/api/settings/reset")
+    @app.post("/api/settings/reset", dependencies=[Depends(_require_admin)])
     async def reset_settings_api() -> dict[str, Any]:
         """Reset system configuration to initial environment variable / .env defaults."""
         await database.reset_system_settings()
@@ -1173,17 +1216,17 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
             "photo_library": await photo_manager.get_library_stats_async(),
         }
 
-    @app.post("/api/settings/factory-reset")
+    @app.post("/api/settings/factory-reset", dependencies=[Depends(_require_admin)])
     async def factory_reset_settings_api() -> dict[str, Any]:
         """Reset all backend, UI, and layout settings back to a fresh-install state."""
         return await _perform_factory_reset()
 
-    @app.post("/api/system/purge")
+    @app.post("/api/system/purge", dependencies=[Depends(_require_admin)])
     async def purge_system_database_api() -> dict[str, Any]:
         """Clear all active ship sessions, database transit records, and cached/blacklisted photos."""
         return await _perform_system_purge()
 
-    @app.post("/api/settings/test-mqtt")
+    @app.post("/api/settings/test-mqtt", dependencies=[Depends(_require_admin)])
     async def test_mqtt_settings_api(request: Request) -> dict[str, Any]:
         """Test an MQTT broker connection and topic subscription without saving."""
         payload = await request.json()
@@ -1214,7 +1257,7 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
             topic=topic,
         )
 
-    @app.post("/api/settings/discover-mqtt")
+    @app.post("/api/settings/discover-mqtt", dependencies=[Depends(_require_admin)])
     async def discover_mqtt_settings_api(request: Request) -> dict[str, Any]:
         """Auto-probe local network candidates for a Home Assistant / Mosquitto MQTT broker."""
         try:
@@ -1243,7 +1286,7 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
             ),
         }
 
-    @app.post("/api/settings/discover-aiscatcher")
+    @app.post("/api/settings/discover-aiscatcher", dependencies=[Depends(_require_admin)])
     async def discover_aiscatcher_settings_api(request: Request) -> dict[str, Any]:
         """Scan local hostnames and LAN subnet for AIS-catcher Web UI (:8100/:8080/:80) or TCP servers."""
         try:
@@ -1255,14 +1298,14 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
         client_ip = forwarded or (request.client.host if request.client else None)
         return await discover_aiscatcher_sources(hint_host=hint_host, client_ip=client_ip)
 
-    @app.post("/api/settings/test-aiscatcher")
+    @app.post("/api/settings/test-aiscatcher", dependencies=[Depends(_require_admin)])
     async def test_aiscatcher_settings_api(request: Request) -> dict[str, Any]:
         """Verify connectivity to a user-specified AIS-catcher Web UI URL without saving."""
         payload = await request.json()
         url = str(payload.get("aiscatcher_url") or "").strip()
         return await test_aiscatcher_connection(url)
 
-    @app.post("/api/system/restart")
+    @app.post("/api/system/restart", dependencies=[Depends(_require_admin)])
     async def restart_system_api() -> dict[str, Any]:
         """Trigger a graceful restart of the Shipsy server."""
         async def _do_restart() -> None:
@@ -1352,7 +1395,7 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
             "message": "Shipsy server is restarting. Automatically reconnecting...",
         }
 
-    @app.post("/api/photos/backfill")
+    @app.post("/api/photos/backfill", dependencies=[Depends(_require_admin)])
     async def backfill_photos_api() -> dict[str, Any]:
         """Ensure photo is saved on disk for all active and recent vessels."""
         vessels_seen: dict[int, dict[str, Any]] = {}
@@ -1395,7 +1438,7 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
             "message": f"Ensured photo for {processed} vessel(s). Library now holds {stats['total_images']} image(s) ({stats['total_size_human']}).",
         }
 
-    @app.post("/api/photos/purge")
+    @app.post("/api/photos/purge", dependencies=[Depends(_require_admin)])
     async def purge_photos_api() -> dict[str, Any]:
         """Delete all cached vessel photos from disk and reset vessel_photos table."""
         deleted = await photo_manager.purge_all_photos()
@@ -1407,10 +1450,13 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
             "message": f"Purged {deleted} image file(s) from the photo library.",
         }
 
-    @app.post("/api/ingest")
+    @app.post("/api/ingest", dependencies=[Depends(_require_ingest)])
     async def post_ingest(request: Request) -> dict[str, Any]:
         """Accept raw AIS-catcher JSON payloads directly over HTTP POST (AIS-catcher -H)."""
+        max_ingest_bytes = 1_048_576  # 1 MiB cap per HTTP ingest request
         body = await request.body()
+        if len(body) > max_ingest_bytes:
+            raise HTTPException(status_code=413, detail="Ingest payload exceeds 1 MB limit.")
         processed = await ingestor.ingest_raw_payload(body, source="HTTP")
         return {
             "status": "ok",
@@ -1422,7 +1468,7 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
     # Debug & Time-Simulator API Routes (Guarded by ENABLE_DEBUG=true)
     # -------------------------------------------------------------------------
 
-    @app.get("/api/debug/coords")
+    @app.get("/api/debug/coords", dependencies=[Depends(_require_admin)])
     async def debug_sample_coords() -> dict[str, Any]:
         """Return sample coordinates inside, at home centre, and outside the active geofence."""
         _require_debug()
@@ -1434,7 +1480,7 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
             "home": {"lat": round(geofence.home_lat, 6), "lon": round(geofence.home_lon, 6)},
         }
 
-    @app.post("/api/debug/action")
+    @app.post("/api/debug/action", dependencies=[Depends(_require_admin)])
     async def debug_execute_action(request: Request) -> dict[str, Any]:
         """Execute a debug simulator action (spawn, burst, fast_forward, flush, seed_history, purge)."""
         _require_debug()
@@ -1773,15 +1819,18 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
         }
 
     @app.get("/api/health")
-    async def get_health() -> dict[str, Any]:
-        """Healthcheck endpoint for Docker and Portainer."""
-        return {
-            "status": "ok",
+    async def get_health() -> Response:
+        """Healthcheck endpoint for Docker and Portainer, verifying SQLite responsiveness."""
+        db_ok = await database.ping()
+        payload = {
+            "status": "ok" if db_ok else "degraded",
+            "database": "ok" if db_ok else "error",
             "version": __version__,
             "ingestor_status": tracker.ingestor_status,
             "active_vessels": len(tracker.active_transits),
             "total_messages_received": tracker.total_messages_received,
         }
+        return JSONResponse(status_code=200 if db_ok else 503, content=payload)
 
     @app.get("/api/changelog", response_class=PlainTextResponse)
     async def get_changelog() -> Response:

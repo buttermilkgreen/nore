@@ -91,6 +91,9 @@ class _SettingsMixin:
     tide_unit: str
     ukho_api_key: str | None
     worldtides_api_key: str | None
+    admin_token: str | None
+    ingest_token: str | None
+    cors_origins: str
 
     @property
     def effective_geofence_mode(self) -> Literal["RADIUS", "BBOX", "NONE"]:
@@ -533,6 +536,9 @@ if _HAS_PYDANTIC_SETTINGS:
         log_level: str = Field(default="INFO", validation_alias="LOG_LEVEL")
         enable_debug: bool = Field(default=False, validation_alias="ENABLE_DEBUG")
         enable_wrapped: bool = Field(default=True, validation_alias="ENABLE_WRAPPED")
+        admin_token: str | None = Field(default=None, validation_alias="ADMIN_TOKEN")
+        ingest_token: str | None = Field(default=None, validation_alias="INGEST_TOKEN")
+        cors_origins: str = Field(default="", validation_alias="CORS_ORIGINS")
 
         @field_validator(
             "mqtt_username",
@@ -552,6 +558,8 @@ if _HAS_PYDANTIC_SETTINGS:
             "tide_station_name",
             "ukho_api_key",
             "worldtides_api_key",
+            "admin_token",
+            "ingest_token",
             mode="before",
         )
         @classmethod
@@ -674,3 +682,8 @@ else:
             self.enable_wrapped = _parse_bool(
                 _get("enable_wrapped", "ENABLE_WRAPPED", True), True
             )
+            raw_admin_token = _get("admin_token", "ADMIN_TOKEN", None)
+            self.admin_token = str(raw_admin_token).strip() or None if raw_admin_token else None
+            raw_ingest_token = _get("ingest_token", "INGEST_TOKEN", None)
+            self.ingest_token = str(raw_ingest_token).strip() or None if raw_ingest_token else None
+            self.cors_origins = str(_get("cors_origins", "CORS_ORIGINS", "") or "").strip()

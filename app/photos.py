@@ -63,19 +63,6 @@ USER_AGENT = (
     "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
 )
 
-# Category search queries for Wikimedia Commons fallback
-_CATEGORY_QUERIES: dict[str, list[str]] = {
-    "Cargo Ship": ["container ship underway sea", "cargo vessel ocean", "bulk carrier ship"],
-    "Tanker": ["oil tanker ship sea", "chemical tanker vessel", "LNG carrier ship"],
-    "Passenger Ship": ["passenger ferry ship sea", "cruise ship ocean", "ro-ro passenger ferry"],
-    "Tug": ["harbour tugboat", "tugboat ship", "svitzer tugboat"],
-    "Pilot Vessel": ["pilot boat vessel", "harbour pilot launch", "maritime pilot boat"],
-    "High-Speed Craft": ["high speed catamaran ferry", "fast patrol boat", "hsc catamaran"],
-    "Fishing": ["fishing trawler vessel", "commercial fishing boat", "trawler sea"],
-    "Pleasure Craft": ["motor yacht sea", "sailing yacht ocean", "superyacht underway"],
-    "Dredging": ["hopper dredger ship", "dredging vessel", " trailing suction hopper dredger"],
-}
-
 
 class PhotoManager:
     """Manages fetching, storing, and serving a verified photo per vessel in /data/photos."""
@@ -99,7 +86,6 @@ class PhotoManager:
         self._attempted_mmsis: _BoundedIntSet = _BoundedIntSet(MAX_ATTEMPTED_MMSIS_CACHE)
         self._tasks: set[asyncio.Task[Any]] = set()
         self._on_photos_resolved_callbacks: list[Callable[[int, list[str]], Any]] = []
-        self._blacklisted_count_cache: int = 0
         self._custom_photos_count_cache: int = 0
 
     def mark_debug_vessel(self, mmsi: int) -> None:
@@ -391,9 +377,6 @@ class PhotoManager:
 
         self._in_flight.add(mmsi_int)
         try:
-            blacklisted_hashes, blacklisted_urls = await self.db.get_blacklisted_photos()
-            self._blacklisted_count_cache = len(blacklisted_hashes)
-
             # Genuine ships attempt online photo scraping (VesselFinder, Wikimedia Commons, ShipSpotting)
             downloaded_blobs: list[tuple[bytes, str, str, str, str]] = []
             if allow_network and not debug_flag:
@@ -405,8 +388,6 @@ class PhotoManager:
                             imo_number,
                             vessel_name,
                             vessel_type,
-                            blacklisted_hashes,
-                            blacklisted_urls,
                         ),
                         timeout=12.0,
                     )
@@ -419,8 +400,7 @@ class PhotoManager:
                     else:
                         b_bytes, b_ext, b_src = item[0], item[1], item[2]
                         b_hash = hashlib.sha256(b_bytes).hexdigest()
-                        if b_hash not in blacklisted_hashes:
-                            downloaded_blobs.append((b_bytes, b_ext, b_src, "", b_hash))
+                        downloaded_blobs.append((b_bytes, b_ext, b_src, "", b_hash))
 
             if downloaded_blobs:
                 # Clear out any old files in vessel_dir before writing newly resolved unique photos
@@ -444,34 +424,27 @@ class PhotoManager:
                         image_hash=img_hash,
                     )
             elif debug_flag:
-                # Debug/simulated vessels get the high-resolution vector cards (trying angles 1..3 if blacklisted)
-                saved_debug = 0
-                for angle_idx in range(1, 4):
-                    if saved_debug >= PHOTOS_PER_VESSEL:
-                        break
-                    svg_bytes = self._generate_vessel_photo_svg(
-                        mmsi=mmsi_int,
-                        photo_index=angle_idx,
-                        vessel_name=vessel_name or f"VESSEL {mmsi_int}",
-                        vessel_type=vessel_type or "Vessel",
-                        imo_number=imo_number,
-                        ship_length=ship_length,
-                    )
-                    svg_hash = hashlib.sha256(svg_bytes).hexdigest()
-                    if svg_hash in blacklisted_hashes:
-                        continue
-                    saved_debug += 1
-                    target_path = vessel_dir / f"{saved_debug}.svg"
-                    target_path.write_bytes(svg_bytes)
-                    await self.db.record_vessel_photo(
-                        mmsi=mmsi_int,
-                        photo_index=saved_debug,
-                        file_path=str(target_path),
-                        file_size_bytes=len(svg_bytes),
-                        source="debug_card",
-                        source_url=f"debug://svg/{mmsi_int}/{angle_idx}",
-                        image_hash=svg_hash,
-                    )
+                # Debug/simulated vessels get the high-resolution vector card
+                svg_bytes = self._generate_vessel_photo_svg(
+                    mmsi=mmsi_int,
+                    photo_index=1,
+                    vessel_name=vessel_name or f"VESSEL {mmsi_int}",
+                    vessel_type=vessel_type or "Vessel",
+                    imo_number=imo_number,
+                    ship_length=ship_length,
+                )
+                svg_hash = hashlib.sha256(svg_bytes).hexdigest()
+                target_path = vessel_dir / "1.svg"
+                target_path.write_bytes(svg_bytes)
+                await self.db.record_vessel_photo(
+                    mmsi=mmsi_int,
+                    photo_index=1,
+                    file_path=str(target_path),
+                    file_size_bytes=len(svg_bytes),
+                    source="debug_card",
+                    source_url=f"debug://svg/{mmsi_int}/1",
+                    image_hash=svg_hash,
+                )
             else:
                 _LOGGER.info(
                     "📷 Real vessel MMSI %s (%s) has no online photos available yet; avoiding placeholder SVG.",
@@ -489,7 +462,7 @@ class PhotoManager:
             urls = self.get_vessel_photo_urls(mmsi_int)
             self._notify_photos_resolved(mmsi_int, urls)
 
-    async def reject_and_replace_photo(
+    async def restore_default_photo(
         self,
         mmsi: int,
         imo_number: str | None = None,
@@ -499,76 +472,23 @@ class PhotoManager:
         allow_network: bool = True,
         is_debug: bool | None = None,
     ) -> list[str]:
-        """Blacklist the currently stored photo for `mmsi`, delete it, and attempt to fetch an alternative."""
+        """Clear any deleted marker for `mmsi` and restore the default photo."""
         mmsi_int = int(mmsi)
-        debug_flag = (
-            is_debug
-            if is_debug is not None
-            else self.is_debug_vessel(mmsi_int, vessel_name)
-        )
+        self._clear_deleted_marker(mmsi_int)
 
-        # 1. Identify current photo on disk / DB and blacklist its hash & source URL
-        record = await self.db.get_vessel_photo_record(mmsi_int, 1)
-        existing_file = self.find_photo_file(mmsi_int, 1, is_debug=debug_flag)
-
-        img_hash = record.get("image_hash") if record else None
-        src_url = record.get("source_url") if record else None
-
-        if existing_file and existing_file.is_file():
-            try:
-                raw_bytes = existing_file.read_bytes()
-                if not img_hash and raw_bytes:
-                    img_hash = hashlib.sha256(raw_bytes).hexdigest()
-            except OSError:
-                pass
-            try:
-                existing_file.unlink()
-            except OSError:
-                pass
-
-        # Clean up any other files in the vessel directory
         vessel_dir = self.photos_dir / str(mmsi_int)
         if vessel_dir.is_dir():
             for f in vessel_dir.glob("*.*"):
+                if f.name == ".deleted":
+                    continue
                 try:
                     f.unlink()
                 except OSError:
                     pass
 
         await self.db.delete_vessel_photos_for_mmsi(mmsi_int)
+        self._custom_photos_count_cache = await self.db.get_custom_photos_count()
 
-        if img_hash:
-            await self.db.add_blacklisted_photo(
-                mmsi=mmsi_int, image_hash=img_hash, source_url=src_url
-            )
-            self._blacklisted_count_cache = await self.db.get_blacklisted_photos_count()
-
-        # 2. Reset attempted state and try to fetch an alternative non-blacklisted photo
-        self._clear_deleted_marker(mmsi_int)
-        self._attempted_mmsis.discard(mmsi_int)
-        return await self.ensure_photos_for_vessel(
-            mmsi=mmsi_int,
-            imo_number=imo_number,
-            vessel_name=vessel_name,
-            vessel_type=vessel_type,
-            ship_length=ship_length,
-            allow_network=allow_network,
-            is_debug=debug_flag,
-        )
-
-    async def refresh_vessel_photo(
-        self,
-        mmsi: int,
-        imo_number: str | None = None,
-        vessel_name: str | None = None,
-        vessel_type: str | None = None,
-        ship_length: int | None = None,
-        allow_network: bool = True,
-        is_debug: bool | None = None,
-    ) -> list[str]:
-        """Re-attempt photo search for `mmsi` (excluding any blacklisted photos)."""
-        mmsi_int = int(mmsi)
-        self._clear_deleted_marker(mmsi_int)
         self._attempted_mmsis.discard(mmsi_int)
         return await self.ensure_photos_for_vessel(
             mmsi=mmsi_int,
@@ -580,29 +500,9 @@ class PhotoManager:
             is_debug=is_debug,
         )
 
-    async def delete_vessel_photos(
-        self,
-        mmsi: int,
-        blacklist_current: bool = True,
-    ) -> list[str]:
-        """Delete all stored photos for `mmsi` and mark it to stay on the placeholder until refreshed or uploaded."""
+    async def delete_vessel_photos(self, mmsi: int) -> list[str]:
+        """Delete all stored photos for `mmsi` and mark it to stay on the placeholder until restored or uploaded."""
         mmsi_int = int(mmsi)
-        debug_flag = self.is_debug_vessel(mmsi_int)
-
-        record = await self.db.get_vessel_photo_record(mmsi_int, 1)
-        existing_file = self.find_photo_file(mmsi_int, 1, is_debug=debug_flag)
-
-        img_hash = record.get("image_hash") if record else None
-        src_url = record.get("source_url") if record else None
-        src_type = record.get("source") if record else None
-
-        if existing_file and existing_file.is_file():
-            try:
-                raw_bytes = existing_file.read_bytes()
-                if not img_hash and raw_bytes:
-                    img_hash = hashlib.sha256(raw_bytes).hexdigest()
-            except OSError:
-                pass
 
         vessel_dir = self.photos_dir / str(mmsi_int)
         vessel_dir.mkdir(parents=True, exist_ok=True)
@@ -616,12 +516,6 @@ class PhotoManager:
 
         await self.db.delete_vessel_photos_for_mmsi(mmsi_int)
         self._custom_photos_count_cache = await self.db.get_custom_photos_count()
-
-        if blacklist_current and img_hash and src_type != "user_upload":
-            await self.db.add_blacklisted_photo(
-                mmsi=mmsi_int, image_hash=img_hash, source_url=src_url
-            )
-            self._blacklisted_count_cache = await self.db.get_blacklisted_photos_count()
 
         try:
             (vessel_dir / ".deleted").write_text("deleted", encoding="utf-8")
@@ -740,35 +634,16 @@ class PhotoManager:
         _LOGGER.info("Deleted %d custom uploaded vessel photo(s)", deleted)
         return deleted
 
-    async def clear_blacklist(self) -> int:
-        """Clear all blacklisted photos from the database and reset attempted lookup cache."""
-        cleared = await self.db.clear_blacklisted_photos()
-        self._blacklisted_count_cache = 0
-        self._attempted_mmsis.clear()
-        if self.photos_dir.is_dir():
-            for child in self.photos_dir.iterdir():
-                if child.is_dir():
-                    marker = child / ".deleted"
-                    if marker.is_file():
-                        try:
-                            marker.unlink()
-                        except OSError:
-                            pass
-        return cleared
-
     def _fetch_online_images_sync(
         self,
         mmsi: int,
         imo_number: str | None,
         vessel_name: str | None,
         vessel_type: str | None,
-        blacklisted_hashes: set[str] | None = None,
-        blacklisted_urls: set[str] | None = None,
     ) -> list[tuple[bytes, str, str, str, str]]:
         """Fetch real vessel photograph from VesselFinder, with fallback to Wikimedia Commons or ShipSpotting."""
         results: list[tuple[bytes, str, str, str, str]] = []
-        seen_hashes: set[str] = set(blacklisted_hashes or ())
-        blocked_urls: set[str] = set(blacklisted_urls or ())
+        seen_hashes: set[str] = set()
 
         # Sanitize IMO number (strip quotes or whitespace from raw broadcasts)
         raw_imo_str = str(imo_number).strip().strip("'\"") if imo_number else ""
@@ -789,16 +664,12 @@ class PhotoManager:
         for url in vf_urls:
             if len(results) >= PHOTOS_PER_VESSEL:
                 break
-            if url in blocked_urls:
-                continue
             blob = self._download_url_bytes(url)
             add_blob(blob, ".jpg", "vesselfinder", url)
 
-        # 2. Tier 2: Wikimedia Commons API (by IMO or exact vessel name)
+        # 2. Tier 2: Wikimedia Commons API (by vessel name with ship qualifier)
         if len(results) < PHOTOS_PER_VESSEL:
             queries: list[str] = []
-            if clean_imo:
-                queries.append(f"{clean_imo}")
             if vessel_name and vessel_name.upper() not in (
                 "UNKNOWN",
                 "UNKNOWN VESSEL",
@@ -815,8 +686,6 @@ class PhotoManager:
                 for w_url in wiki_urls:
                     if len(results) >= PHOTOS_PER_VESSEL:
                         break
-                    if w_url in blocked_urls:
-                        continue
                     blob = self._download_url_bytes(w_url)
                     add_blob(blob, ".jpg", "wikimedia", w_url)
 
@@ -828,24 +697,8 @@ class PhotoManager:
             for url in candidate_urls:
                 if len(results) >= PHOTOS_PER_VESSEL:
                     break
-                if url in blocked_urls:
-                    continue
                 blob = self._download_url_bytes(url)
                 add_blob(blob, ".jpg", "shipspotting", url)
-
-        # 4. Fallback for unlisted real vessels: category vessel photography
-        if not results and vessel_type:
-            cat_candidates = _CATEGORY_QUERIES.get(vessel_type, [])
-            for cat_q in cat_candidates:
-                if results:
-                    break
-                wiki_urls = self._search_wikimedia_image_urls(cat_q, limit=6)
-                for w_url in wiki_urls:
-                    if w_url in blocked_urls:
-                        continue
-                    blob = self._download_url_bytes(w_url)
-                    if add_blob(blob, ".jpg", "wikimedia_category", w_url):
-                        break
 
         return results
 
@@ -1022,14 +875,9 @@ class PhotoManager:
         except urllib.error.HTTPError as err:
             _LOGGER.debug("HTTP error %s downloading photo from %s", err.code, url)
             return None
-        except (ssl.SSLCertVerificationError, urllib.error.URLError):
-            try:
-                ctx_unv = ssl._create_unverified_context()
-                with urllib.request.urlopen(req, timeout=timeout, context=ctx_unv) as resp:
-                    if resp.status == 200:
-                        return resp.read(3 * 1024 * 1024)
-            except Exception:
-                return None
+        except (ssl.SSLCertVerificationError, urllib.error.URLError) as err:
+            _LOGGER.debug("SSL/URL error downloading photo from %s: %s", url, err)
+            return None
         except Exception:
             return None
         return None
@@ -1193,13 +1041,11 @@ class PhotoManager:
             "vessels_with_photos": vessels_with_photos,
             "total_bytes": total_bytes,
             "total_size_human": size_human,
-            "blacklisted_count": self._blacklisted_count_cache,
             "custom_photos_count": self._custom_photos_count_cache,
         }
 
     async def get_library_stats_async(self) -> dict[str, Any]:
-        """Compute photo library statistics including live counts of blacklisted and custom photos."""
-        self._blacklisted_count_cache = await self.db.get_blacklisted_photos_count()
+        """Compute photo library statistics including live counts of custom photos."""
         self._custom_photos_count_cache = await self.db.get_custom_photos_count()
         return self.get_library_stats()
 

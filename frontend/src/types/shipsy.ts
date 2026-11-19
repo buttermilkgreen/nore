@@ -216,6 +216,42 @@ export interface LongestShipRow {
   vessel_name: string;
   vessel_type: string;
   ship_length: number;
+  ship_width?: number | null;
+  draught?: number | null;
+  destination?: string | null;
+  max_sog_knots: number | null;
+  min_distance_km: number | null;
+  duration_seconds: number;
+  start_time: string;
+  end_time: string;
+  total_transits?: number;
+}
+
+export interface WidestShipRow {
+  id: number;
+  mmsi: number;
+  vessel_name: string;
+  vessel_type: string;
+  ship_width: number;
+  ship_length?: number | null;
+  draught?: number | null;
+  destination?: string | null;
+  max_sog_knots: number | null;
+  min_distance_km: number | null;
+  duration_seconds: number;
+  start_time: string;
+  end_time: string;
+  total_transits?: number;
+}
+
+export interface DeepestDraughtShipRow {
+  id: number;
+  mmsi: number;
+  vessel_name: string;
+  vessel_type: string;
+  draught: number;
+  ship_length?: number | null;
+  ship_width?: number | null;
   destination?: string | null;
   max_sog_knots: number | null;
   min_distance_km: number | null;
@@ -301,6 +337,8 @@ export interface LeaderboardsData {
   fastest_transits: FastestTransitRow[];
   longest_moored_vessels: MooredVesselRow[];
   longest_ships: LongestShipRow[];
+  widest_ships?: WidestShipRow[];
+  deepest_draught_ships?: DeepestDraughtShipRow[];
   closest_cpa: ClosestCpaRow[];
   cpa_leaderboard?: ClosestCpaRow[];
   time_in_zone?: TimeInZoneRow[];
@@ -587,6 +625,8 @@ export type DashboardTableId =
   | "frequent"
   | "fastest"
   | "longest"
+  | "widest"
+  | "deepest_draught"
   | "closest"
   | "time_in_zone"
   | "longest_moored"
@@ -623,7 +663,6 @@ export interface SettingsResponse {
     total_bytes: number;
     total_size_human: string;
     photos_dir: string;
-    blacklisted_count?: number;
     custom_photos_count?: number;
   };
   database?: {

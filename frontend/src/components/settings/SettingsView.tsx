@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo, useCallback } from "react";
 import { toast } from "sonner";
-import { apiUrl } from "@/lib/api";
+import { apiUrl, adminFetch } from "@/lib/api";
 import { formatRelativeTime, formatShortTime } from "@/lib/formatters";
 import {
   MapPin,
@@ -748,7 +748,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setAiscatcherScanResults(null);
     setAiscatcherTestResult(null);
     try {
-      const res = await fetch(apiUrl("/api/settings/discover-aiscatcher"), {
+      const res = await adminFetch(apiUrl("/api/settings/discover-aiscatcher"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ hint_host: window.location.hostname }),
@@ -786,7 +786,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setTestingAiscatcher(true);
     setAiscatcherTestResult(null);
     try {
-      const res = await fetch(apiUrl("/api/settings/test-aiscatcher"), {
+      const res = await adminFetch(apiUrl("/api/settings/test-aiscatcher"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ aiscatcher_url: aiscatcherUrl.trim() }),
@@ -813,7 +813,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setDiscoveringMqtt(true);
     setHaTestResult(null);
     try {
-      const res = await fetch(apiUrl("/api/settings/discover-mqtt"), {
+      const res = await adminFetch(apiUrl("/api/settings/discover-mqtt"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ mqtt_port: parseInt(haMqttPort, 10) || 1883 }),
@@ -851,7 +851,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       const tls = isHa ? false : standaloneMqttTls;
       const topic = (isHa ? haMqttTopic : standaloneMqttTopic).trim() || "ais/#, aiscatcher/#";
 
-      const res = await fetch(apiUrl("/api/settings/test-mqtt"), {
+      const res = await adminFetch(apiUrl("/api/settings/test-mqtt"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -1011,7 +1011,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         payload.lon_max = lonMax ? parseFloat(lonMax) : null;
       }
 
-      const res = await fetch(apiUrl("/api/settings"), {
+      const res = await adminFetch(apiUrl("/api/settings"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
@@ -1053,7 +1053,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const handleResetSettings = async () => {
     setResetting(true);
     try {
-      const res = await fetch(apiUrl("/api/settings/factory-reset"), {
+      const res = await adminFetch(apiUrl("/api/settings/factory-reset"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
       });
@@ -1081,7 +1081,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const handlePurgeDatabase = async () => {
     setPurging(true);
     try {
-      const res = await fetch(apiUrl("/api/system/purge"), {
+      const res = await adminFetch(apiUrl("/api/system/purge"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
       });
@@ -1105,7 +1105,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const runDebugAction = async (action: string, extra: Record<string, unknown> = {}) => {
     setActionBusy(true);
     try {
-      const res = await fetch(apiUrl("/api/debug/action"), {
+      const res = await adminFetch(apiUrl("/api/debug/action"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action, ...extra }),
@@ -1128,7 +1128,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const handleFactoryResetSettings = async () => {
     setActionBusy(true);
     try {
-      const res = await fetch(apiUrl("/api/debug/action"), {
+      const res = await adminFetch(apiUrl("/api/debug/action"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "factory_reset_settings" }),
@@ -1154,7 +1154,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const handleDeleteCustomPhotos = async () => {
     setActionBusy(true);
     try {
-      const res = await fetch(apiUrl("/api/photos/custom"), { method: "DELETE" });
+      const res = await adminFetch(apiUrl("/api/photos/custom"), { method: "DELETE" });
       const data = await res.json();
       if (!res.ok) toast.error(data.detail || "Failed to delete custom photos");
       else {
@@ -1168,31 +1168,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
   };
 
-  // Clear photo blacklist
-  const handleClearPhotoBlacklist = async () => {
-    setActionBusy(true);
-    try {
-      const res = await fetch(apiUrl("/api/photos/blacklist/clear"), {
-        method: "POST",
-      });
-      const data = await res.json();
-      if (!res.ok) toast.error(data.detail || "Failed to clear photo blacklist");
-      else {
-        toast.success(data.message || "Cleared blacklisted ship photos");
-        onRefresh();
-      }
-    } catch (err) {
-      toast.error(String(err));
-    } finally {
-      setActionBusy(false);
-    }
-  };
-
   // Transit Deduplication & Culling Handlers
   const handleScanDuplicates = async () => {
     setCullScanning(true);
     try {
-      const res = await fetch(apiUrl("/api/transits/deduplicate/preview"));
+      const res = await adminFetch(apiUrl("/api/transits/deduplicate/preview"));
       const data = await res.json();
       if (!res.ok) {
         toast.error(data.detail || "Failed to scan for duplicate transits");
@@ -1214,7 +1194,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const handleExecuteCull = async () => {
     setCullExecuting(true);
     try {
-      const res = await fetch(apiUrl("/api/transits/deduplicate"), {
+      const res = await adminFetch(apiUrl("/api/transits/deduplicate"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ max_gap_minutes: 15 }),
@@ -1238,7 +1218,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const handleRestart = async () => {
     setRestarting(true);
     try {
-      await fetch(apiUrl("/api/system/restart"), { method: "POST" });
+      await adminFetch(apiUrl("/api/system/restart"), { method: "POST" });
       toast.info("Shipsy server is restarting. Automatically reconnecting...");
     } catch {
       toast.info("Restart command sent. Waiting for Shipsy to reconnect...");
@@ -1494,7 +1474,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <Label className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
                   Connection Method
                 </Label>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <div className="grid grid-cols-1 gap-2.5">
                   {/* Card 1: AIS-catcher (Direct) */}
                   <button
                     type="button"
@@ -1532,82 +1512,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       </div>
                       <p className="text-[11px] text-muted-foreground mt-0.5 leading-snug">
                         Connect directly to AIS-catcher on your local network.
-                      </p>
-                    </div>
-                  </button>
-
-                  {/* Card 2: Home Assistant (Mosquitto) */}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIngestPreset("HOME_ASSISTANT");
-                    }}
-                    className={`flex items-start gap-3 rounded-lg border p-3.5 text-left transition-all min-w-0 max-w-full overflow-hidden ${
-                      ingestPreset === "HOME_ASSISTANT"
-                        ? "border-sky-500 bg-sky-500/10 shadow-sm"
-                        : "border-border/70 bg-card hover:border-border hover:bg-accent/40"
-                    }`}
-                  >
-                    <div
-                      className={`mt-0.5 rounded-md p-2 shrink-0 ${
-                        ingestPreset === "HOME_ASSISTANT"
-                          ? "bg-sky-500/20 text-sky-400"
-                          : "bg-muted text-muted-foreground"
-                      }`}
-                    >
-                      <Home className="h-4 w-4" />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs sm:text-sm font-semibold text-foreground">
-                          Home Assistant
-                        </span>
-                        {ingestPreset === "HOME_ASSISTANT" && (
-                          <Badge className="text-[10px] px-1.5 py-0 h-4 bg-sky-500/20 text-sky-400 border-sky-500/30">
-                            Active
-                          </Badge>
-                        )}
-                      </div>
-                      <p className="text-[11px] text-muted-foreground mt-0.5 leading-snug">
-                        Use your Home Assistant Mosquitto broker.
-                      </p>
-                    </div>
-                  </button>
-
-                  {/* Card 3: Standalone MQTT */}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIngestPreset("MQTT");
-                    }}
-                    className={`flex items-start gap-3 rounded-lg border p-3.5 text-left transition-all min-w-0 max-w-full overflow-hidden ${
-                      ingestPreset === "MQTT"
-                        ? "border-sky-500 bg-sky-500/10 shadow-sm"
-                        : "border-border/70 bg-card hover:border-border hover:bg-accent/40"
-                    }`}
-                  >
-                    <div
-                      className={`mt-0.5 rounded-md p-2 shrink-0 ${
-                        ingestPreset === "MQTT"
-                          ? "bg-sky-500/20 text-sky-400"
-                          : "bg-muted text-muted-foreground"
-                      }`}
-                    >
-                      <Server className="h-4 w-4" />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs sm:text-sm font-semibold text-foreground">
-                          MQTT Broker
-                        </span>
-                        {ingestPreset === "MQTT" && (
-                          <Badge className="text-[10px] px-1.5 py-0 h-4 bg-sky-500/20 text-sky-400 border-sky-500/30">
-                            Active
-                          </Badge>
-                        )}
-                      </div>
-                      <p className="text-[11px] text-muted-foreground mt-0.5 leading-snug">
-                        Connect to any local or cloud MQTT broker.
                       </p>
                     </div>
                   </button>
@@ -3632,12 +3536,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     </div>
                   </div>
                   <div>
-                    <div className="text-[10px] uppercase text-muted-foreground">Blacklisted</div>
-                    <div className="text-sm sm:text-base font-bold text-amber-400 mt-0.5">
-                      {photoStats?.blacklisted_count || 0}
-                    </div>
-                  </div>
-                  <div>
                     <div className="text-[10px] uppercase text-muted-foreground">Storage</div>
                     <div className="text-sm sm:text-base font-bold text-emerald-400 mt-0.5">
                       {photoStats?.total_size_human || "0 B"}
@@ -3654,22 +3552,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 {/* Photo Library Management Actions */}
                 <div className="flex flex-wrap items-center justify-between gap-2.5 pt-1">
                   <div className="text-xs text-muted-foreground">
-                    Reset blocked photos or remove custom uploads.
+                    Remove custom uploaded ship photos.
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      disabled={actionBusy || (photoStats?.blacklisted_count || 0) === 0}
-                      onClick={handleClearPhotoBlacklist}
-                      className="gap-1.5 text-xs h-9 shrink-0"
-                    >
-                      <RotateCcw className="h-3.5 w-3.5 text-amber-400" />
-                      <span>
-                        Clear Blacklist ({photoStats?.blacklisted_count || 0})
-                      </span>
-                    </Button>
-
                     <AlertDialog>
                       <AlertDialogTrigger asChild>
                         <Button

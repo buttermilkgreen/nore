@@ -21,6 +21,7 @@ data/
 .changes/
 AGENTS.md
 ARCHITECTURE.md
+SECURITY_GUIDE.md
 
 
 # Local HA reference folder (optional: remove this line if you want reference/ in the repo)

@@ -5,6 +5,8 @@ import {
   Anchor,
   TrendingUp,
   Ruler,
+  ArrowLeftRight,
+  Waves,
   Crosshair,
   Flag,
   Layers,
@@ -138,7 +140,9 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
     destination?: string | null,
     wasMoored?: boolean,
     mooredSeconds?: number | null,
-    totalTransits?: number | null
+    totalTransits?: number | null,
+    shipWidth?: number | null,
+    draught?: number | null
   ) => {
     const fallbackNow = new Date().toISOString();
     const recentMatch = recentTransits?.transits?.find((t) => t.mmsi === mmsi);
@@ -169,8 +173,8 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
       call_sign: recentMatch?.call_sign ?? null,
       imo_number: recentMatch?.imo_number ?? null,
       ship_length: length ?? recentMatch?.ship_length ?? null,
-      ship_width: recentMatch?.ship_width ?? null,
-      draught: recentMatch?.draught ?? null,
+      ship_width: shipWidth ?? recentMatch?.ship_width ?? null,
+      draught: draught ?? recentMatch?.draught ?? null,
       total_transits: totalTransits ?? recentMatch?.total_transits ?? 1,
       is_live: false,
       photo_urls:
@@ -188,6 +192,8 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
   const frequent = leaderboards?.most_frequent_vessels || [];
   const fastest = leaderboards?.fastest_transits || [];
   const longest = leaderboards?.longest_ships || [];
+  const widest = leaderboards?.widest_ships || [];
+  const deepestDraught = leaderboards?.deepest_draught_ships || [];
   const cpaList = leaderboards?.closest_cpa || leaderboards?.cpa_leaderboard || [];
   const timeInZone = leaderboards?.time_in_zone || leaderboards?.time_in_zone_leaderboard || [];
   const moored = leaderboards?.longest_moored_vessels || [];
@@ -199,6 +205,10 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
   const displayedFrequent = expandedCards["frequent"] ? frequent.slice(0, 10) : frequent.slice(0, 3);
   const displayedFastest = expandedCards["fastest"] ? fastest.slice(0, 10) : fastest.slice(0, 3);
   const displayedLongest = expandedCards["longest"] ? longest.slice(0, 10) : longest.slice(0, 3);
+  const displayedWidest = expandedCards["widest"] ? widest.slice(0, 10) : widest.slice(0, 3);
+  const displayedDeepestDraught = expandedCards["deepest_draught"]
+    ? deepestDraught.slice(0, 10)
+    : deepestDraught.slice(0, 3);
   const displayedCpa = expandedCards["cpa"] ? cpaList.slice(0, 10) : cpaList.slice(0, 3);
   const displayedTimeInZone = expandedCards["timeInZone"] ? timeInZone.slice(0, 10) : timeInZone.slice(0, 3);
   const displayedMoored = expandedCards["moored"] ? moored.slice(0, 10) : moored.slice(0, 3);
@@ -327,7 +337,7 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
                   <TableHead className="w-8 sm:w-9 px-1.5 sm:px-2 text-center">#</TableHead>
                   <TableHead className="px-2 sm:px-2.5">Vessel</TableHead>
                   <TableHead className="px-2 sm:px-2.5 text-right">Speed</TableHead>
-                  <TableHead className="px-2 sm:px-2.5 text-right hidden sm:table-cell">Distance</TableHead>
+                  <TableHead className="px-2 sm:px-2.5 text-right hidden sm:table-cell">Length</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -374,11 +384,11 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
                       <TableCell className="py-2 sm:py-2.5 px-2 sm:px-2.5 text-right font-mono text-xs font-bold text-amber-400 whitespace-nowrap">
                         <div>{Number(r.max_sog_knots).toFixed(1)} kn</div>
                         <div className="font-normal text-[10px] text-muted-foreground sm:hidden">
-                          {r.min_distance_km !== null ? `${Number(r.min_distance_km).toFixed(2)} km` : "—"}
+                          {r.ship_length ? `${r.ship_length} m` : "—"}
                         </div>
                       </TableCell>
                       <TableCell className="py-2 sm:py-2.5 px-2 sm:px-2.5 text-right font-mono text-xs text-muted-foreground hidden sm:table-cell whitespace-nowrap">
-                        {r.min_distance_km !== null ? `${Number(r.min_distance_km).toFixed(2)} km` : "—"}
+                        {r.ship_length ? `${r.ship_length} m` : "—"}
                       </TableCell>
                     </TableRow>
                   ))
@@ -390,12 +400,49 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
         </Card>
   );
 
-  const renderCardLongest = () => (
-    <Card key="longest" className="w-full min-w-0 max-w-full overflow-hidden">
+  interface DimensionRow {
+    id: number;
+    mmsi: number;
+    vessel_name: string;
+    vessel_type: string;
+    ship_length?: number | null;
+    ship_width?: number | null;
+    draught?: number | null;
+    destination?: string | null;
+    max_sog_knots: number | null;
+    min_distance_km: number | null;
+    duration_seconds: number;
+    start_time: string;
+    end_time: string;
+    total_transits?: number;
+  }
+
+  const renderDimensionCard = <T extends DimensionRow>({
+    cardKey,
+    title,
+    icon,
+    metricHeader,
+    emptyText,
+    accentClass,
+    rows,
+    displayedRows,
+    formatMetric,
+  }: {
+    cardKey: string;
+    title: string;
+    icon: React.ReactNode;
+    metricHeader: string;
+    emptyText: string;
+    accentClass: string;
+    rows: T[];
+    displayedRows: T[];
+    formatMetric: (row: T) => string;
+  }) => (
+    <Card key={cardKey} className="w-full min-w-0 max-w-full overflow-hidden">
           <CardHeader className="border-b border-border/60 py-3 px-4">
             <CardTitle className="flex items-center gap-2 text-sm font-semibold">
-              <Ruler className="h-4 w-4 text-purple-400" />
-              Longest Ships
+              {icon}
+              {title}
             </CardTitle>
           </CardHeader>
           <CardContent className="p-0">
@@ -404,19 +451,19 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
                 <TableRow>
                   <TableHead className="w-8 sm:w-9 px-1.5 sm:px-2 text-center">#</TableHead>
                   <TableHead className="px-2 sm:px-2.5">Vessel</TableHead>
-                  <TableHead className="px-2 sm:px-2.5 text-right">Length</TableHead>
+                  <TableHead className="px-2 sm:px-2.5 text-right">{metricHeader}</TableHead>
                   <TableHead className="px-2 sm:px-2.5 text-right hidden sm:table-cell">Speed</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {longest.length === 0 ? (
+                {rows.length === 0 ? (
                   <TableRow>
                     <TableCell colSpan={4} className="py-6 text-center text-xs text-muted-foreground">
-                      No ship length records yet.
+                      {emptyText}
                     </TableCell>
                   </TableRow>
                 ) : (
-                  displayedLongest.map((r, i) => (
+                  displayedRows.map((r, i) => (
                     <TableRow
                       key={r.id || `${r.mmsi}-${i}`}
                       className="cursor-pointer hover:bg-muted/40"
@@ -434,7 +481,9 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
                           r.destination,
                           false,
                           0,
-                          r.total_transits
+                          r.total_transits,
+                          r.ship_width,
+                          r.draught
                         )
                       }
                     >
@@ -449,8 +498,8 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
                           <span className="truncate">{formatVesselType(r.vessel_type)}</span>
                         </div>
                       </TableCell>
-                      <TableCell className="py-2 sm:py-2.5 px-2 sm:px-2.5 text-right font-mono text-xs font-bold text-purple-400 whitespace-nowrap">
-                        <div>{r.ship_length} m</div>
+                      <TableCell className={`py-2 sm:py-2.5 px-2 sm:px-2.5 text-right font-mono text-xs font-bold ${accentClass} whitespace-nowrap`}>
+                        <div>{formatMetric(r)}</div>
                         <div className="font-normal text-[10px] text-muted-foreground sm:hidden">
                           {r.max_sog_knots !== null ? `${Number(r.max_sog_knots).toFixed(1)} kn` : "—"}
                         </div>
@@ -464,9 +513,48 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
               </TableBody>
             </Table>
           </CardContent>
-          {renderShowMoreButton("longest", longest.length)}
+          {renderShowMoreButton(cardKey, rows.length)}
         </Card>
   );
+
+  const renderCardLongest = () =>
+    renderDimensionCard({
+      cardKey: "longest",
+      title: "Longest Ships",
+      icon: <Ruler className="h-4 w-4 text-purple-400" />,
+      metricHeader: "Length",
+      emptyText: "No ship length records yet.",
+      accentClass: "text-purple-400",
+      rows: longest,
+      displayedRows: displayedLongest,
+      formatMetric: (r) => `${r.ship_length} m`,
+    });
+
+  const renderCardWidest = () =>
+    renderDimensionCard({
+      cardKey: "widest",
+      title: "Widest Ships",
+      icon: <ArrowLeftRight className="h-4 w-4 text-violet-400" />,
+      metricHeader: "Width",
+      emptyText: "No ship width records yet.",
+      accentClass: "text-violet-400",
+      rows: widest,
+      displayedRows: displayedWidest,
+      formatMetric: (r) => `${r.ship_width} m`,
+    });
+
+  const renderCardDeepestDraught = () =>
+    renderDimensionCard({
+      cardKey: "deepest_draught",
+      title: "Deepest Draught",
+      icon: <Waves className="h-4 w-4 text-blue-400" />,
+      metricHeader: "Draught",
+      emptyText: "No draught records yet.",
+      accentClass: "text-blue-400",
+      rows: deepestDraught,
+      displayedRows: displayedDeepestDraught,
+      formatMetric: (r) => `${Number(r.draught).toFixed(1)} m`,
+    });
 
   const renderCardClosest = () => (
     <Card key="closest" className="w-full min-w-0 max-w-full overflow-hidden">
@@ -907,6 +995,10 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
         return renderCardFastest();
       case "longest":
         return renderCardLongest();
+      case "widest":
+        return renderCardWidest();
+      case "deepest_draught":
+        return renderCardDeepestDraught();
       case "closest":
         return renderCardClosest();
       case "time_in_zone":

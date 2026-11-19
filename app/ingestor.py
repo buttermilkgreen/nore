@@ -978,19 +978,42 @@ async def _probe_aiscatcher_http(host: str, port: int = 8100) -> dict[str, Any] 
 
 async def test_aiscatcher_connection(raw_url: str) -> dict[str, Any]:
     """Verify connectivity to a user-provided AIS-catcher Web UI URL."""
+    import ipaddress
+    import socket
     import urllib.parse
     import urllib.request
 
     url_str = (raw_url or "").strip().rstrip("/")
     if not url_str:
         return {"ok": False, "message": "Please enter an AIS-catcher Web UI URL (e.g. http://192.168.1.50:8100)."}
-    if not url_str.startswith(("http://", "https://")):
+    if "://" not in url_str:
         url_str = f"http://{url_str}"
 
     parsed = urllib.parse.urlparse(url_str)
+    if parsed.scheme not in ("http", "https"):
+        return {"ok": False, "message": "Only http:// and https:// URLs are supported."}
     host = parsed.hostname
     if not host:
         return {"ok": False, "message": f"Invalid URL: {raw_url}"}
+
+    # Block link-local / cloud metadata addresses (e.g. 169.254.169.254) and unspecified IPs
+    def _is_disallowed_ip(ip_str: str) -> bool:
+        try:
+            addr = ipaddress.ip_address(ip_str)
+            return addr.is_link_local or addr.is_unspecified or addr.is_multicast
+        except ValueError:
+            return False
+
+    if _is_disallowed_ip(host):
+        return {"ok": False, "message": f"Host {host} is not permitted for AIS-catcher probing."}
+    try:
+        resolved = await asyncio.to_thread(socket.getaddrinfo, host, None)
+        for entry in resolved:
+            ip_val = entry[4][0]
+            if _is_disallowed_ip(ip_val):
+                return {"ok": False, "message": f"Host {host} resolves to a restricted address."}
+    except Exception:
+        pass
 
     candidate_ports = [parsed.port] if parsed.port else [8100, 443 if parsed.scheme == "https" else 80]
 

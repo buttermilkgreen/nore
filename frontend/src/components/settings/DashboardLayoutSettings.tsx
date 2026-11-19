@@ -4,6 +4,8 @@ import {
   RotateCcw,
   Zap,
   Ruler,
+  ArrowLeftRight,
+  Waves,
   Crosshair,
   Clock,
   Anchor,
@@ -21,7 +23,7 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { apiUrl } from "@/lib/api";
+import { apiUrl, adminFetch } from "@/lib/api";
 import {
   DASHBOARD_TABLE_METADATA,
   getDefaultDashboardLayout,
@@ -63,6 +65,10 @@ const getTableIcon = (iconName: string, className = "h-4 w-4") => {
       return <Zap className={className} />;
     case "Ruler":
       return <Ruler className={className} />;
+    case "ArrowLeftRight":
+      return <ArrowLeftRight className={className} />;
+    case "Waves":
+      return <Waves className={className} />;
     case "Crosshair":
       return <Crosshair className={className} />;
     case "Clock":
@@ -124,7 +130,7 @@ export const DashboardLayoutSettings: React.FC<DashboardLayoutSettingsProps> = (
         window.clearTimeout(saveTimeoutRef.current);
       }
       try {
-        const res = await fetch(apiUrl("/api/settings"), {
+        const res = await adminFetch(apiUrl("/api/settings"), {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({

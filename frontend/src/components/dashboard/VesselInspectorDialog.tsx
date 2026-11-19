@@ -7,7 +7,7 @@ import {
   Clock,
   MapPin,
   Camera,
-  ThumbsDown,
+  Image as ImageIcon,
   RefreshCw,
   Upload,
   Trash2,
@@ -40,7 +40,7 @@ import {
   isVesselCurrentlyMoored,
   parseHeading,
 } from "@/lib/formatters";
-import { apiUrl, resolvePhotoUrl } from "@/lib/api";
+import { apiUrl, adminFetch, resolvePhotoUrl } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import type { LiveVessel } from "@/types/shipsy";
 
@@ -145,18 +145,18 @@ export const VesselInspectorDialog: React.FC<VesselInspectorDialogProps> = ({
   const hasValidPhoto =
     photoUrls.length > 0 && !failedPhotos[activePhotoIdx];
 
-  const handleBlacklistPhoto = async (e: React.MouseEvent) => {
+  const handleRestoreDefaultPhoto = async (e: React.MouseEvent) => {
     e.stopPropagation();
     if (photoActionBusy) return;
     setPhotoActionBusy(true);
     try {
-      const res = await fetch(
-        apiUrl(`/api/photos/${vessel.mmsi}/blacklist`),
+      const res = await adminFetch(
+        apiUrl(`/api/photos/${vessel.mmsi}/restore`),
         { method: "POST" }
       );
       const data = await res.json();
       if (!res.ok) {
-        toast.error(data.detail || "Failed to find alternative photo");
+        toast.error(data.detail || "Failed to restore default photo");
         return;
       }
       const nextUrls: string[] = (data.photo_urls || []).map(resolvePhotoUrl);
@@ -166,43 +166,10 @@ export const VesselInspectorDialog: React.FC<VesselInspectorDialogProps> = ({
       setShowPhotoActions(false);
       if (nextUrls.length > 0) {
         setCustomPhotoUrls(nextUrls);
-        toast.success("Loaded alternative ship photo.");
+        toast.success("Restored default vessel photo.");
       } else {
         setCustomPhotoUrls([]);
-        toast.info("No alternative photo found.");
-      }
-    } catch (err) {
-      toast.error(String(err));
-    } finally {
-      setPhotoActionBusy(false);
-    }
-  };
-
-  const handleRefreshPhoto = async (e: React.MouseEvent) => {
-    e.stopPropagation();
-    if (photoActionBusy) return;
-    setPhotoActionBusy(true);
-    try {
-      const res = await fetch(
-        apiUrl(`/api/photos/${vessel.mmsi}/refresh`),
-        { method: "POST" }
-      );
-      const data = await res.json();
-      if (!res.ok) {
-        toast.error(data.detail || "Failed to refresh photo");
-        return;
-      }
-      const nextUrls: string[] = (data.photo_urls || []).map(resolvePhotoUrl);
-      setActivePhotoIdx(0);
-      setFailedPhotos({});
-      setCacheBuster(Date.now());
-      setShowPhotoActions(false);
-      if (nextUrls.length > 0) {
-        setCustomPhotoUrls(nextUrls);
-        toast.success("Found vessel photo!");
-      } else {
-        setCustomPhotoUrls([]);
-        toast.info("No photo found for this vessel.");
+        toast.info("No default photo available for this vessel.");
       }
     } catch (err) {
       toast.error(String(err));
@@ -216,7 +183,7 @@ export const VesselInspectorDialog: React.FC<VesselInspectorDialogProps> = ({
     if (photoActionBusy) return;
     setPhotoActionBusy(true);
     try {
-      const res = await fetch(apiUrl(`/api/photos/${vessel.mmsi}`), {
+      const res = await adminFetch(apiUrl(`/api/photos/${vessel.mmsi}`), {
         method: "DELETE",
       });
       const data = await res.json();
@@ -252,7 +219,7 @@ export const VesselInspectorDialog: React.FC<VesselInspectorDialogProps> = ({
 
     setPhotoActionBusy(true);
     try {
-      const res = await fetch(apiUrl(`/api/photos/${vessel.mmsi}/upload`), {
+      const res = await adminFetch(apiUrl(`/api/photos/${vessel.mmsi}/upload`), {
         method: "POST",
         headers: {
           "Content-Type": file.type || "application/octet-stream",
@@ -372,7 +339,7 @@ export const VesselInspectorDialog: React.FC<VesselInspectorDialogProps> = ({
                 </div>
               )}
 
-              {/* Thumbs Down Overlay / 3-Icon Action Menu (Refresh, Upload, Bin) */}
+              {/* Photo Options Overlay / 2-Icon Action Menu (Upload, Delete) */}
               {!showPhotoActions ? (
                 <button
                   type="button"
@@ -381,14 +348,14 @@ export const VesselInspectorDialog: React.FC<VesselInspectorDialogProps> = ({
                     setShowPhotoActions(true);
                   }}
                   disabled={photoActionBusy}
-                  title="Photo options (replace, upload, or delete)"
+                  title="Photo options (upload or delete)"
                   aria-label="Photo options"
                   className="absolute bottom-3 right-3 z-10 flex h-8 w-8 items-center justify-center rounded-full border border-border/80 bg-background/85 text-muted-foreground shadow-md backdrop-blur-md transition-all hover:scale-105 hover:bg-accent hover:text-foreground focus:outline-none disabled:opacity-50"
                 >
                   {photoActionBusy ? (
                     <RefreshCw className="h-3.5 w-3.5 animate-spin text-sky-400" />
                   ) : (
-                    <ThumbsDown className="h-3.5 w-3.5" />
+                    <ImageIcon className="h-3.5 w-3.5" />
                   )}
                 </button>
               ) : (
@@ -396,20 +363,6 @@ export const VesselInspectorDialog: React.FC<VesselInspectorDialogProps> = ({
                   onClick={(e) => e.stopPropagation()}
                   className="absolute bottom-3 right-3 z-10 flex items-center gap-1 rounded-full border border-border/80 bg-background/90 p-1 shadow-lg backdrop-blur-md animate-in fade-in zoom-in-95 duration-150"
                 >
-                  <button
-                    type="button"
-                    onClick={handleBlacklistPhoto}
-                    disabled={photoActionBusy}
-                    title="Search for another photo automatically"
-                    aria-label="Search for another photo automatically"
-                    className="flex h-7 w-7 items-center justify-center rounded-full text-muted-foreground transition-all hover:scale-105 hover:bg-accent hover:text-sky-400 focus:outline-none disabled:opacity-50"
-                  >
-                    <RefreshCw
-                      className={`h-3.5 w-3.5 ${
-                        photoActionBusy ? "animate-spin text-sky-400" : ""
-                      }`}
-                    />
-                  </button>
                   <button
                     type="button"
                     onClick={handleUploadTrigger}
@@ -424,8 +377,8 @@ export const VesselInspectorDialog: React.FC<VesselInspectorDialogProps> = ({
                     type="button"
                     onClick={handleDeletePhotos}
                     disabled={photoActionBusy}
-                    title="Delete all photos & revert to placeholder"
-                    aria-label="Delete all photos & revert to placeholder"
+                    title="Delete photo & revert to placeholder"
+                    aria-label="Delete photo & revert to placeholder"
                     className="flex h-7 w-7 items-center justify-center rounded-full text-muted-foreground transition-all hover:scale-105 hover:bg-destructive hover:text-destructive-foreground focus:outline-none disabled:opacity-50"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
@@ -440,7 +393,7 @@ export const VesselInspectorDialog: React.FC<VesselInspectorDialogProps> = ({
                 MMSI {vessel.mmsi} • Telemetry View
               </span>
 
-              {/* Placeholder Overlay Actions: Refresh & Upload */}
+              {/* Placeholder Overlay Actions: Upload & Restore Default */}
               <div className="absolute bottom-3 right-3 z-10 flex items-center gap-1.5">
                 <button
                   type="button"
@@ -454,13 +407,13 @@ export const VesselInspectorDialog: React.FC<VesselInspectorDialogProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={handleRefreshPhoto}
+                  onClick={handleRestoreDefaultPhoto}
                   disabled={photoActionBusy}
-                  title="Retry photo search"
-                  aria-label="Retry photo search"
+                  title="Restore default photo"
+                  aria-label="Restore default photo"
                   className="flex h-8 w-8 items-center justify-center rounded-full border border-border/80 bg-background/85 text-muted-foreground shadow-md backdrop-blur-md transition-all hover:scale-105 hover:bg-accent hover:text-foreground focus:outline-none disabled:opacity-50"
                 >
-                  <RefreshCw
+                  <RotateCcw
                     className={`h-3.5 w-3.5 ${
                       photoActionBusy ? "animate-spin text-sky-400" : ""
                     }`}

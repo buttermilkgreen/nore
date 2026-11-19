@@ -93,3 +93,55 @@ export function wsUrl(endpoint: string = "/ws/live"): string {
       : `${base}${cleanEndpoint}`;
   return `${protocol}//${window.location.host}${targetPath}`;
 }
+
+const ADMIN_TOKEN_KEY = "shipsy_admin_token";
+
+export function getAdminToken(): string {
+  if (typeof window === "undefined") return "";
+  try {
+    return window.sessionStorage.getItem(ADMIN_TOKEN_KEY) || "";
+  } catch {
+    return "";
+  }
+}
+
+export function setAdminToken(token: string): void {
+  if (typeof window === "undefined") return;
+  try {
+    const clean = token.trim();
+    if (clean) {
+      window.sessionStorage.setItem(ADMIN_TOKEN_KEY, clean);
+    } else {
+      window.sessionStorage.removeItem(ADMIN_TOKEN_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function clearAdminToken(): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.sessionStorage.removeItem(ADMIN_TOKEN_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+export async function adminFetch(
+  input: RequestInfo | URL,
+  init?: RequestInit,
+  options?: { suppressAuthPrompt?: boolean }
+): Promise<Response> {
+  const token = getAdminToken();
+  const headers = new Headers(init?.headers || {});
+  if (token && !headers.has("Authorization")) {
+    headers.set("Authorization", `Bearer ${token}`);
+  }
+  const res = await fetch(input, { ...init, headers });
+  if (res.status === 401 && !options?.suppressAuthPrompt && typeof window !== "undefined") {
+    clearAdminToken();
+    window.dispatchEvent(new CustomEvent("shipsy_admin_auth_required"));
+  }
+  return res;
+}

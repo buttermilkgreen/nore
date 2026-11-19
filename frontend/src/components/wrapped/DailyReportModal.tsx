@@ -10,7 +10,7 @@ import {
   Ruler,
   Clock,
   RotateCcw,
-  ThumbsDown,
+  Image as ImageIcon,
   RefreshCw,
   Upload,
   Trash2,
@@ -30,7 +30,7 @@ import {
 } from "@/components/ui/dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { apiUrl, resolvePhotoUrl } from "@/lib/api";
+import { apiUrl, adminFetch, resolvePhotoUrl } from "@/lib/api";
 import {
   formatClock,
   formatClockUtc,
@@ -294,17 +294,20 @@ export const DailyReportModal: React.FC<DailyReportModalProps> = ({
     }
   }, [slideIdx, open]);
 
-  const handleBlacklistHeroPhoto = async (mmsi: number, e: React.MouseEvent) => {
+  const handleRestoreDefaultHeroPhoto = async (
+    mmsi: number,
+    e: React.MouseEvent
+  ) => {
     e.stopPropagation();
     if (photoActionBusy) return;
     setPhotoActionBusy(true);
     try {
-      const res = await fetch(apiUrl(`/api/photos/${mmsi}/blacklist`), {
+      const res = await adminFetch(apiUrl(`/api/photos/${mmsi}/restore`), {
         method: "POST",
       });
       const json = await res.json();
       if (!res.ok) {
-        toast.error(json.detail || "Failed to find alternative photo");
+        toast.error(json.detail || "Failed to restore default photo");
         return;
       }
       const nextUrls: string[] = json.photo_urls || [];
@@ -312,40 +315,10 @@ export const DailyReportModal: React.FC<DailyReportModalProps> = ({
       setShowPhotoActions(false);
       if (nextUrls.length > 0) {
         setFailedHeroMmsis((prev) => ({ ...prev, [mmsi]: false }));
-        toast.success("Loaded alternative ship photo.");
+        toast.success("Restored default vessel photo.");
       } else {
         setFailedHeroMmsis((prev) => ({ ...prev, [mmsi]: true }));
-        toast.info("No alternative photo found.");
-      }
-    } catch (err) {
-      toast.error(String(err));
-    } finally {
-      setPhotoActionBusy(false);
-    }
-  };
-
-  const handleRefreshHeroPhoto = async (mmsi: number, e: React.MouseEvent) => {
-    e.stopPropagation();
-    if (photoActionBusy) return;
-    setPhotoActionBusy(true);
-    try {
-      const res = await fetch(apiUrl(`/api/photos/${mmsi}/refresh`), {
-        method: "POST",
-      });
-      const json = await res.json();
-      if (!res.ok) {
-        toast.error(json.detail || "Failed to refresh photo");
-        return;
-      }
-      const nextUrls: string[] = json.photo_urls || [];
-      setCacheBusters((prev) => ({ ...prev, [mmsi]: Date.now() }));
-      setShowPhotoActions(false);
-      if (nextUrls.length > 0) {
-        setFailedHeroMmsis((prev) => ({ ...prev, [mmsi]: false }));
-        toast.success("Found vessel photo!");
-      } else {
-        setFailedHeroMmsis((prev) => ({ ...prev, [mmsi]: true }));
-        toast.info("No photo found for this vessel.");
+        toast.info("No default photo available for this vessel.");
       }
     } catch (err) {
       toast.error(String(err));
@@ -359,7 +332,7 @@ export const DailyReportModal: React.FC<DailyReportModalProps> = ({
     if (photoActionBusy) return;
     setPhotoActionBusy(true);
     try {
-      const res = await fetch(apiUrl(`/api/photos/${mmsi}`), {
+      const res = await adminFetch(apiUrl(`/api/photos/${mmsi}`), {
         method: "DELETE",
       });
       const json = await res.json();
@@ -395,7 +368,7 @@ export const DailyReportModal: React.FC<DailyReportModalProps> = ({
 
     setPhotoActionBusy(true);
     try {
-      const res = await fetch(apiUrl(`/api/photos/${targetMmsi}/upload`), {
+      const res = await adminFetch(apiUrl(`/api/photos/${targetMmsi}/upload`), {
         method: "POST",
         headers: {
           "Content-Type": file.type || "application/octet-stream",
@@ -870,7 +843,7 @@ export const DailyReportModal: React.FC<DailyReportModalProps> = ({
                       }}
                     />
 
-                    {/* Thumbs Down Overlay / 3-Icon Action Menu (Refresh, Upload, Bin) */}
+                    {/* Photo Options Overlay / 2-Icon Action Menu (Upload, Delete) */}
                     {!showPhotoActions ? (
                       <button
                         type="button"
@@ -879,14 +852,14 @@ export const DailyReportModal: React.FC<DailyReportModalProps> = ({
                           setShowPhotoActions(true);
                         }}
                         disabled={photoActionBusy}
-                        title="Photo options (replace, upload, or delete)"
+                        title="Photo options (upload or delete)"
                         aria-label="Photo options"
                         className="absolute bottom-3 right-3 z-10 flex h-8 w-8 items-center justify-center rounded-full border border-border/80 bg-background/85 text-muted-foreground shadow-md backdrop-blur-md transition-all hover:scale-105 hover:bg-accent hover:text-foreground focus:outline-none disabled:opacity-50"
                       >
                         {photoActionBusy ? (
                           <RefreshCw className="h-3.5 w-3.5 animate-spin text-sky-400" />
                         ) : (
-                          <ThumbsDown className="h-3.5 w-3.5" />
+                          <ImageIcon className="h-3.5 w-3.5" />
                         )}
                       </button>
                     ) : (
@@ -894,22 +867,6 @@ export const DailyReportModal: React.FC<DailyReportModalProps> = ({
                         onClick={(e) => e.stopPropagation()}
                         className="absolute bottom-3 right-3 z-10 flex items-center gap-1 rounded-full border border-border/80 bg-background/90 p-1 shadow-lg backdrop-blur-md animate-in fade-in zoom-in-95 duration-150"
                       >
-                        <button
-                          type="button"
-                          onClick={(e) =>
-                            handleBlacklistHeroPhoto(currentShip.mmsi, e)
-                          }
-                          disabled={photoActionBusy}
-                          title="Search for another photo automatically"
-                          aria-label="Search for another photo automatically"
-                          className="flex h-7 w-7 items-center justify-center rounded-full text-muted-foreground transition-all hover:scale-105 hover:bg-accent hover:text-sky-400 focus:outline-none disabled:opacity-50"
-                        >
-                          <RefreshCw
-                            className={`h-3.5 w-3.5 ${
-                              photoActionBusy ? "animate-spin text-sky-400" : ""
-                            }`}
-                          />
-                        </button>
                         <button
                           type="button"
                           onClick={(e) =>
@@ -928,8 +885,8 @@ export const DailyReportModal: React.FC<DailyReportModalProps> = ({
                             handleDeleteHeroPhotos(currentShip.mmsi, e)
                           }
                           disabled={photoActionBusy}
-                          title="Delete all photos & revert to placeholder"
-                          aria-label="Delete all photos & revert to placeholder"
+                          title="Delete photo & revert to placeholder"
+                          aria-label="Delete photo & revert to placeholder"
                           className="flex h-7 w-7 items-center justify-center rounded-full text-muted-foreground transition-all hover:scale-105 hover:bg-destructive hover:text-destructive-foreground focus:outline-none disabled:opacity-50"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
@@ -944,7 +901,7 @@ export const DailyReportModal: React.FC<DailyReportModalProps> = ({
                       MMSI {currentShip.mmsi} • Telemetry View
                     </span>
 
-                    {/* Placeholder Overlay Actions: Upload & Refresh */}
+                    {/* Placeholder Overlay Actions: Upload & Restore Default */}
                     <div className="absolute bottom-3 right-3 z-10 flex items-center gap-1.5">
                       <button
                         type="button"
@@ -961,14 +918,14 @@ export const DailyReportModal: React.FC<DailyReportModalProps> = ({
                       <button
                         type="button"
                         onClick={(e) =>
-                          handleRefreshHeroPhoto(currentShip.mmsi, e)
+                          handleRestoreDefaultHeroPhoto(currentShip.mmsi, e)
                         }
                         disabled={photoActionBusy}
-                        title="Retry photo search"
-                        aria-label="Retry photo search"
+                        title="Restore default photo"
+                        aria-label="Restore default photo"
                         className="flex h-8 w-8 items-center justify-center rounded-full border border-border/80 bg-background/85 text-muted-foreground shadow-md backdrop-blur-md transition-all hover:scale-105 hover:bg-accent hover:text-foreground focus:outline-none disabled:opacity-50"
                       >
-                        <RefreshCw
+                        <RotateCcw
                           className={`h-3.5 w-3.5 ${
                             photoActionBusy ? "animate-spin text-sky-400" : ""
                           }`}

@@ -48,6 +48,11 @@ services:
       ENABLE_DEBUG: ${ENABLE_DEBUG:-false}
       ENABLE_WRAPPED: ${ENABLE_WRAPPED:-true}
 
+      # Optional Security & Access Control (leave blank for open LAN access)
+      ADMIN_TOKEN: ${ADMIN_TOKEN:-}
+      INGEST_TOKEN: ${INGEST_TOKEN:-}
+      CORS_ORIGINS: ${CORS_ORIGINS:-}
+
 volumes:
   shipsy_data:
     name: shipsy_data

@@ -4,7 +4,7 @@
 FROM node:20-alpine AS frontend-builder
 WORKDIR /build
 COPY frontend/package*.json ./
-RUN npm install
+RUN npm ci
 COPY frontend/ ./
 RUN npm run build
 
@@ -26,7 +26,7 @@ RUN groupadd --gid 1000 shipsy \
     && useradd --uid 1000 --gid shipsy --shell /bin/sh --create-home shipsy \
     && mkdir -p /data \
     && chown -R shipsy:shipsy /data /app \
-    && chmod 777 /data
+    && chmod 750 /data
 
 COPY requirements.txt .
 RUN pip install --upgrade pip \

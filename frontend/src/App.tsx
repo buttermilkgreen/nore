@@ -6,6 +6,7 @@ import { LiveVesselsPanel } from "@/components/dashboard/LiveVesselsPanel";
 import { LeaderboardsGrid } from "@/components/dashboard/LeaderboardsGrid";
 import { RecentTransitsPanel } from "@/components/dashboard/RecentTransitsPanel";
 import { VesselInspectorDialog } from "@/components/dashboard/VesselInspectorDialog";
+import { AdminAuthDialog } from "@/components/settings/AdminAuthDialog";
 
 const DailyReportModal = React.lazy(() =>
   import("@/components/wrapped/DailyReportModal").then((m) => ({
@@ -25,7 +26,7 @@ const SettingsView = React.lazy(() =>
 import { useDashboardData } from "@/hooks/use-dashboard-data";
 import { useTheme } from "@/hooks/use-theme";
 import { setActiveTimezone, setRelativeHeadingConfig } from "@/lib/formatters";
-import { getBasePath, apiUrl, resolvePhotoUrl } from "@/lib/api";
+import { getBasePath, apiUrl, adminFetch, resolvePhotoUrl } from "@/lib/api";
 import {
   loadInitialDashboardLayout,
   parseDashboardLayout,
@@ -63,6 +64,7 @@ export function App() {
   const [wrappedSimulate, setWrappedSimulate] = useState(false);
   const [inspectedVessel, setInspectedVessel] = useState<LiveVessel | null>(null);
   const [requestedSettingsSection, setRequestedSettingsSection] = useState<string | null>(null);
+  const [adminAuthOpen, setAdminAuthOpen] = useState(false);
   const [dashboardLayout, setDashboardLayout] = useState<DashboardTableConfig[]>(() => {
     return loadInitialDashboardLayout();
   });
@@ -335,6 +337,30 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    const onAuthRequired = () => setAdminAuthOpen(true);
+    window.addEventListener("shipsy_admin_auth_required", onAuthRequired);
+    return () => {
+      window.removeEventListener("shipsy_admin_auth_required", onAuthRequired);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (activeView !== "settings") return;
+    let cancelled = false;
+    adminFetch(apiUrl("/api/auth/status"), undefined, { suppressAuthPrompt: true })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!cancelled && data?.auth_required && !data?.authenticated) {
+          setAdminAuthOpen(true);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [activeView]);
+
+  useEffect(() => {
     const tz =
       settingsData?.config?.timezone ||
       (settingsData?.ui_settings?.timezone as string) ||
@@ -439,6 +465,15 @@ export function App() {
           }}
         />
       </Suspense>
+
+      <AdminAuthDialog
+        open={adminAuthOpen}
+        onOpenChange={setAdminAuthOpen}
+        onAuthenticated={() => {
+          toast.success("Admin access unlocked");
+          refreshSettings();
+        }}
+      />
     </div>
   );
 }

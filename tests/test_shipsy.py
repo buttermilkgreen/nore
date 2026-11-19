@@ -1196,6 +1196,105 @@ class TestShipsyCore(unittest.IsolatedAsyncioTestCase):
             finally:
                 await db.close()
 
+    async def test_leaderboard_widest_and_deepest_draught_ships(self) -> None:
+        """Verify leaderboards for widest ships and deepest draught ships."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_file = Path(tmpdir) / "lb_dim_test.db"
+            db = Database(str(db_file))
+            await db.connect()
+            try:
+                # Ship A (mmsi 100): 2 transits with different widths/draughts
+                await db.insert_transit({
+                    "mmsi": 100,
+                    "vessel_name": "WIDE CARGO",
+                    "vessel_type": "Cargo Ship",
+                    "ship_length": 300,
+                    "ship_width": 45,
+                    "draught": 11.2,
+                    "max_sog_knots": 14.0,
+                    "min_distance_km": 1.2,
+                    "start_time": "2026-10-18T10:00:00Z",
+                    "end_time": "2026-10-18T10:30:00Z",
+                    "duration_seconds": 1800,
+                })
+                await db.insert_transit({
+                    "mmsi": 100,
+                    "vessel_name": "WIDE CARGO",
+                    "vessel_type": "Cargo Ship",
+                    "ship_length": 300,
+                    "ship_width": 48,
+                    "draught": 13.8,
+                    "max_sog_knots": 15.0,
+                    "min_distance_km": 0.8,
+                    "start_time": "2026-10-18T12:00:00Z",
+                    "end_time": "2026-10-18T12:30:00Z",
+                    "duration_seconds": 1800,
+                })
+                # Ship B (mmsi 200): wider than A, shallower draught
+                await db.insert_transit({
+                    "mmsi": 200,
+                    "vessel_name": "BEAMY BARGE",
+                    "vessel_type": "Cargo Ship",
+                    "ship_length": 220,
+                    "ship_width": 58,
+                    "draught": 8.5,
+                    "max_sog_knots": 10.0,
+                    "min_distance_km": 1.5,
+                    "start_time": "2026-10-18T11:00:00Z",
+                    "end_time": "2026-10-18T11:40:00Z",
+                    "duration_seconds": 2400,
+                })
+                # Ship C (mmsi 300): deepest draught, narrower width
+                await db.insert_transit({
+                    "mmsi": 300,
+                    "vessel_name": "DEEP TANKER",
+                    "vessel_type": "Tanker",
+                    "ship_length": 280,
+                    "ship_width": 42,
+                    "draught": 16.4,
+                    "max_sog_knots": 13.5,
+                    "min_distance_km": 2.0,
+                    "start_time": "2026-10-18T13:00:00Z",
+                    "end_time": "2026-10-18T13:30:00Z",
+                    "duration_seconds": 1800,
+                })
+                # Ship D (mmsi 400): zero/null width and draught -> excluded
+                await db.insert_transit({
+                    "mmsi": 400,
+                    "vessel_name": "SMALL TUG",
+                    "vessel_type": "Tug",
+                    "ship_length": 30,
+                    "ship_width": 0,
+                    "draught": None,
+                    "max_sog_knots": 9.0,
+                    "min_distance_km": 0.5,
+                    "start_time": "2026-10-18T14:00:00Z",
+                    "end_time": "2026-10-18T14:20:00Z",
+                    "duration_seconds": 1200,
+                })
+
+                lb = await db.get_leaderboards(limit=10)
+
+                widest = lb["widest_ships"]
+                self.assertEqual(len(widest), 3)
+                self.assertEqual(widest[0]["mmsi"], 200)
+                self.assertEqual(widest[0]["ship_width"], 58)
+                self.assertEqual(widest[1]["mmsi"], 100)
+                self.assertEqual(widest[1]["ship_width"], 48)
+                self.assertEqual(widest[2]["mmsi"], 300)
+                self.assertEqual(widest[2]["ship_width"], 42)
+
+                deepest = lb["deepest_draught_ships"]
+                self.assertEqual(len(deepest), 3)
+                self.assertEqual(deepest[0]["mmsi"], 300)
+                self.assertAlmostEqual(deepest[0]["draught"], 16.4)
+                self.assertEqual(deepest[1]["mmsi"], 100)
+                self.assertAlmostEqual(deepest[1]["draught"], 13.8)
+                self.assertEqual(deepest[2]["mmsi"], 200)
+                self.assertAlmostEqual(deepest[2]["draught"], 8.5)
+            finally:
+                await db.close()
+
     async def test_leaderboard_longest_moored_combined_running_total(self) -> None:
         """Verify longest moored leaderboard combines moored time as running total and deduplicates by vessel."""
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -2117,10 +2216,10 @@ class TestShipsyCore(unittest.IsolatedAsyncioTestCase):
                 if db._conn:
                     await db.close()
 
-    async def test_photo_blacklist_replace_and_clear_lifecycle(self) -> None:
-        """Verify thumbs-down blacklists the current photo, loads alternatives, falls back to empty, and restores after clear."""
+    async def test_photo_delete_and_restore_lifecycle(self) -> None:
+        """Verify deleting reverts to placeholder and restore_default_photo restores the default photo."""
         with tempfile.TemporaryDirectory() as tmpdir:
-            db_path = str(Path(tmpdir) / "test_photo_bl.db")
+            db_path = str(Path(tmpdir) / "test_photo_restore.db")
             photos_dir = str(Path(tmpdir) / "photos")
             db = Database(db_path)
             await db.connect()
@@ -2145,72 +2244,13 @@ class TestShipsyCore(unittest.IsolatedAsyncioTestCase):
                 bytes_1 = file_1.read_bytes()  # type: ignore[union-attr]
                 self.assertIn(b"CAM 01", bytes_1)
 
-                # 2. Reject #1 -> blacklists Angle 1 and automatically fetches Angle 2
-                urls_2 = await pm.reject_and_replace_photo(
-                    mmsi=mmsi,
-                    imo_number="9460887",
-                    vessel_name="SEVERN SPIRIT",
-                    vessel_type="Passenger Ship",
-                    ship_length=213,
-                    allow_network=False,
-                    is_debug=True,
-                )
-                self.assertEqual(len(urls_2), 1)
-                self.assertEqual(await db.get_blacklisted_photos_count(), 1)
-                file_2 = pm.find_photo_file(mmsi, 1, is_debug=True)
-                self.assertIsNotNone(file_2)
-                bytes_2 = file_2.read_bytes()  # type: ignore[union-attr]
-                self.assertIn(b"CAM 02", bytes_2)
-
-                # 3. Reject #2 -> blacklists Angle 2 and automatically fetches Angle 3
-                urls_3 = await pm.reject_and_replace_photo(
-                    mmsi=mmsi,
-                    imo_number="9460887",
-                    vessel_name="SEVERN SPIRIT",
-                    vessel_type="Passenger Ship",
-                    ship_length=213,
-                    allow_network=False,
-                    is_debug=True,
-                )
-                self.assertEqual(len(urls_3), 1)
-                self.assertEqual(await db.get_blacklisted_photos_count(), 2)
-                file_3 = pm.find_photo_file(mmsi, 1, is_debug=True)
-                self.assertIsNotNone(file_3)
-                bytes_3 = file_3.read_bytes()  # type: ignore[union-attr]
-                self.assertIn(b"CAM 03", bytes_3)
-
-                # 4. Reject #3 -> all 3 candidates are now blacklisted -> returns empty list (placeholder state)
-                urls_none = await pm.reject_and_replace_photo(
-                    mmsi=mmsi,
-                    imo_number="9460887",
-                    vessel_name="SEVERN SPIRIT",
-                    vessel_type="Passenger Ship",
-                    ship_length=213,
-                    allow_network=False,
-                    is_debug=True,
-                )
+                # 2. Delete photo -> reverts to placeholder
+                urls_none = await pm.delete_vessel_photos(mmsi)
                 self.assertEqual(urls_none, [])
-                self.assertEqual(await db.get_blacklisted_photos_count(), 3)
                 self.assertIsNone(pm.find_photo_file(mmsi, 1, is_debug=True))
 
-                # 5. Refresh while still blacklisted -> still returns empty list
-                urls_still_none = await pm.refresh_vessel_photo(
-                    mmsi=mmsi,
-                    imo_number="9460887",
-                    vessel_name="SEVERN SPIRIT",
-                    vessel_type="Passenger Ship",
-                    ship_length=213,
-                    allow_network=False,
-                    is_debug=True,
-                )
-                self.assertEqual(urls_still_none, [])
-
-                # 6. Clear blacklist and refresh -> Angle 1 photo is restored!
-                cleared = await pm.clear_blacklist()
-                self.assertEqual(cleared, 3)
-                self.assertEqual(await db.get_blacklisted_photos_count(), 0)
-
-                urls_restored = await pm.refresh_vessel_photo(
+                # 3. Restore default photo -> clears deleted marker and restores Angle 1
+                urls_restored = await pm.restore_default_photo(
                     mmsi=mmsi,
                     imo_number="9460887",
                     vessel_name="SEVERN SPIRIT",
@@ -4133,6 +4173,129 @@ class TestShipsyCore(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(cfg.mqtt_tls)
             finally:
                 await db.close()
+
+
+class SecurityAndAccessControlTests(unittest.IsolatedAsyncioTestCase):
+    """Verify opt-in ADMIN_TOKEN, INGEST_TOKEN, and SSRF guards without breaking open mode."""
+
+    async def test_open_mode_allows_all_routes_without_tokens(self) -> None:
+        import httpx
+        from app.main import create_app
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cfg = Settings(
+                db_path=str(Path(tmpdir) / "shipsy.db"),
+                ingest_mode="NONE",
+                mqtt_host="disabled",
+            )
+            app = create_app(custom_settings=cfg, photos_dir=str(Path(tmpdir) / "photos"))
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app),
+                base_url="http://test",
+            ) as client:
+                await app.router.startup()
+                try:
+                    auth_res = await client.get("/api/auth/status")
+                    self.assertEqual(auth_res.status_code, 200)
+                    self.assertFalse(auth_res.json()["auth_required"])
+                    self.assertTrue(auth_res.json()["authenticated"])
+
+                    settings_res = await client.get("/api/settings")
+                    self.assertEqual(settings_res.status_code, 200)
+
+                    ingest_res = await client.post("/api/ingest", json={})
+                    self.assertEqual(ingest_res.status_code, 200)
+                finally:
+                    await app.router.shutdown()
+
+    async def test_protected_mode_gates_admin_and_ingest_routes(self) -> None:
+        import httpx
+        from app.main import create_app
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cfg = Settings(
+                db_path=str(Path(tmpdir) / "shipsy.db"),
+                ingest_mode="NONE",
+                mqtt_host="disabled",
+                admin_token="super-secret-admin",
+                ingest_token="super-secret-ingest",
+            )
+            app = create_app(custom_settings=cfg, photos_dir=str(Path(tmpdir) / "photos"))
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app),
+                base_url="http://test",
+            ) as client:
+                await app.router.startup()
+                try:
+                    # Public endpoints remain accessible
+                    health_res = await client.get("/api/health")
+                    self.assertEqual(health_res.status_code, 200)
+                    self.assertEqual(health_res.json()["database"], "ok")
+                    self.assertEqual((await client.get("/api/live")).status_code, 200)
+                    self.assertEqual((await client.get("/api/ui-settings")).status_code, 200)
+                    self.assertEqual((await client.get("/api/ha/state")).status_code, 200)
+
+                    auth_res = await client.get("/api/auth/status")
+                    self.assertTrue(auth_res.json()["auth_required"])
+                    self.assertFalse(auth_res.json()["authenticated"])
+
+                    # Admin endpoints reject missing/wrong token
+                    self.assertEqual((await client.get("/api/settings")).status_code, 401)
+                    self.assertEqual(
+                        (await client.post("/api/system/purge")).status_code,
+                        401,
+                    )
+                    self.assertEqual(
+                        (
+                            await client.get(
+                                "/api/settings",
+                                headers={"Authorization": "Bearer wrong-token"},
+                            )
+                        ).status_code,
+                        401,
+                    )
+
+                    # Admin endpoints succeed with valid Bearer token
+                    ok_res = await client.get(
+                        "/api/settings",
+                        headers={"Authorization": "Bearer super-secret-admin"},
+                    )
+                    self.assertEqual(ok_res.status_code, 200)
+
+                    # Ingest endpoint enforces INGEST_TOKEN
+                    self.assertEqual((await client.post("/api/ingest", json={})).status_code, 401)
+                    self.assertEqual(
+                        (
+                            await client.post(
+                                "/api/ingest?token=super-secret-ingest",
+                                json={},
+                            )
+                        ).status_code,
+                        200,
+                    )
+                    self.assertEqual(
+                        (
+                            await client.post(
+                                "/api/ingest",
+                                headers={"X-Ingest-Token": "super-secret-ingest"},
+                                json={},
+                            )
+                        ).status_code,
+                        200,
+                    )
+                finally:
+                    await app.router.shutdown()
+
+    async def test_ssrf_guard_blocks_metadata_and_non_http_schemes(self) -> None:
+        from app.ingestor import test_aiscatcher_connection
+
+        res_scheme = await test_aiscatcher_connection("file:///etc/passwd")
+        self.assertFalse(res_scheme["ok"])
+        self.assertIn("http://", res_scheme["message"])
+
+        res_meta = await test_aiscatcher_connection("http://169.254.169.254/latest/meta-data/")
+        self.assertFalse(res_meta["ok"])
+        self.assertIn("not permitted", res_meta["message"])
 
 
 if __name__ == "__main__":

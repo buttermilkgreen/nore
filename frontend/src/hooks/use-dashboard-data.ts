@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback } from "react";
 import { toast } from "sonner";
 import { useLiveWebSocket } from "@/hooks/use-live-ws";
-import { apiUrl } from "@/lib/api";
+import { apiUrl, adminFetch } from "@/lib/api";
 import type {
   LiveSnapshot,
   LiveVessel,
@@ -68,10 +68,20 @@ export function useDashboardData() {
 
   const fetchSettings = useCallback(async () => {
     try {
-      const res = await fetch(apiUrl("/api/settings"));
+      const res = await adminFetch(apiUrl("/api/settings"), undefined, {
+        suppressAuthPrompt: true,
+      });
       if (res.ok) {
         const data = (await res.json()) as SettingsResponse;
         setSettingsData(data);
+        return;
+      }
+      if (res.status === 401) {
+        const uiRes = await fetch(apiUrl("/api/ui-settings"));
+        if (uiRes.ok) {
+          const uiData = (await uiRes.json()) as SettingsResponse;
+          setSettingsData(uiData);
+        }
       }
     } catch (err) {
       console.error("Error fetching settings:", err);

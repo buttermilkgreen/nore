@@ -88,16 +88,6 @@ CREATE TABLE IF NOT EXISTS vessel_photos (
     created_at TEXT NOT NULL,
     PRIMARY KEY (mmsi, photo_index)
 );
-
-CREATE TABLE IF NOT EXISTS blacklisted_photos (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    mmsi INTEGER NOT NULL,
-    image_hash TEXT NOT NULL UNIQUE,
-    source_url TEXT,
-    created_at TEXT NOT NULL
-);
-
-CREATE INDEX IF NOT EXISTS idx_blacklisted_photos_mmsi ON blacklisted_photos(mmsi);
 """
 
 
@@ -256,6 +246,17 @@ class Database:
         if self._conn is not None:
             await self._conn.close()
             self._conn = None
+
+    async def ping(self) -> bool:
+        """Verify SQLite responsiveness with a lightweight SELECT 1 query."""
+        if self._conn is None:
+            return False
+        try:
+            async with self._conn.execute("SELECT 1") as cursor:
+                row = await cursor.fetchone()
+                return bool(row and row[0] == 1)
+        except Exception:  # noqa: BLE001
+            return False
 
     @property
     def conn(self) -> Any:
@@ -990,10 +991,85 @@ class Database:
             },
         }
 
+    async def _get_dimension_leaderboard(
+        self, column: str, limit: int
+    ) -> list[dict[str, Any]]:
+        """Return deduplicated top vessels ranked by a positive dimension column."""
+        if column not in {"ship_length", "ship_width", "draught"}:
+            raise ValueError(f"Unsupported dimension leaderboard column: {column}")
+
+        cur = await self.conn.execute(
+            f"""
+            WITH ranked_vessels AS (
+                SELECT
+                    id,
+                    mmsi,
+                    COALESCE(
+                        NULLIF(vessel_name, 'Unknown Ship Name'),
+                        (
+                            SELECT t2.vessel_name FROM transits t2
+                            WHERE t2.mmsi = transits.mmsi
+                              AND t2.vessel_name IS NOT NULL
+                              AND t2.vessel_name != 'Unknown Ship Name'
+                            ORDER BY t2.end_time DESC LIMIT 1
+                        ),
+                        'Unknown Vessel'
+                    ) AS vessel_name,
+                    COALESCE(
+                        NULLIF(vessel_type, 'Unknown'),
+                        (
+                            SELECT t2.vessel_type FROM transits t2
+                            WHERE t2.mmsi = transits.mmsi
+                              AND t2.vessel_type IS NOT NULL
+                              AND t2.vessel_type != 'Unknown'
+                            ORDER BY t2.end_time DESC LIMIT 1
+                        ),
+                        'Unknown'
+                    ) AS vessel_type,
+                    ship_length,
+                    ship_width,
+                    draught,
+                    destination,
+                    max_sog_knots,
+                    min_distance_km,
+                    duration_seconds,
+                    start_time,
+                    end_time,
+                    ROW_NUMBER() OVER (
+                        PARTITION BY mmsi
+                        ORDER BY {column} DESC, end_time DESC
+                    ) AS rn
+                FROM transits
+                WHERE {column} IS NOT NULL AND {column} > 0
+            )
+            SELECT
+                id,
+                mmsi,
+                vessel_name,
+                vessel_type,
+                ship_length,
+                ship_width,
+                draught,
+                destination,
+                max_sog_knots,
+                min_distance_km,
+                duration_seconds,
+                start_time,
+                end_time,
+                (SELECT COUNT(*) FROM transits t2 WHERE t2.mmsi = ranked_vessels.mmsi) AS total_transits
+            FROM ranked_vessels
+            WHERE rn = 1
+            ORDER BY {column} DESC, end_time DESC
+            LIMIT ?
+            """,
+            (limit,),
+        )
+        return [dict(r) for r in await cur.fetchall()]
+
     async def get_leaderboards(
         self, limit: int = 10, current_live_count: int = 0
     ) -> dict[str, Any]:
-        """Return historical leaderboards for most frequent, fastest, longest moored, longest ships, closest CPA, time in zone, and peak concurrency."""
+        """Return historical leaderboards for most frequent, fastest, longest moored, longest/widest/deepest draught ships, closest CPA, time in zone, and peak concurrency."""
         freq_cur = await self.conn.execute(
             """
             SELECT
@@ -1094,69 +1170,9 @@ class Database:
         )
         longest_moored = [dict(r) for r in await moored_cur.fetchall()]
 
-        longest_cur = await self.conn.execute(
-            """
-            WITH ranked_longest AS (
-                SELECT
-                    id,
-                    mmsi,
-                    COALESCE(
-                        NULLIF(vessel_name, 'Unknown Ship Name'),
-                        (
-                            SELECT t2.vessel_name FROM transits t2
-                            WHERE t2.mmsi = transits.mmsi
-                              AND t2.vessel_name IS NOT NULL
-                              AND t2.vessel_name != 'Unknown Ship Name'
-                            ORDER BY t2.end_time DESC LIMIT 1
-                        ),
-                        'Unknown Vessel'
-                    ) AS vessel_name,
-                    COALESCE(
-                        NULLIF(vessel_type, 'Unknown'),
-                        (
-                            SELECT t2.vessel_type FROM transits t2
-                            WHERE t2.mmsi = transits.mmsi
-                              AND t2.vessel_type IS NOT NULL
-                              AND t2.vessel_type != 'Unknown'
-                            ORDER BY t2.end_time DESC LIMIT 1
-                        ),
-                        'Unknown'
-                    ) AS vessel_type,
-                    ship_length,
-                    destination,
-                    max_sog_knots,
-                    min_distance_km,
-                    duration_seconds,
-                    start_time,
-                    end_time,
-                    ROW_NUMBER() OVER (
-                        PARTITION BY mmsi
-                        ORDER BY ship_length DESC, end_time DESC
-                    ) AS rn
-                FROM transits
-                WHERE ship_length IS NOT NULL AND ship_length > 0
-            )
-            SELECT
-                id,
-                mmsi,
-                vessel_name,
-                vessel_type,
-                ship_length,
-                destination,
-                max_sog_knots,
-                min_distance_km,
-                duration_seconds,
-                start_time,
-                end_time,
-                (SELECT COUNT(*) FROM transits t2 WHERE t2.mmsi = ranked_longest.mmsi) AS total_transits
-            FROM ranked_longest
-            WHERE rn = 1
-            ORDER BY ship_length DESC, end_time DESC
-            LIMIT ?
-            """,
-            (limit,),
-        )
-        longest_ships = [dict(r) for r in await longest_cur.fetchall()]
+        longest_ships = await self._get_dimension_leaderboard("ship_length", limit)
+        widest_ships = await self._get_dimension_leaderboard("ship_width", limit)
+        deepest_draught_ships = await self._get_dimension_leaderboard("draught", limit)
 
         cpa_cur = await self.conn.execute(
             """
@@ -1495,6 +1511,8 @@ class Database:
             "fastest_transits": fastest_transits,
             "longest_moored_vessels": longest_moored,
             "longest_ships": longest_ships,
+            "widest_ships": widest_ships,
+            "deepest_draught_ships": deepest_draught_ships,
             "closest_cpa": closest_cpa,
             "cpa_leaderboard": closest_cpa,
             "time_in_zone": time_in_zone,
@@ -1697,59 +1715,6 @@ class Database:
                 return count
         except Exception:  # noqa: BLE001
             return 0
-
-    async def add_blacklisted_photo(
-        self, mmsi: int, image_hash: str, source_url: str | None = None
-    ) -> None:
-        """Add a rejected vessel photo hash (and optional source URL) to the persistent blacklist."""
-        now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        async with self._write_lock:
-            await self.conn.execute(
-                """
-                INSERT INTO blacklisted_photos (mmsi, image_hash, source_url, created_at)
-                VALUES (?, ?, ?, ?)
-                ON CONFLICT(image_hash) DO UPDATE SET
-                    mmsi = excluded.mmsi,
-                    source_url = COALESCE(excluded.source_url, blacklisted_photos.source_url),
-                    created_at = excluded.created_at
-                """,
-                (int(mmsi), str(image_hash), source_url, now_iso),
-            )
-            await self.conn.commit()
-
-    async def get_blacklisted_photos(self) -> tuple[set[str], set[str]]:
-        """Return (blacklisted_hashes, blacklisted_urls) across all blacklisted ship photos."""
-        cur = await self.conn.execute(
-            "SELECT image_hash, source_url FROM blacklisted_photos;"
-        )
-        rows = await cur.fetchall()
-        hashes: set[str] = set()
-        urls: set[str] = set()
-        for r in rows:
-            if r["image_hash"]:
-                hashes.add(str(r["image_hash"]))
-            if r["source_url"]:
-                urls.add(str(r["source_url"]))
-        return hashes, urls
-
-    async def get_blacklisted_photos_count(self) -> int:
-        """Return total number of blacklisted ship photos."""
-        try:
-            cur = await self.conn.execute(
-                "SELECT COUNT(*) AS count FROM blacklisted_photos;"
-            )
-            row = await cur.fetchone()
-            return int(row["count"] or 0) if row else 0
-        except Exception:  # noqa: BLE001
-            return 0
-
-    async def clear_blacklisted_photos(self) -> int:
-        """Clear all entries from blacklisted_photos and return the number of rows removed."""
-        async with self._write_lock:
-            count = await self.get_blacklisted_photos_count()
-            await self.conn.execute("DELETE FROM blacklisted_photos;")
-            await self.conn.commit()
-            return count
 
     async def get_system_settings(self) -> dict[str, Any]:
         """Return persistent system and geofencing configuration from app_settings."""
@@ -2638,18 +2603,17 @@ class Database:
         )
 
     async def purge_all(self) -> None:
-        """Delete all historical transits, concurrency peaks, and blacklisted photos from SQLite."""
+        """Delete all historical transits and concurrency peaks from SQLite."""
         async with self._write_lock:
             await self.conn.execute("DELETE FROM transits;")
             await self.conn.execute("DELETE FROM hourly_concurrency;")
-            await self.conn.execute("DELETE FROM blacklisted_photos;")
             try:
                 await self.conn.execute(
-                    "DELETE FROM sqlite_sequence WHERE name IN ('transits', 'blacklisted_photos');"
+                    "DELETE FROM sqlite_sequence WHERE name IN ('transits');"
                 )
             except Exception:  # noqa: BLE001
                 pass
             await self.conn.commit()
-        _LOGGER.warning("🧹 Purged all ship records and photo blacklists from SQLite database.")
+        _LOGGER.warning("🧹 Purged all ship records from SQLite database.")
 
 

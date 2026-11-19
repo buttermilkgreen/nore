@@ -61,20 +61,8 @@ def _nominatim_search_sync(query: str, limit: int = 5, timeout: float = 6.0) -> 
             raw_data = resp.read().decode("utf-8", errors="replace")
             parsed = json.loads(raw_data)
     except urllib.error.URLError as err:
-        if "CERTIFICATE_VERIFY_FAILED" in str(err):
-            try:
-                unverified_ctx = ssl._create_unverified_context()
-                with urllib.request.urlopen(req, timeout=timeout, context=unverified_ctx) as resp:
-                    if resp.status != 200:
-                        return []
-                    raw_data = resp.read().decode("utf-8", errors="replace")
-                    parsed = json.loads(raw_data)
-            except Exception as unv_err:
-                _LOGGER.warning("Unverified SSL Nominatim request failed: %s", unv_err)
-                return []
-        else:
-            _LOGGER.warning("Nominatim request error for '%s': %s", query, err)
-            return []
+        _LOGGER.warning("Nominatim request error for '%s': %s", query, err)
+        return []
     except Exception as exc:
         _LOGGER.warning("Unexpected error during geocoding lookup for '%s': %s", query, exc)
         return []
