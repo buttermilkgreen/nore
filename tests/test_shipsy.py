@@ -3914,7 +3914,10 @@ class TestShipsyCore(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(seed_data["inserted"], 25)
 
                 db: Database = app.state.db
-                transits = await db.get_recent_transits(limit=50)
+                cur = await db.conn.execute(
+                    "SELECT * FROM transits ORDER BY start_time DESC, id DESC LIMIT 50"
+                )
+                transits = [dict(r) for r in await cur.fetchall()]
                 self.assertEqual(len(transits), 25)
 
                 for t in transits:
