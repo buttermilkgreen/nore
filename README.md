@@ -1,6 +1,5 @@
 # Note: This is in early preview. V1 to be released before the end of 2026. 
 
-
 # 🚢 Shipsy — Lightweight AIS Vessel Transit Tracker
 
 **Shipsy** is a self-contained Python 3.12 application that ingests real-time AIS streams from **AIS-catcher** (via MQTT, raw UDP/TCP JSON streams, or HTTP POST), filters vessels against a configurable geographic geofence (radial distance or bounding box), manages active vessel transit sessions in memory to eliminate database thrashing, and flushes completed transits to a persistent SQLite database (`/data/ais_records.db`).
