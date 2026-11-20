@@ -1863,6 +1863,10 @@ class Database:
             "daily_report_ship_count": 5,
             "daily_report_largest_pool": 7,
             "daily_report_awards_enabled": True,
+            "daily_report_priority_types": [],
+            "daily_report_include_fastest": False,
+            "daily_report_include_watchlist": False,
+            "daily_report_sort_mode": "largest",
             "wrapped_enabled": True,
             "wrapped_start_month": 12,
             "wrapped_start_day": 20,
@@ -1870,6 +1874,7 @@ class Database:
             "relative_heading_enabled": False,
             "relative_heading_prioritised": False,
             "observer_facing_bearing": 180,
+            "onboarding_completed": False,
         }
         cur = await self.conn.execute("SELECT key, value FROM app_settings;")
         rows = await cur.fetchall()
@@ -1883,12 +1888,26 @@ class Database:
                     pass
             elif k in (
                 "daily_report_awards_enabled",
+                "daily_report_include_fastest",
+                "daily_report_include_watchlist",
                 "wrapped_enabled",
                 "relative_heading_enabled",
                 "relative_heading_prioritised",
+                "onboarding_completed",
             ):
                 s = str(v).strip().lower()
                 defaults[k] = s in ("1", "true", "yes", "on")
+            elif k == "daily_report_priority_types":
+                try:
+                    parsed = json.loads(v) if isinstance(v, str) else v
+                    if isinstance(parsed, list):
+                        defaults[k] = [str(item).strip() for item in parsed if str(item).strip()]
+                except (ValueError, TypeError):
+                    pass
+            elif k == "daily_report_sort_mode":
+                mode = str(v).strip().lower()
+                if mode in ("largest", "fastest", "balanced"):
+                    defaults[k] = mode
             elif k == "observer_facing_bearing":
                 try:
                     defaults[k] = max(0, min(359, int(float(v))))
@@ -1923,11 +1942,22 @@ class Database:
                     val_str = str(max(1, min(50, int(v))))
                 elif k in (
                     "daily_report_awards_enabled",
+                    "daily_report_include_fastest",
+                    "daily_report_include_watchlist",
                     "wrapped_enabled",
                     "relative_heading_enabled",
                     "relative_heading_prioritised",
+                    "onboarding_completed",
                 ):
                     val_str = "true" if bool(v) else "false"
+                elif k == "daily_report_priority_types":
+                    if isinstance(v, list):
+                        val_str = json.dumps([str(item).strip() for item in v if str(item).strip()])
+                    else:
+                        val_str = str(v)
+                elif k == "daily_report_sort_mode":
+                    mode = str(v).strip().lower()
+                    val_str = mode if mode in ("largest", "fastest", "balanced") else "largest"
                 elif k == "observer_facing_bearing":
                     try:
                         val_str = str(max(0, min(359, int(float(v)))))
@@ -1994,6 +2024,11 @@ class Database:
         target_date: str | None = None,
         now: datetime | None = None,
         awards_enabled: bool | None = None,
+        priority_types: list[str] | None = None,
+        include_fastest: bool | None = None,
+        include_watchlist: bool | None = None,
+        sort_mode: str | None = None,
+        watchlist_mmsis: set[int] | None = None,
     ) -> dict[str, Any]:
         """Build the Daily Ship Report ('Wrapped' style) covering the last 24 hours (or a specific date).
 
@@ -2006,8 +2041,10 @@ class Database:
            - All-time largest, fastest, closest ever seen.
            - Sighting count milestones (10th, 25th, 50th, 100th, 250th, 500th, 1000th).
            - First time country flag seen.
-           Vessels winning any award are promoted into the story card selection.
-        4. Select remaining slots from the `largest_pool` (default 7) largest vessels by `ship_length`.
+           Vessels winning any award are always promoted into the story card selection.
+        4. Fill remaining slots up to `ship_count` using optional promotions
+           (watchlist, fastest ship of the day, up to 2 per priority vessel type)
+           and then rank remaining candidates by `sort_mode` (largest, fastest, or balanced).
         5. Order the selected vessels chronologically by `start_time ASC`.
         """
         ui_cfg = await self.get_ui_settings()
@@ -2026,6 +2063,42 @@ class Database:
             if awards_enabled is not None
             else bool(ui_cfg.get("daily_report_awards_enabled", True))
         )
+        raw_priority_types = (
+            priority_types
+            if priority_types is not None
+            else ui_cfg.get("daily_report_priority_types", [])
+        )
+        effective_priority_types = [
+            str(t).strip() for t in (raw_priority_types or []) if str(t).strip()
+        ]
+        effective_include_fastest = (
+            bool(include_fastest)
+            if include_fastest is not None
+            else bool(ui_cfg.get("daily_report_include_fastest", False))
+        )
+        effective_include_watchlist = (
+            bool(include_watchlist)
+            if include_watchlist is not None
+            else bool(ui_cfg.get("daily_report_include_watchlist", False))
+        )
+        raw_sort_mode = (
+            sort_mode
+            if sort_mode is not None
+            else ui_cfg.get("daily_report_sort_mode", "largest")
+        )
+        effective_sort_mode = (
+            str(raw_sort_mode).strip().lower()
+            if str(raw_sort_mode).strip().lower() in ("largest", "fastest", "balanced")
+            else "largest"
+        )
+        if watchlist_mmsis is not None:
+            effective_watchlist = {int(m) for m in watchlist_mmsis}
+        else:
+            effective_watchlist = set()
+            for token in str(ui_cfg.get("vessel_watchlist") or "").split(","):
+                tok = token.strip()
+                if tok.isdigit():
+                    effective_watchlist.add(int(tok))
 
         now_utc = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
         is_rolling_24h = target_date is None
@@ -2431,25 +2504,95 @@ class Database:
                 award_winning_mmsis.add(mmsi)
 
         # Step 2: Story Selection
-        # If awards are enabled, vessels that won an award get guaranteed promotion into story cards!
+        # 2a. Award winners are always promoted (even if they exceed effective_count)
         promoted_vessels = [v for v in all_unique if int(v["mmsi"]) in award_winning_mmsis]
         promoted_mmsis = {int(v["mmsi"]) for v in promoted_vessels}
 
-        # Candidate pool for remaining slots: largest ships by length DESC, speed DESC
+        def _by_size_key(v: dict[str, Any]) -> tuple[int, float]:
+            return (int(v.get("ship_length") or 0), float(v.get("max_sog_knots") or 0.0))
+
+        def _by_speed_key(v: dict[str, Any]) -> tuple[float, int]:
+            return (float(v.get("max_sog_knots") or 0.0), int(v.get("ship_length") or 0))
+
+        # 2b. Optional spotlight promotions (only fill up to effective_count)
+        if effective_include_watchlist and effective_watchlist and len(promoted_vessels) < effective_count:
+            watchlist_candidates = sorted(
+                [
+                    v
+                    for v in all_unique
+                    if int(v["mmsi"]) in effective_watchlist and int(v["mmsi"]) not in promoted_mmsis
+                ],
+                key=_by_size_key,
+                reverse=True,
+            )
+            for v in watchlist_candidates:
+                if len(promoted_vessels) >= effective_count:
+                    break
+                promoted_vessels.append(v)
+                promoted_mmsis.add(int(v["mmsi"]))
+
+        if effective_include_fastest and len(promoted_vessels) < effective_count:
+            fastest_candidates = [
+                v
+                for v in all_unique
+                if float(v.get("max_sog_knots") or 0.0) > 0.0
+                and int(v["mmsi"]) not in promoted_mmsis
+            ]
+            if fastest_candidates:
+                fastest_ship_candidate = max(fastest_candidates, key=_by_speed_key)
+                promoted_vessels.append(fastest_ship_candidate)
+                promoted_mmsis.add(int(fastest_ship_candidate["mmsi"]))
+
+        if effective_priority_types and len(promoted_vessels) < effective_count:
+            for ptype in effective_priority_types:
+                if len(promoted_vessels) >= effective_count:
+                    break
+                ptype_lower = ptype.lower()
+                type_candidates = sorted(
+                    [
+                        v
+                        for v in all_unique
+                        if int(v["mmsi"]) not in promoted_mmsis
+                        and str(v.get("vessel_type") or "").strip().lower() == ptype_lower
+                    ],
+                    key=_by_size_key,
+                    reverse=True,
+                )
+                for v in type_candidates[:2]:
+                    if len(promoted_vessels) >= effective_count:
+                        break
+                    promoted_vessels.append(v)
+                    promoted_mmsis.add(int(v["mmsi"]))
+
+        # 2c. Fill remaining slots using the configured sort mode
         remaining_candidates = [
             v for v in all_unique if int(v["mmsi"]) not in promoted_mmsis
         ]
-        sorted_by_size = sorted(
-            remaining_candidates,
-            key=lambda x: (
-                int(x.get("ship_length") or 0),
-                float(x.get("max_sog_knots") or 0.0),
-            ),
-            reverse=True,
-        )
+        if effective_sort_mode == "fastest":
+            ranked_candidates = sorted(
+                remaining_candidates, key=_by_speed_key, reverse=True
+            )
+        elif effective_sort_mode == "balanced":
+            max_len = max((int(v.get("ship_length") or 0) for v in remaining_candidates), default=0)
+            max_spd = max((float(v.get("max_sog_knots") or 0.0) for v in remaining_candidates), default=0.0)
+
+            def _balanced_key(v: dict[str, Any]) -> tuple[float, int, float]:
+                v_len = int(v.get("ship_length") or 0)
+                v_spd = float(v.get("max_sog_knots") or 0.0)
+                norm_len = (v_len / max_len) if max_len > 0 else 0.0
+                norm_spd = (v_spd / max_spd) if max_spd > 0 else 0.0
+                return (0.55 * norm_len + 0.45 * norm_spd, v_len, v_spd)
+
+            ranked_candidates = sorted(
+                remaining_candidates, key=_balanced_key, reverse=True
+            )
+        else:
+            ranked_candidates = sorted(
+                remaining_candidates, key=_by_size_key, reverse=True
+            )
 
         needed_slots = max(0, effective_count - len(promoted_vessels))
-        selected_from_pool = sorted_by_size[:needed_slots]
+        selected_from_pool = ranked_candidates[:needed_slots]
         selected_vessels = promoted_vessels + selected_from_pool
 
         # Step 3: Sort the selected vessels in chronological order (earliest start_time first)

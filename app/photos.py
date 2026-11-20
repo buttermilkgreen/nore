@@ -803,7 +803,7 @@ class PhotoManager:
         )
         api_url = f"https://commons.wikimedia.org/w/api.php?{params}"
         wiki_headers = {
-            "User-Agent": "ShipsyAIS/1.0 (https://github.com/shipsy; contact: admin@shipsy.local)"
+            "User-Agent": "ShipsyAIS/1.0 (https://github.com/buttermilkgreen/shipsy; https://github.com/buttermilkgreen/shipsy/issues)"
         }
         raw = self._download_url_bytes(api_url, timeout=5.0, headers=wiki_headers)
         if not raw:

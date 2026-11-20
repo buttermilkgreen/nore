@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo, useCallback } from "react";
 import { toast } from "sonner";
 import { apiUrl, adminFetch } from "@/lib/api";
+import { TIMEZONE_OPTIONS } from "@/lib/timezones";
 import { formatRelativeTime, formatShortTime } from "@/lib/formatters";
 import {
   MapPin,
@@ -158,6 +159,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [resetConfirmText, setResetConfirmText] = useState("");
   const [purgeDialogOpen, setPurgeDialogOpen] = useState(false);
   const [deleteConfirmText, setDeleteConfirmText] = useState("");
+  const [deletePhotosDialogOpen, setDeletePhotosDialogOpen] = useState(false);
+  const [deletePhotosConfirmText, setDeletePhotosConfirmText] = useState("");
   const [purging, setPurging] = useState(false);
   const [testingMqtt, setTestingMqtt] = useState(false);
   const [discoveringMqtt, setDiscoveringMqtt] = useState(false);
@@ -215,8 +218,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [blacklist, setBlacklist] = useState("");
   const [timezone, setTimezone] = useState("Europe/London");
   const [dailyShipCount, setDailyShipCount] = useState(5);
-  const [dailyLargestPool, setDailyLargestPool] = useState(7);
   const [dailyAwardsEnabled, setDailyAwardsEnabled] = useState(true);
+  const [dailyPriorityTypes, setDailyPriorityTypes] = useState<string[]>([]);
+  const [dailyIncludeFastest, setDailyIncludeFastest] = useState(false);
+  const [dailyIncludeWatchlist, setDailyIncludeWatchlist] = useState(false);
+  const [dailySortMode, setDailySortMode] = useState<"largest" | "fastest" | "balanced">("largest");
   const [wrappedEnabled, setWrappedEnabled] = useState(true);
   const [wrappedStartMonth, setWrappedStartMonth] = useState(12);
   const [wrappedStartDay, setWrappedStartDay] = useState(20);
@@ -306,8 +312,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         blacklist,
         timezone,
         dailyShipCount,
-        dailyLargestPool,
         dailyAwardsEnabled,
+        dailyPriorityTypes,
+        dailyIncludeFastest,
+        dailyIncludeWatchlist,
+        dailySortMode,
         wrappedEnabled,
         wrappedStartMonth,
         wrappedStartDay,
@@ -361,8 +370,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       blacklist,
       timezone,
       dailyShipCount,
-      dailyLargestPool,
       dailyAwardsEnabled,
+      dailyPriorityTypes,
+      dailyIncludeFastest,
+      dailyIncludeWatchlist,
+      dailySortMode,
       wrappedEnabled,
       wrappedStartMonth,
       wrappedStartDay,
@@ -526,10 +538,23 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
     const nextDailyShipCount = ui.daily_report_ship_count !== undefined ? ui.daily_report_ship_count : dailyShipCount;
     if (ui.daily_report_ship_count !== undefined) setDailyShipCount(nextDailyShipCount);
-    const nextDailyLargestPool = ui.daily_report_largest_pool !== undefined ? ui.daily_report_largest_pool : dailyLargestPool;
-    if (ui.daily_report_largest_pool !== undefined) setDailyLargestPool(nextDailyLargestPool);
     const nextDailyAwardsEnabled = ui.daily_report_awards_enabled !== undefined ? Boolean(ui.daily_report_awards_enabled) : dailyAwardsEnabled;
     if (ui.daily_report_awards_enabled !== undefined) setDailyAwardsEnabled(nextDailyAwardsEnabled);
+    const nextDailyPriorityTypes = Array.isArray(ui.daily_report_priority_types)
+      ? ui.daily_report_priority_types.map((t) => String(t))
+      : dailyPriorityTypes;
+    if (Array.isArray(ui.daily_report_priority_types)) setDailyPriorityTypes(nextDailyPriorityTypes);
+    const nextDailyIncludeFastest = ui.daily_report_include_fastest !== undefined ? Boolean(ui.daily_report_include_fastest) : dailyIncludeFastest;
+    if (ui.daily_report_include_fastest !== undefined) setDailyIncludeFastest(nextDailyIncludeFastest);
+    const nextDailyIncludeWatchlist = ui.daily_report_include_watchlist !== undefined ? Boolean(ui.daily_report_include_watchlist) : dailyIncludeWatchlist;
+    if (ui.daily_report_include_watchlist !== undefined) setDailyIncludeWatchlist(nextDailyIncludeWatchlist);
+    const nextDailySortMode =
+      ui.daily_report_sort_mode === "largest" ||
+      ui.daily_report_sort_mode === "fastest" ||
+      ui.daily_report_sort_mode === "balanced"
+        ? ui.daily_report_sort_mode
+        : dailySortMode;
+    if (ui.daily_report_sort_mode !== undefined) setDailySortMode(nextDailySortMode);
     const nextWrappedEnabled = ui.wrapped_enabled !== undefined ? Boolean(ui.wrapped_enabled) : wrappedEnabled;
     if (ui.wrapped_enabled !== undefined) setWrappedEnabled(nextWrappedEnabled);
     const nextWrappedStartMonth = ui.wrapped_start_month !== undefined ? (Number(ui.wrapped_start_month) || 12) : wrappedStartMonth;
@@ -582,8 +607,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         blacklist: nextBlacklist,
         timezone: nextTimezone,
         dailyShipCount: nextDailyShipCount,
-        dailyLargestPool: nextDailyLargestPool,
         dailyAwardsEnabled: nextDailyAwardsEnabled,
+        dailyPriorityTypes: nextDailyPriorityTypes,
+        dailyIncludeFastest: nextDailyIncludeFastest,
+        dailyIncludeWatchlist: nextDailyIncludeWatchlist,
+        dailySortMode: nextDailySortMode,
         wrappedEnabled: nextWrappedEnabled,
         wrappedStartMonth: nextWrappedStartMonth,
         wrappedStartDay: nextWrappedStartDay,
@@ -689,12 +717,45 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   };
 
   // Browser Geolocation API ("Detect My Location")
-  const handleDetectLocation = () => {
+  const handleDetectLocation = async () => {
+    const fallbackToIpLocation = async (geoErrMsg: string) => {
+      try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 5000);
+        const res = await fetch("https://get.geojs.io/v1/ip/geo.json", {
+          signal: controller.signal,
+        });
+        clearTimeout(timer);
+        if (res.ok) {
+          const data = await res.json();
+          const lat = parseFloat(data.latitude);
+          const lon = parseFloat(data.longitude);
+          if (Number.isFinite(lat) && Number.isFinite(lon)) {
+            setHomeLat(lat.toFixed(6));
+            setHomeLon(lon.toFixed(6));
+            setHomeAddress("");
+            setAddressSearchInput("");
+            setDetectingLocation(false);
+            setGeocodeCandidates([]);
+            toast.success(
+              `Approximate location detected (${lat.toFixed(4)}, ${lon.toFixed(4)}). Refine with Lookup if needed.`
+            );
+            return;
+          }
+        }
+      } catch {
+        // ignore IP fallback error
+      }
+      setDetectingLocation(false);
+      toast.error(geoErrMsg);
+    };
+
+    setDetectingLocation(true);
     if (!navigator.geolocation) {
-      toast.error("Geolocation is not supported by your current browser.");
+      await fallbackToIpLocation("Geolocation is not supported by your current browser.");
       return;
     }
-    setDetectingLocation(true);
+
     navigator.geolocation.getCurrentPosition(
       (pos) => {
         const lat = pos.coords.latitude;
@@ -708,14 +769,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         toast.success(`Home set to current GPS coordinates (${lat.toFixed(4)}, ${lon.toFixed(4)})`);
       },
       (err) => {
-        setDetectingLocation(false);
         let msg = "Could not detect device location.";
-        if (err.code === 1) msg = "Location permission denied. Please allow location permissions in your browser.";
-        else if (err.code === 2) msg = "Device location unavailable.";
-        else if (err.code === 3) msg = "Location detection timed out.";
-        toast.error(msg);
+        if (!window.isSecureContext && window.location.hostname !== "localhost" && window.location.hostname !== "127.0.0.1") {
+          msg = "Browser GPS requires HTTPS (or localhost).";
+        } else if (err.code === 1) {
+          msg = "Location permission denied. Please allow location permissions in your browser.";
+        } else if (err.code === 2) {
+          msg = "Device location unavailable.";
+        } else if (err.code === 3) {
+          msg = "Location detection timed out.";
+        }
+        void fallbackToIpLocation(msg);
       },
-      { timeout: 10000, enableHighAccuracy: true }
+      { timeout: 10000, enableHighAccuracy: false, maximumAge: 300000 }
     );
   };
 
@@ -984,8 +1050,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         vessel_blacklist: blacklist,
         timezone: timezone,
         daily_report_ship_count: dailyShipCount,
-        daily_report_largest_pool: dailyLargestPool,
         daily_report_awards_enabled: dailyAwardsEnabled,
+        daily_report_priority_types: dailyPriorityTypes,
+        daily_report_include_fastest: dailyIncludeFastest,
+        daily_report_include_watchlist: dailyIncludeWatchlist,
+        daily_report_sort_mode: dailySortMode,
         wrapped_enabled: wrappedEnabled,
         wrapped_start_month: wrappedStartMonth,
         wrapped_start_day: wrappedStartDay,
@@ -1039,6 +1108,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       "shipsy_locked_view",
       "shipsy_map_minimized",
       "shipsy_story_last_viewed",
+      "shipsy_onboarding_dismissed",
     ];
     for (const key of localKeys) {
       try {
@@ -1158,6 +1228,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       const data = await res.json();
       if (!res.ok) toast.error(data.detail || "Failed to delete custom photos");
       else {
+        setDeletePhotosDialogOpen(false);
+        setDeletePhotosConfirmText("");
         toast.success(data.message || "Custom ship photos deleted");
         onRefresh();
       }
@@ -1878,14 +1950,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         <span>{aiscatcherScanResults.message}</span>
                       </div>
                       {aiscatcherScanResults.sources.length > 0 && (
-                        <div className="flex flex-wrap gap-1.5 pt-1">
+                        <div className="flex flex-col sm:flex-row sm:flex-wrap gap-1.5 pt-1 min-w-0">
                           {aiscatcherScanResults.sources.map((src, idx) => (
                             <Button
                               key={`${src.host}-${src.port}-${idx}`}
                               type="button"
                               variant="secondary"
                               size="sm"
-                              className="h-7 text-[11px]"
+                              className="h-auto min-h-7 py-1.5 px-2.5 text-[11px] w-full sm:w-auto max-w-full justify-start sm:justify-center whitespace-normal text-left leading-snug"
                               onClick={() => {
                                 if (src.type === "aiscatcher_http" && src.url) {
                                   setIngestMode("AISCATCHER_HTTP");
@@ -2680,21 +2752,105 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
 
                 <div className="space-y-2">
-                  <Label htmlFor="largest-pool" className="text-sm font-medium text-foreground">
-                    Top Ships Pool
+                  <Label htmlFor="daily-sort-mode" className="text-sm font-medium text-foreground">
+                    Rank Remaining Slots By
                   </Label>
-                  <NumericInput
-                    id="largest-pool"
-                    min={1}
-                    max={30}
-                    fallback={7}
-                    value={dailyLargestPool}
-                    onChange={setDailyLargestPool}
-                    className="font-mono text-xs"
-                  />
+                  <Select
+                    value={dailySortMode}
+                    onValueChange={(val) =>
+                      setDailySortMode(val as "largest" | "fastest" | "balanced")
+                    }
+                  >
+                    <SelectTrigger id="daily-sort-mode" className="text-xs">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="largest">Largest Vessels (Length)</SelectItem>
+                      <SelectItem value="fastest">Fastest Vessels (Speed)</SelectItem>
+                      <SelectItem value="balanced">Balanced Mix (Size &amp; Speed)</SelectItem>
+                    </SelectContent>
+                  </Select>
                   <p className="text-[11px] text-muted-foreground">
-                    How many of the day&apos;s longest ships to pick from.
+                    How remaining story slots are filled after promoted ships.
                   </p>
+                </div>
+              </div>
+
+              <div className="py-3 flex items-center justify-between gap-4">
+                <div className="space-y-0.5 pr-4">
+                  <Label htmlFor="include-fastest-toggle" className="text-sm font-medium text-foreground cursor-pointer">
+                    Always Include Fastest Ship
+                  </Label>
+                  <p className="text-xs text-muted-foreground">
+                    Reserve a story slot for the day&apos;s fastest moving vessel.
+                  </p>
+                </div>
+                <Switch
+                  id="include-fastest-toggle"
+                  checked={dailyIncludeFastest}
+                  onCheckedChange={setDailyIncludeFastest}
+                />
+              </div>
+
+              <div className="py-3 flex items-center justify-between gap-4">
+                <div className="space-y-0.5 pr-4">
+                  <Label htmlFor="include-watchlist-toggle" className="text-sm font-medium text-foreground cursor-pointer">
+                    Always Include Watchlisted Ships
+                  </Label>
+                  <p className="text-xs text-muted-foreground">
+                    Promote any watchlisted vessels spotted during the day.
+                  </p>
+                </div>
+                <Switch
+                  id="include-watchlist-toggle"
+                  checked={dailyIncludeWatchlist}
+                  onCheckedChange={setDailyIncludeWatchlist}
+                />
+              </div>
+
+              <div className="py-4 space-y-2.5">
+                <div className="space-y-0.5">
+                  <Label className="text-sm font-medium text-foreground">
+                    Priority Vessel Types
+                  </Label>
+                  <p className="text-xs text-muted-foreground">
+                    Promote up to 2 of the largest vessels from each selected category into the story.
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-2 pt-1">
+                  {[
+                    "Military Ops",
+                    "Passenger Ship",
+                    "High-Speed Craft",
+                    "Law Enforcement",
+                    "Search and Rescue",
+                    "Sailing",
+                    "Tug",
+                    "Cargo Ship",
+                    "Tanker",
+                  ].map((vesselType) => {
+                    const active = dailyPriorityTypes.includes(vesselType);
+                    return (
+                      <button
+                        key={vesselType}
+                        type="button"
+                        onClick={() =>
+                          setDailyPriorityTypes((prev) =>
+                            prev.includes(vesselType)
+                              ? prev.filter((item) => item !== vesselType)
+                              : [...prev, vesselType]
+                          )
+                        }
+                        className={`px-2.5 py-1 rounded-full text-xs font-medium border transition-colors ${
+                          active
+                            ? "bg-primary/15 text-primary border-primary/40"
+                            : "bg-muted/40 text-muted-foreground border-border hover:text-foreground hover:bg-muted/70"
+                        }`}
+                      >
+                        {vesselType}
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
 
@@ -3047,7 +3203,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           <SelectItem value="auto">
                             📍 Nearest Port ({nearestPrimary ? (nearestPrimary.raw_name || nearestPrimary.name) : "Auto"})
                           </SelectItem>
-                          {stationCandidates.map((st) => (
+                          {stationCandidates
+                            .filter((st) => st.is_primary !== false)
+                            .map((st) => (
                             <SelectItem key={`${st.provider}-${st.id}`} value={st.id}>
                               {st.name} ({st.distance_km} km) · {st.provider}
                             </SelectItem>
@@ -3481,6 +3639,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         <Info className="h-3.5 w-3.5" />
                       </button>
                     </div>
+                    {settingsData?.system?.build_channel === "edge" &&
+                      settingsData?.system?.commit_sha && (
+                        <div className="mt-1 inline-flex items-center gap-1 rounded border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-600 dark:text-amber-400">
+                          <span>edge</span>
+                          <span>·</span>
+                          <span>{settingsData.system.commit_sha}</span>
+                        </div>
+                      )}
                   </div>
                   <div>
                     <div className="text-[10px] uppercase text-muted-foreground">Ingest Mode</div>
@@ -3546,51 +3712,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <div className="truncate text-xs text-muted-foreground mt-1" title={photoStats?.photos_dir}>
                       {photoStats?.photos_dir || "/data/photos"}
                     </div>
-                  </div>
-                </div>
-
-                {/* Photo Library Management Actions */}
-                <div className="flex flex-wrap items-center justify-between gap-2.5 pt-1">
-                  <div className="text-xs text-muted-foreground">
-                    Remove custom uploaded ship photos.
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <AlertDialog>
-                      <AlertDialogTrigger asChild>
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          disabled={actionBusy || (photoStats?.custom_photos_count || 0) === 0}
-                          className="gap-1.5 text-xs h-9 text-rose-400 hover:text-rose-300"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                          <span>
-                            Delete Custom Photos ({photoStats?.custom_photos_count || 0})
-                          </span>
-                        </Button>
-                      </AlertDialogTrigger>
-                      <AlertDialogContent>
-                        <AlertDialogHeader>
-                          <AlertDialogTitle className="flex items-center gap-2 text-rose-400">
-                            <AlertTriangle className="h-5 w-5" />
-                            Delete All Custom Photos?
-                          </AlertDialogTitle>
-                          <AlertDialogDescription>
-                            This permanently deletes all {photoStats?.custom_photos_count || 0} uploaded
-                            photo(s) and reverts those ships to their default image.
-                          </AlertDialogDescription>
-                        </AlertDialogHeader>
-                        <AlertDialogFooter>
-                          <AlertDialogCancel>Cancel</AlertDialogCancel>
-                          <AlertDialogAction
-                            onClick={handleDeleteCustomPhotos}
-                            className="bg-destructive hover:bg-destructive/90"
-                          >
-                            Yes, Delete Photos
-                          </AlertDialogAction>
-                        </AlertDialogFooter>
-                      </AlertDialogContent>
-                    </AlertDialog>
                   </div>
                 </div>
               </div>
@@ -3726,26 +3847,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       <SelectValue placeholder="Select Timezone" />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="Europe/London">Europe/London (GMT / BST) • Default</SelectItem>
-                      <SelectItem value="Europe/Dublin">Europe/Dublin</SelectItem>
-                      <SelectItem value="Europe/Paris">Europe/Paris (CET)</SelectItem>
-                      <SelectItem value="Europe/Amsterdam">Europe/Amsterdam</SelectItem>
-                      <SelectItem value="Europe/Brussels">Europe/Brussels</SelectItem>
-                      <SelectItem value="Europe/Berlin">Europe/Berlin</SelectItem>
-                      <SelectItem value="Europe/Rome">Europe/Rome</SelectItem>
-                      <SelectItem value="Europe/Madrid">Europe/Madrid</SelectItem>
-                      <SelectItem value="Europe/Oslo">Europe/Oslo</SelectItem>
-                      <SelectItem value="Europe/Stockholm">Europe/Stockholm</SelectItem>
-                      <SelectItem value="Europe/Helsinki">Europe/Helsinki</SelectItem>
-                      <SelectItem value="Europe/Athens">Europe/Athens (EET)</SelectItem>
-                      <SelectItem value="America/New_York">America/New_York (Eastern)</SelectItem>
-                      <SelectItem value="America/Chicago">America/Chicago (Central)</SelectItem>
-                      <SelectItem value="America/Denver">America/Denver (Mountain)</SelectItem>
-                      <SelectItem value="America/Los_Angeles">America/Los_Angeles (Pacific)</SelectItem>
-                      <SelectItem value="Asia/Dubai">Asia/Dubai (GST)</SelectItem>
-                      <SelectItem value="Asia/Singapore">Asia/Singapore (SGT)</SelectItem>
-                      <SelectItem value="Asia/Tokyo">Asia/Tokyo (JST)</SelectItem>
-                      <SelectItem value="Australia/Sydney">Australia/Sydney (AEST)</SelectItem>
+                      {TIMEZONE_OPTIONS.map((tz) => (
+                        <SelectItem key={tz.value} value={tz.value}>
+                          {tz.label}
+                        </SelectItem>
+                      ))}
                     </SelectContent>
                   </Select>
                 </div>
@@ -3809,7 +3915,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <p className="text-xs text-muted-foreground">
                       Permanent actions that reset all configuration or erase all stored ship records.
                     </p>
-                    <div className="flex flex-wrap items-center gap-2.5">
+                    <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2.5">
                       <AlertDialog
                         open={resetDialogOpen}
                         onOpenChange={(open) => {
@@ -3822,7 +3928,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                             variant="outline"
                             size="sm"
                             disabled={saving || resetting || purging}
-                            className="gap-1.5 text-xs h-9 border-amber-500/40 text-amber-500 hover:bg-amber-500/10 hover:text-amber-400"
+                            className="w-full sm:w-auto gap-1.5 text-xs h-9 font-medium border-amber-500/45 bg-background/80 text-amber-700 dark:text-amber-400 hover:bg-amber-500/10 hover:text-amber-800 dark:hover:text-amber-300"
                           >
                             <RotateCcw className={`h-3.5 w-3.5 ${resetting ? "animate-spin" : ""}`} />
                             <span>{resetting ? "Resetting..." : "Reset to Defaults"}</span>
@@ -3879,10 +3985,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       >
                         <AlertDialogTrigger asChild>
                           <Button
-                            variant="destructive"
+                            variant="outline"
                             size="sm"
                             disabled={saving || resetting || purging}
-                            className="gap-1.5 text-xs h-9"
+                            className="w-full sm:w-auto gap-1.5 text-xs h-9 font-medium border-rose-500/50 bg-rose-500/10 text-rose-700 dark:text-rose-400 hover:bg-rose-600 hover:text-white dark:hover:bg-rose-600 dark:hover:text-white"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                             <span>{purging ? "Clearing..." : "Clear All Ships from Database"}</span>
@@ -3925,6 +4031,79 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                               className="bg-destructive hover:bg-destructive/90"
                             >
                               {purging ? "Clearing..." : "OK"}
+                            </AlertDialogAction>
+                          </AlertDialogFooter>
+                        </AlertDialogContent>
+                      </AlertDialog>
+
+                      <AlertDialog
+                        open={deletePhotosDialogOpen}
+                        onOpenChange={(open) => {
+                          setDeletePhotosDialogOpen(open);
+                          if (!open) setDeletePhotosConfirmText("");
+                        }}
+                      >
+                        <AlertDialogTrigger asChild>
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            disabled={
+                              saving ||
+                              resetting ||
+                              purging ||
+                              actionBusy ||
+                              (photoStats?.custom_photos_count || 0) === 0
+                            }
+                            className="w-full sm:w-auto gap-1.5 text-xs h-9 font-medium border-rose-500/40 bg-background/80 text-rose-700 dark:text-rose-400 hover:bg-rose-500/10 hover:text-rose-800 dark:hover:text-rose-300"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            <span>
+                              Delete Custom Photos ({photoStats?.custom_photos_count || 0})
+                            </span>
+                          </Button>
+                        </AlertDialogTrigger>
+                        <AlertDialogContent>
+                          <AlertDialogHeader>
+                            <AlertDialogTitle className="flex items-center gap-2 text-rose-400">
+                              <AlertTriangle className="h-5 w-5" />
+                              Delete All Custom Photos?
+                            </AlertDialogTitle>
+                            <AlertDialogDescription>
+                              This permanently deletes all {photoStats?.custom_photos_count || 0}{" "}
+                              uploaded photo(s) and reverts those ships to their default image.
+                            </AlertDialogDescription>
+                          </AlertDialogHeader>
+                          <div className="space-y-2 py-1">
+                            <Label
+                              htmlFor="confirm-delete-photos-input"
+                              className="text-xs text-muted-foreground"
+                            >
+                              Type <span className="font-mono font-semibold text-foreground">photos</span> to confirm:
+                            </Label>
+                            <Input
+                              id="confirm-delete-photos-input"
+                              type="text"
+                              value={deletePhotosConfirmText}
+                              onChange={(e) => setDeletePhotosConfirmText(e.target.value)}
+                              placeholder="photos"
+                              autoComplete="off"
+                              className="font-mono text-xs"
+                            />
+                          </div>
+                          <AlertDialogFooter>
+                            <AlertDialogCancel>Cancel</AlertDialogCancel>
+                            <AlertDialogAction
+                              disabled={
+                                deletePhotosConfirmText.trim().toLowerCase() !== "photos" ||
+                                actionBusy
+                              }
+                              onClick={(e) => {
+                                e.preventDefault();
+                                void handleDeleteCustomPhotos();
+                              }}
+                              className="bg-destructive hover:bg-destructive/90"
+                            >
+                              {actionBusy ? "Deleting..." : "Yes, Delete Photos"}
                             </AlertDialogAction>
                           </AlertDialogFooter>
                         </AlertDialogContent>

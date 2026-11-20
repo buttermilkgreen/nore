@@ -645,6 +645,10 @@ export interface SettingsResponse {
     daily_report_ship_count: number;
     daily_report_largest_pool: number;
     daily_report_awards_enabled?: boolean;
+    daily_report_priority_types?: string[];
+    daily_report_include_fastest?: boolean;
+    daily_report_include_watchlist?: boolean;
+    daily_report_sort_mode?: "largest" | "fastest" | "balanced";
     wrapped_enabled?: boolean;
     wrapped_start_month?: number;
     wrapped_start_day?: number;
@@ -653,6 +657,7 @@ export interface SettingsResponse {
     relative_heading_enabled?: boolean;
     relative_heading_prioritised?: boolean;
     observer_facing_bearing?: number;
+    onboarding_completed?: boolean;
     [key: string]: unknown;
   };
   has_custom_overrides?: boolean;
@@ -728,6 +733,8 @@ export interface SettingsResponse {
   };
   system: {
     version: string;
+    build_channel?: string;
+    commit_sha?: string;
     geofence: GeofenceInfo;
     session_timeout_minutes: number;
     stale_feed_minutes?: number;

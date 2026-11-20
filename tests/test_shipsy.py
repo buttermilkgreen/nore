@@ -4223,6 +4223,12 @@ class SecurityAndAccessControlTests(unittest.IsolatedAsyncioTestCase):
                     ingest_res = await client.post("/api/ingest", json={})
                     self.assertEqual(ingest_res.status_code, 200)
 
+                    # Unknown API routes stay 404; unknown browser routes redirect to /
+                    self.assertEqual((await client.get("/api/nonexistent")).status_code, 404)
+                    fallback_res = await client.get("/some-unknown-page", follow_redirects=False)
+                    self.assertEqual(fallback_res.status_code, 302)
+                    self.assertEqual(fallback_res.headers.get("location"), "/")
+
     async def test_protected_mode_gates_admin_and_ingest_routes(self) -> None:
         import httpx
         from app.main import create_app
@@ -4245,6 +4251,8 @@ class SecurityAndAccessControlTests(unittest.IsolatedAsyncioTestCase):
                     health_res = await client.get("/api/health")
                     self.assertEqual(health_res.status_code, 200)
                     self.assertEqual(health_res.json()["database"], "ok")
+                    self.assertIn("build_channel", health_res.json())
+                    self.assertIn("commit_sha", health_res.json())
                     self.assertEqual((await client.get("/api/live")).status_code, 200)
                     self.assertEqual((await client.get("/api/ui-settings")).status_code, 200)
                     self.assertEqual((await client.get("/api/ha/state")).status_code, 200)
@@ -4308,6 +4316,222 @@ class SecurityAndAccessControlTests(unittest.IsolatedAsyncioTestCase):
         res_meta = await test_aiscatcher_connection("http://169.254.169.254/latest/meta-data/")
         self.assertFalse(res_meta["ok"])
         self.assertIn("not permitted", res_meta["message"])
+
+    async def test_onboarding_ui_setting_default_update_and_factory_reset(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db = Database(str(Path(tmpdir) / "onboarding_test.db"))
+            await db.connect()
+            try:
+                initial_ui = await db.get_ui_settings()
+                self.assertFalse(initial_ui["onboarding_completed"])
+
+                await db.update_ui_settings({"onboarding_completed": True})
+                updated_ui = await db.get_ui_settings()
+                self.assertTrue(updated_ui["onboarding_completed"])
+
+                await db.reset_all_app_settings()
+                reset_ui = await db.get_ui_settings()
+                self.assertFalse(reset_ui["onboarding_completed"])
+            finally:
+                await db.close()
+
+    async def test_daily_report_story_selection_filters_and_sort_modes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db = Database(str(Path(tmpdir) / "daily_selection_test.db"))
+            await db.connect()
+            try:
+                # Verify defaults and persistence of new UI settings
+                ui_defaults = await db.get_ui_settings()
+                self.assertEqual(ui_defaults["daily_report_priority_types"], [])
+                self.assertFalse(ui_defaults["daily_report_include_fastest"])
+                self.assertFalse(ui_defaults["daily_report_include_watchlist"])
+                self.assertEqual(ui_defaults["daily_report_sort_mode"], "largest")
+
+                await db.update_ui_settings({
+                    "daily_report_priority_types": ["Military Ops", "Passenger Ship"],
+                    "daily_report_include_fastest": True,
+                    "daily_report_include_watchlist": True,
+                    "daily_report_sort_mode": "balanced",
+                })
+                ui_updated = await db.get_ui_settings()
+                self.assertEqual(ui_updated["daily_report_priority_types"], ["Military Ops", "Passenger Ship"])
+                self.assertTrue(ui_updated["daily_report_include_fastest"])
+                self.assertTrue(ui_updated["daily_report_include_watchlist"])
+                self.assertEqual(ui_updated["daily_report_sort_mode"], "balanced")
+
+                # Seed vessels for 2026-10-20
+                vessels = [
+                    # 3 Passenger Ships (to verify cap of 2 longest)
+                    {"mmsi": 235000001, "vessel_name": "Ferry Small", "vessel_type": "Passenger Ship", "ship_length": 40, "max_sog_knots": 18.0, "start_time": "2026-10-20T08:00:00Z"},
+                    {"mmsi": 235000002, "vessel_name": "Ferry Medium", "vessel_type": "Passenger Ship", "ship_length": 120, "max_sog_knots": 20.0, "start_time": "2026-10-20T09:00:00Z"},
+                    {"mmsi": 235000003, "vessel_name": "Cruise Giant", "vessel_type": "Passenger Ship", "ship_length": 280, "max_sog_knots": 19.0, "start_time": "2026-10-20T10:00:00Z"},
+                    # 1 Military Ops
+                    {"mmsi": 235000004, "vessel_name": "HMS Patrol", "vessel_type": "Military Ops", "ship_length": 90, "max_sog_knots": 26.0, "start_time": "2026-10-20T11:00:00Z"},
+                    # 1 Fastest small craft
+                    {"mmsi": 235000005, "vessel_name": "Fast Interceptor", "vessel_type": "High-Speed Craft", "ship_length": 25, "max_sog_knots": 42.0, "start_time": "2026-10-20T12:00:00Z"},
+                    # 1 Watchlisted tug
+                    {"mmsi": 235000006, "vessel_name": "Watchlist Tug", "vessel_type": "Tug", "ship_length": 35, "max_sog_knots": 12.0, "start_time": "2026-10-20T13:00:00Z"},
+                    # 2 Large Cargo Ships
+                    {"mmsi": 235000007, "vessel_name": "Cargo Alpha", "vessel_type": "Cargo Ship", "ship_length": 300, "max_sog_knots": 14.0, "start_time": "2026-10-20T14:00:00Z"},
+                    {"mmsi": 235000008, "vessel_name": "Cargo Beta", "vessel_type": "Cargo Ship", "ship_length": 250, "max_sog_knots": 15.0, "start_time": "2026-10-20T15:00:00Z"},
+                ]
+                for v in vessels:
+                    await db.insert_transit({
+                        "mmsi": v["mmsi"],
+                        "vessel_name": v["vessel_name"],
+                        "vessel_type": v["vessel_type"],
+                        "ship_length": v["ship_length"],
+                        "max_sog_knots": v["max_sog_knots"],
+                        "min_distance_km": 1.5,
+                        "start_time": v["start_time"],
+                        "end_time": v["start_time"].replace(":00:00Z", ":20:00Z"),
+                        "duration_seconds": 1200,
+                    })
+
+                # 1. Awards disabled, ship_count=6:
+                # Watchlist (235000006) + Fastest (235000005) + Military (235000004)
+                # + Top 2 Passenger (235000003, 235000002) + 1 remaining slot (Cargo Alpha 235000007)
+                rep = await db.get_daily_report(
+                    ship_count=6,
+                    target_date="2026-10-20",
+                    awards_enabled=False,
+                    priority_types=["Military Ops", "Passenger Ship"],
+                    include_fastest=True,
+                    include_watchlist=True,
+                    watchlist_mmsis={235000006},
+                    sort_mode="largest",
+                )
+                selected_mmsis = {s["mmsi"] for s in rep["ships"]}
+                self.assertEqual(len(selected_mmsis), 6)
+                self.assertIn(235000006, selected_mmsis)  # Watchlist
+                self.assertIn(235000005, selected_mmsis)  # Fastest
+                self.assertIn(235000004, selected_mmsis)  # Military Ops
+                self.assertIn(235000003, selected_mmsis)  # Passenger #1 (280m)
+                self.assertIn(235000002, selected_mmsis)  # Passenger #2 (120m)
+                self.assertNotIn(235000001, selected_mmsis)  # Passenger #3 capped out
+                self.assertIn(235000007, selected_mmsis)  # Largest remaining (300m)
+
+                # 2. Sort mode "fastest" with no promotions, ship_count=2
+                rep_fast = await db.get_daily_report(
+                    ship_count=2,
+                    target_date="2026-10-20",
+                    awards_enabled=False,
+                    priority_types=[],
+                    include_fastest=False,
+                    include_watchlist=False,
+                    sort_mode="fastest",
+                )
+                fast_mmsis = {s["mmsi"] for s in rep_fast["ships"]}
+                self.assertEqual(fast_mmsis, {235000005, 235000004})  # 42kt, 26kt
+
+                # 3. Sort mode "balanced" with no promotions, ship_count=2
+                # Cargo Alpha (300m, 14kt): 0.55*(1.0) + 0.45*(14/42) = 0.700
+                # Cruise Giant (280m, 19kt): 0.55*(280/300) + 0.45*(19/42) = 0.717
+                # Fast Interceptor (25m, 42kt): 0.55*(25/300) + 0.45*(1.0) = 0.496
+                rep_bal = await db.get_daily_report(
+                    ship_count=2,
+                    target_date="2026-10-20",
+                    awards_enabled=False,
+                    priority_types=[],
+                    include_fastest=False,
+                    include_watchlist=False,
+                    sort_mode="balanced",
+                )
+                bal_mmsis = {s["mmsi"] for s in rep_bal["ships"]}
+                self.assertEqual(bal_mmsis, {235000003, 235000007})
+            finally:
+                await db.close()
+
+
+class UnconfiguredIngestAndGeofenceTests(unittest.IsolatedAsyncioTestCase):
+    async def test_unconfigured_home_location_does_not_track_fallback_coords(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cfg = Settings(
+                db_path=str(Path(tmpdir) / "shipsy.db"),
+                ingest_mode="NONE",
+                ingest_source_preset="NONE",
+                geofence_mode="AUTO",
+                home_lat=None,
+                home_lon=None,
+                lat_min=None,
+                lat_max=None,
+                lon_min=None,
+                lon_max=None,
+            )
+            self.assertFalse(cfg.has_home_location)
+            geo = Geofence(cfg)
+            inside, clearly_outside, _ = geo.evaluate(51.05, 1.50)
+            self.assertFalse(inside)
+            self.assertTrue(clearly_outside)
+
+            db = Database(cfg.db_path)
+            await db.connect()
+            try:
+                tracker = TransitTracker(cfg, db, geo)
+                outcome = await tracker.process_normalized_message(
+                    {
+                        "mmsi": 232003278,
+                        "vessel_name": "ARCO DART",
+                        "latitude": 51.05,
+                        "longitude": 1.50,
+                        "sog": 9.4,
+                    }
+                )
+                self.assertEqual(outcome, "dropped_outside")
+                self.assertEqual(len(tracker.active_transits), 0)
+            finally:
+                await db.close()
+
+            # Explicit geofence_mode="NONE" still tracks without a home location
+            cfg_no_geo = Settings(
+                db_path=str(Path(tmpdir) / "shipsy_nogeo.db"),
+                geofence_mode="NONE",
+                home_lat=None,
+                home_lon=None,
+            )
+            geo_none = Geofence(cfg_no_geo)
+            inside_none, clearly_outside_none, _ = geo_none.evaluate(51.05, 1.50)
+            self.assertTrue(inside_none)
+            self.assertFalse(clearly_outside_none)
+
+    async def test_http_ingest_ignored_when_no_source_selected(self) -> None:
+        try:
+            import httpx
+            from app.main import create_app
+        except ModuleNotFoundError as err:
+            self.skipTest(f"Optional web dependency not installed: {err}")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cfg = Settings(
+                db_path=str(Path(tmpdir) / "shipsy.db"),
+                ingest_mode="NONE",
+                ingest_source_preset="NONE",
+                mqtt_host="disabled",
+                home_lat=51.05,
+                home_lon=1.50,
+            )
+            app = create_app(custom_settings=cfg, photos_dir=str(Path(tmpdir) / "photos"))
+            async with app.router.lifespan_context(app):
+                async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=app),
+                    base_url="http://test",
+                ) as client:
+                    res = await client.post(
+                        "/api/ingest",
+                        json={
+                            "mmsi": 232003278,
+                            "shipname": "ARCO DART",
+                            "lat": 51.05,
+                            "lon": 1.50,
+                            "speed": 9.4,
+                        },
+                    )
+                    self.assertEqual(res.status_code, 200)
+                    body = res.json()
+                    self.assertEqual(body["status"], "ignored")
+                    self.assertEqual(body["reason"], "no_source_selected")
+                    self.assertEqual(body["messages_processed"], 0)
+                    self.assertEqual(body["active_vessels"], 0)
 
 
 if __name__ == "__main__":

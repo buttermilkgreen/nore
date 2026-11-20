@@ -490,6 +490,7 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
             active_sessions=active_list,
             ship_count=limit,
             target_date=date,
+            watchlist_mmsis=settings.watchlist_mmsis,
         )
 
         # Schedule or resolve photos for featured vessels in the daily report without blocking the request
@@ -950,8 +951,12 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
         }
 
     def _build_settings_system_payload() -> dict[str, Any]:
+        commit_sha = os.environ.get("SHIPSY_COMMIT_SHA", "").strip()[:7]
+        build_channel = os.environ.get("SHIPSY_BUILD_CHANNEL", "").strip()
         return {
             "version": __version__,
+            "build_channel": build_channel,
+            "commit_sha": commit_sha,
             "geofence": geofence.describe(),
             "home_address": settings.home_address,
             "session_timeout_minutes": settings.session_timeout_minutes,
@@ -1049,6 +1054,24 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
             ui_updates["daily_report_awards_enabled"] = bool(
                 payload["daily_report_awards_enabled"]
             )
+        if "daily_report_priority_types" in payload:
+            raw_ptypes = payload["daily_report_priority_types"]
+            if isinstance(raw_ptypes, list):
+                ui_updates["daily_report_priority_types"] = [
+                    str(item).strip() for item in raw_ptypes if str(item).strip()
+                ]
+        if "daily_report_include_fastest" in payload:
+            ui_updates["daily_report_include_fastest"] = bool(
+                payload["daily_report_include_fastest"]
+            )
+        if "daily_report_include_watchlist" in payload:
+            ui_updates["daily_report_include_watchlist"] = bool(
+                payload["daily_report_include_watchlist"]
+            )
+        if "daily_report_sort_mode" in payload:
+            mode = str(payload["daily_report_sort_mode"]).strip().lower()
+            if mode in ("largest", "fastest", "balanced"):
+                ui_updates["daily_report_sort_mode"] = mode
         if "wrapped_enabled" in payload:
             ui_updates["wrapped_enabled"] = bool(payload["wrapped_enabled"])
         if "wrapped_start_month" in payload:
@@ -1074,6 +1097,8 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
                 )
             except (ValueError, TypeError):
                 pass
+        if "onboarding_completed" in payload:
+            ui_updates["onboarding_completed"] = bool(payload["onboarding_completed"])
         if "dashboard_layout" in payload:
             raw_layout = payload["dashboard_layout"]
             if isinstance(raw_layout, (str, list)):
@@ -1140,6 +1165,7 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
                 settings.tide_provider = "AUTO"
                 settings.tide_datum = "CHART_DATUM"
                 settings.tide_unit = "METRES"
+                settings.timezone = "UTC"
             geofence.reload(settings)
             tracker.geofence = geofence
         tide_manager._prediction_cache.clear()
@@ -1166,6 +1192,7 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
                 "tide_provider": "AUTO",
                 "tide_datum": "CHART_DATUM",
                 "tide_unit": "METRES",
+                "timezone": "UTC",
             }
             env_defaults = Settings()
             env_overrides = {
@@ -1454,6 +1481,16 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
     @app.post("/api/ingest", dependencies=[Depends(_require_ingest)])
     async def post_ingest(request: Request) -> dict[str, Any]:
         """Accept raw AIS-catcher JSON payloads directly over HTTP POST (AIS-catcher -H)."""
+        if (
+            settings.ingest_mode.upper().strip() == "NONE"
+            or settings.effective_ingest_source_preset == "NONE"
+        ):
+            return {
+                "status": "ignored",
+                "reason": "no_source_selected",
+                "messages_processed": 0,
+                "active_vessels": len(tracker.active_transits),
+            }
         max_ingest_bytes = 1_048_576  # 1 MiB cap per HTTP ingest request
         body = await request.body()
         if len(body) > max_ingest_bytes:
@@ -1827,6 +1864,8 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
             "status": "ok" if db_ok else "degraded",
             "database": "ok" if db_ok else "error",
             "version": __version__,
+            "build_channel": os.environ.get("SHIPSY_BUILD_CHANNEL", "").strip(),
+            "commit_sha": os.environ.get("SHIPSY_COMMIT_SHA", "").strip()[:7],
             "ingestor_status": tracker.ingestor_status,
             "active_vessels": len(tracker.active_transits),
             "total_messages_received": tracker.total_messages_received,
@@ -1912,6 +1951,14 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
             _LOGGER.debug("WebSocket connection closed (%s)", err)
         finally:
             tracker.unsubscribe_ws(q)
+
+    @app.get("/{full_path:path}", include_in_schema=False)
+    async def spa_fallback(full_path: str) -> Response:
+        """Redirect unknown browser paths to the dashboard while preserving API/asset 404s."""
+        normalized = full_path.lstrip("/")
+        if normalized.startswith(("api/", "ws/", "assets/")) or normalized in ("api", "ws", "assets"):
+            raise HTTPException(status_code=404, detail="Not found")
+        return RedirectResponse(url="/", status_code=302)
 
     return app
 

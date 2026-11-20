@@ -11,9 +11,14 @@ RUN npm run build
 # Stage 2: Final Lightweight Python Runtime
 FROM python:3.12-slim
 
+ARG SHIPSY_COMMIT_SHA=""
+ARG SHIPSY_BUILD_CHANNEL=""
+
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
+    SHIPSY_COMMIT_SHA=${SHIPSY_COMMIT_SHA} \
+    SHIPSY_BUILD_CHANNEL=${SHIPSY_BUILD_CHANNEL} \
     DB_PATH=/data/ais_records.db \
     HOST=0.0.0.0 \
     PORT=8000 \

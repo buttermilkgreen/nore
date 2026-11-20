@@ -67,6 +67,10 @@ class Geofence:
         if self.mode == "NONE":
             return True, False, dist_km
 
+        if not self.has_home_location:
+            # Do not track against the default fallback coordinates when no home location or bbox is set
+            return False, True, dist_km
+
         if (
             self.mode == "BBOX"
             and self.lat_min is not None

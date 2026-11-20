@@ -16,7 +16,7 @@ from . import __version__
 _LOGGER = logging.getLogger("shipsy.geocoding")
 
 _NOMINATIM_BASE_URL = "https://nominatim.openstreetmap.org/search"
-_USER_AGENT = f"Shipsy-AIS-Tracker/{__version__} (https://github.com/jakesamuelblack/shipsy)"
+_USER_AGENT = f"Shipsy-AIS-Tracker/{__version__} (https://github.com/buttermilkgreen/shipsy)"
 
 # In-memory query cache: { query_lower: (expire_timestamp, results) }
 _GEOCODE_CACHE: dict[str, tuple[float, list[dict[str, Any]]]] = {}

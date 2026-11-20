@@ -6,6 +6,7 @@ import { LiveVesselsPanel } from "@/components/dashboard/LiveVesselsPanel";
 import { LeaderboardsGrid } from "@/components/dashboard/LeaderboardsGrid";
 import { RecentTransitsPanel } from "@/components/dashboard/RecentTransitsPanel";
 import { VesselInspectorDialog } from "@/components/dashboard/VesselInspectorDialog";
+import { OnboardingBanner, OnboardingDialog } from "@/components/dashboard/OnboardingDialog";
 import { AdminAuthDialog } from "@/components/settings/AdminAuthDialog";
 
 const DailyReportModal = React.lazy(() =>
@@ -65,6 +66,13 @@ export function App() {
   const [inspectedVessel, setInspectedVessel] = useState<LiveVessel | null>(null);
   const [requestedSettingsSection, setRequestedSettingsSection] = useState<string | null>(null);
   const [adminAuthOpen, setAdminAuthOpen] = useState(false);
+  const [onboardingDismissed, setOnboardingDismissed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("shipsy_onboarding_dismissed") === "1";
+    } catch {
+      return false;
+    }
+  });
   const [dashboardLayout, setDashboardLayout] = useState<DashboardTableConfig[]>(() => {
     return loadInitialDashboardLayout();
   });
@@ -364,8 +372,16 @@ export function App() {
     const tz =
       settingsData?.config?.timezone ||
       (settingsData?.ui_settings?.timezone as string) ||
-      "Europe/London";
+      "UTC";
     setActiveTimezone(tz);
+
+    if (settingsData?.ui_settings?.onboarding_completed === false) {
+      try {
+        setOnboardingDismissed(localStorage.getItem("shipsy_onboarding_dismissed") === "1");
+      } catch {
+        setOnboardingDismissed(false);
+      }
+    }
 
     setRelativeHeadingConfig({
       enabled: Boolean(settingsData?.ui_settings?.relative_heading_enabled),
@@ -373,6 +389,29 @@ export function App() {
       facingBearing: Number(settingsData?.ui_settings?.observer_facing_bearing ?? 180),
     });
   }, [settingsData]);
+
+  const onboardingRequired =
+    settingsData !== null && settingsData.ui_settings?.onboarding_completed === false;
+  const onboardingDialogOpen =
+    activeView === "dashboard" && onboardingRequired && !onboardingDismissed;
+
+  const handleDismissOnboarding = () => {
+    try {
+      localStorage.setItem("shipsy_onboarding_dismissed", "1");
+    } catch {
+      // ignore storage errors
+    }
+    setOnboardingDismissed(true);
+  };
+
+  const handleOpenOnboarding = () => {
+    try {
+      localStorage.removeItem("shipsy_onboarding_dismissed");
+    } catch {
+      // ignore storage errors
+    }
+    setOnboardingDismissed(false);
+  };
 
   return (
     <div className="min-h-screen pb-14 w-full max-w-full overflow-x-hidden">
@@ -403,6 +442,10 @@ export function App() {
       <main className="mx-auto max-w-[1400px] w-full min-w-0 max-w-full space-y-6 px-3 pt-4 sm:px-6 sm:pt-6">
         {activeView === "dashboard" ? (
           <>
+            {onboardingRequired && onboardingDismissed && (
+              <OnboardingBanner onOpenOnboarding={handleOpenOnboarding} />
+            )}
+
             <LiveVesselsPanel
               live={live}
               onSelectVessel={handleOpenVessel}
@@ -471,6 +514,17 @@ export function App() {
         onOpenChange={setAdminAuthOpen}
         onAuthenticated={() => {
           toast.success("Admin access unlocked");
+          refreshSettings();
+        }}
+      />
+
+      <OnboardingDialog
+        open={onboardingDialogOpen}
+        settingsData={settingsData}
+        onDismiss={handleDismissOnboarding}
+        onComplete={() => {
+          setOnboardingDismissed(false);
+          refreshAll();
           refreshSettings();
         }}
       />

@@ -408,12 +408,11 @@ export const LiveVesselsPanel: React.FC<LiveVesselsPanelProps> = ({
                           </div>
                           <div className="font-mono text-[11px] text-muted-foreground truncate">
                             MMSI {String(v.mmsi).trim()}
-                            {v.destination ? ` • ${v.destination.trim()}` : ""}
                           </div>
                         </div>
                       </div>
-                      <div className="shrink-0">
-                        {isMoored || statusMismatch ? (
+                      {(isMoored || statusMismatch) && (
+                        <div className="shrink-0">
                           <NavStatusBadge
                             navStatusString={v.nav_status_string}
                             isMoored={isMoored}
@@ -421,41 +420,17 @@ export const LiveVesselsPanel: React.FC<LiveVesselsPanelProps> = ({
                             sog={v.sog}
                             statusMismatch={statusMismatch}
                           />
-                        ) : (
-                          <Badge variant="live">
-                            ●{" "}
-                            {v.sog !== null
-                              ? `${Number(v.sog).toFixed(1)} kn`
-                              : "Live"}
-                          </Badge>
-                        )}
-                      </div>
+                        </div>
+                      )}
                     </div>
 
                     <div className="flex flex-wrap items-center gap-1.5">
                       <Badge variant="secondary">
                         {formatVesselType(v.vessel_type)}
                       </Badge>
-                      <Badge
-                        variant={
-                          v.vessel_class === "Class B" ? "purple" : "outline"
-                        }
-                      >
-                        {v.vessel_class || "Class A"}
-                      </Badge>
                       {v.ship_length && (
                         <Badge variant="outline" className="font-mono">
                           {v.ship_length}m
-                        </Badge>
-                      )}
-                      {v.ship_width && (
-                        <Badge variant="outline" className="font-mono" title={`Width: ${v.ship_width}m`}>
-                          ↔ {v.ship_width}m
-                        </Badge>
-                      )}
-                      {v.draught && v.draught > 0 && (
-                        <Badge variant="outline" className="font-mono" title={`Draught: ${Number(v.draught).toFixed(1)}m`}>
-                          ⚓ {Number(v.draught).toFixed(1)}m
                         </Badge>
                       )}
                       {!isMoored &&
@@ -528,33 +503,6 @@ export const LiveVesselsPanel: React.FC<LiveVesselsPanelProps> = ({
                             </div>
                           );
                         })()}
-                      </div>
-                      <div>
-                        <div className="text-[10px] uppercase text-muted-foreground">
-                          Distance
-                        </div>
-                        <div className="font-semibold text-foreground">
-                          {Number(v.current_distance_km).toFixed(2)} km{" "}
-                          <span className="text-[10px] font-normal text-muted-foreground">
-                            (Min {Number(v.min_distance_km).toFixed(2)})
-                          </span>
-                        </div>
-                      </div>
-                      <div>
-                        <div className="text-[10px] uppercase text-muted-foreground">
-                          Zone Time
-                        </div>
-                        <div className="font-semibold text-foreground">
-                          {formatDuration(v.duration_seconds)}
-                        </div>
-                      </div>
-                      <div className="col-span-2">
-                        <div className="text-[10px] uppercase text-muted-foreground">
-                          Last Ping
-                        </div>
-                        <div className="font-semibold text-muted-foreground">
-                          {formatDuration(v.idle_seconds)} ago
-                        </div>
                       </div>
                     </div>
                   </div>
