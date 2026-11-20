@@ -9,7 +9,7 @@ COPY frontend/ ./
 RUN npm run build
 
 # Stage 2: Final Lightweight Python Runtime
-FROM python:3.12-slim
+FROM python:3.15-slim
 
 ARG SHIPSY_COMMIT_SHA=""
 ARG SHIPSY_BUILD_CHANNEL=""
