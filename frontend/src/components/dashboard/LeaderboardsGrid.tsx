@@ -217,6 +217,27 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
   const displayedPeaks = expandedCards["peaks"] ? peaks.slice(0, 10) : peaks.slice(0, 3);
   const displayedDays = expandedCards["days"] ? daysOfWeek.slice(0, 10) : daysOfWeek.slice(0, 3);
 
+  const isLoading = leaderboards === null;
+
+  const renderEmptyOrLoadingRows = (colSpan: number, emptyText: string) => {
+    if (isLoading) {
+      return [0, 1, 2].map((idx) => (
+        <TableRow key={`skeleton-${idx}`}>
+          <TableCell colSpan={colSpan} className="py-2.5 px-3">
+            <div className="h-4 w-full animate-pulse rounded bg-muted/60" />
+          </TableCell>
+        </TableRow>
+      ));
+    }
+    return (
+      <TableRow>
+        <TableCell colSpan={colSpan} className="py-6 text-center text-xs text-muted-foreground">
+          {emptyText}
+        </TableCell>
+      </TableRow>
+    );
+  };
+
   const renderShowMoreButton = (id: string, totalCount: number) => {
     if (totalCount <= 3) return null;
     const isExpanded = Boolean(expandedCards[id]);
@@ -264,11 +285,7 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
               </TableHeader>
               <TableBody>
                 {frequent.length === 0 ? (
-                  <TableRow>
-                    <TableCell colSpan={4} className="py-6 text-center text-xs text-muted-foreground">
-                      No completed transits recorded yet.
-                    </TableCell>
-                  </TableRow>
+                  renderEmptyOrLoadingRows(4, "No completed transits recorded yet.")
                 ) : (
                   displayedFrequent.map((r, i) => (
                     <TableRow
@@ -342,11 +359,7 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
               </TableHeader>
               <TableBody>
                 {fastest.length === 0 ? (
-                  <TableRow>
-                    <TableCell colSpan={4} className="py-6 text-center text-xs text-muted-foreground">
-                      No speed records recorded yet.
-                    </TableCell>
-                  </TableRow>
+                  renderEmptyOrLoadingRows(4, "No speed records recorded yet.")
                 ) : (
                   displayedFastest.map((r, i) => (
                     <TableRow
@@ -457,11 +470,7 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
               </TableHeader>
               <TableBody>
                 {rows.length === 0 ? (
-                  <TableRow>
-                    <TableCell colSpan={4} className="py-6 text-center text-xs text-muted-foreground">
-                      {emptyText}
-                    </TableCell>
-                  </TableRow>
+                  renderEmptyOrLoadingRows(4, emptyText)
                 ) : (
                   displayedRows.map((r, i) => (
                     <TableRow
@@ -576,11 +585,7 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
               </TableHeader>
               <TableBody>
                 {cpaList.length === 0 ? (
-                  <TableRow>
-                    <TableCell colSpan={4} className="py-6 text-center text-xs text-muted-foreground">
-                      No distance records recorded yet.
-                    </TableCell>
-                  </TableRow>
+                  renderEmptyOrLoadingRows(4, "No distance records recorded yet.")
                 ) : (
                   displayedCpa.map((r, i) => (
                     <TableRow
@@ -654,11 +659,7 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
               </TableHeader>
               <TableBody>
                 {timeInZone.length === 0 ? (
-                  <TableRow>
-                    <TableCell colSpan={4} className="py-6 text-center text-xs text-muted-foreground">
-                      No zone duration records recorded yet.
-                    </TableCell>
-                  </TableRow>
+                  renderEmptyOrLoadingRows(4, "No zone duration records recorded yet.")
                 ) : (
                   displayedTimeInZone.map((r, i) => (
                     <TableRow
@@ -728,11 +729,7 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
               </TableHeader>
               <TableBody>
                 {moored.length === 0 ? (
-                  <TableRow>
-                    <TableCell colSpan={3} className="py-6 text-center text-xs text-muted-foreground">
-                      No moored vessels recorded yet.
-                    </TableCell>
-                  </TableRow>
+                  renderEmptyOrLoadingRows(3, "No moored vessels recorded yet.")
                 ) : (
                   displayedMoored.map((r, i) => (
                     <TableRow
@@ -799,11 +796,7 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
               </TableHeader>
               <TableBody>
                 {flags.length === 0 ? (
-                  <TableRow>
-                    <TableCell colSpan={3} className="py-6 text-center text-xs text-muted-foreground">
-                      No flag records recorded yet.
-                    </TableCell>
-                  </TableRow>
+                  renderEmptyOrLoadingRows(3, "No flag records recorded yet.")
                 ) : (
                   displayedFlags.map((r, i) => (
                     <TableRow key={r.country_name || i}>
@@ -849,11 +842,7 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
               </TableHeader>
               <TableBody>
                 {categories.length === 0 ? (
-                  <TableRow>
-                    <TableCell colSpan={3} className="py-6 text-center text-xs text-muted-foreground">
-                      No category records recorded yet.
-                    </TableCell>
-                  </TableRow>
+                  renderEmptyOrLoadingRows(3, "No category records recorded yet.")
                 ) : (
                   displayedCategories.map((r, i) => (
                     <TableRow key={r.category || i}>
@@ -899,11 +888,7 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
               </TableHeader>
               <TableBody>
                 {peaks.length === 0 ? (
-                  <TableRow>
-                    <TableCell colSpan={4} className="py-6 text-center text-xs text-muted-foreground">
-                      No concurrency peaks recorded yet.
-                    </TableCell>
-                  </TableRow>
+                  renderEmptyOrLoadingRows(4, "No concurrency peaks recorded yet.")
                 ) : (
                   displayedPeaks.map((r, i) => (
                     <TableRow key={r.hour_start || i}>
@@ -949,11 +934,7 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
               </TableHeader>
               <TableBody>
                 {daysOfWeek.length === 0 ? (
-                  <TableRow>
-                    <TableCell colSpan={3} className="py-6 text-center text-xs text-muted-foreground">
-                      No daily records recorded yet.
-                    </TableCell>
-                  </TableRow>
+                  renderEmptyOrLoadingRows(3, "No daily records recorded yet.")
                 ) : (
                   displayedDays.map((r, i) => (
                     <TableRow key={r.day_name || i}>

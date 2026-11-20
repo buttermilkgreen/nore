@@ -2814,7 +2814,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     Priority Vessel Types
                   </Label>
                   <p className="text-xs text-muted-foreground">
-                    Promote up to 2 of the largest vessels from each selected category into the story.
+                    Select any categories to prioritize. Up to 2 of the largest ships per selected category are promoted into the story.
                   </p>
                 </div>
                 <div className="flex flex-wrap gap-2 pt-1">

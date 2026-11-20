@@ -10,6 +10,7 @@ interface MetricsGridProps {
 }
 
 export const MetricsGrid: React.FC<MetricsGridProps> = ({ counts, tides = null }) => {
+  const isLoading = counts === null;
   const b = counts?.breakdown;
   const todayUnique = b?.today?.unique_vessels ?? counts?.today ?? 0;
   const todayTotal = counts?.today ?? b?.today?.transits ?? 0;
@@ -77,17 +78,25 @@ export const MetricsGrid: React.FC<MetricsGridProps> = ({ counts, tides = null }
               </span>
               {c.icon}
             </div>
-            <div className="my-1 sm:my-2 font-mono text-xl sm:text-3xl font-bold tracking-tight text-foreground truncate">
-              {c.unique}
-            </div>
+            {isLoading ? (
+              <div className="my-1 sm:my-2 h-7 sm:h-9 w-12 sm:w-16 animate-pulse rounded bg-muted" />
+            ) : (
+              <div className="my-1 sm:my-2 font-mono text-xl sm:text-3xl font-bold tracking-tight text-foreground truncate">
+                {c.unique}
+              </div>
+            )}
             <div className="flex items-center justify-between border-t border-border/60 pt-1.5 sm:pt-2 text-[9px] sm:text-[11px] text-muted-foreground min-w-0">
               <span className="hidden sm:inline truncate">Total Transits</span>
-              <span className="font-mono font-semibold text-foreground sm:ml-auto truncate">
-                {c.total}
-                <span className="font-sans font-normal text-muted-foreground sm:hidden">
-                  {" "}transits
+              {isLoading ? (
+                <span className="inline-block h-3.5 w-8 animate-pulse rounded bg-muted sm:ml-auto" />
+              ) : (
+                <span className="font-mono font-semibold text-foreground sm:ml-auto truncate">
+                  {c.total}
+                  <span className="font-sans font-normal text-muted-foreground sm:hidden">
+                    {" "}transits
+                  </span>
                 </span>
-              </span>
+              )}
             </div>
           </CardContent>
         </Card>

@@ -30,34 +30,31 @@ export function useDashboardData() {
   const fetchAll = useCallback(async (silent = false) => {
     if (!silent) setIsRefreshing(true);
     try {
-      const [liveRes, countsRes, lbRes, recentRes, tidesRes] = await Promise.all([
-        fetch(apiUrl("/api/live")),
-        fetch(apiUrl("/api/stats/counts")),
-        fetch(apiUrl("/api/stats/leaderboards")),
-        fetch(apiUrl("/api/transits/recent?limit=50")),
-        fetch(apiUrl("/api/tides")),
-      ]);
+      const fetchJson = async <T,>(
+        path: string,
+        onSuccess: (data: T) => void
+      ) => {
+        try {
+          const res = await fetch(apiUrl(path));
+          if (res.ok) {
+            const data = (await res.json()) as T;
+            onSuccess(data);
+          }
+        } catch (err) {
+          console.error(`Error fetching ${path}:`, err);
+        }
+      };
 
-      if (liveRes.ok) {
-        const data = (await liveRes.json()) as LiveSnapshot;
-        setLive(data);
-      }
-      if (countsRes.ok) {
-        const data = (await countsRes.json()) as StatsCounts;
-        setCounts(data);
-      }
-      if (lbRes.ok) {
-        const data = (await lbRes.json()) as LeaderboardsData;
-        setLeaderboards(data);
-      }
-      if (recentRes.ok) {
-        const data = (await recentRes.json()) as RecentTransitsResponse;
-        setRecentTransits(data);
-      }
-      if (tidesRes.ok) {
-        const data = (await tidesRes.json()) as TideData;
-        setTides(data);
-      }
+      await Promise.all([
+        fetchJson<LiveSnapshot>("/api/live", setLive),
+        fetchJson<StatsCounts>("/api/stats/counts", setCounts),
+        fetchJson<LeaderboardsData>("/api/stats/leaderboards", setLeaderboards),
+        fetchJson<RecentTransitsResponse>(
+          "/api/transits/recent?limit=50",
+          setRecentTransits
+        ),
+        fetchJson<TideData>("/api/tides", setTides),
+      ]);
     } catch (err) {
       console.error("Error refreshing dashboard data:", err);
     } finally {

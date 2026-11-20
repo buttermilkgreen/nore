@@ -40,6 +40,7 @@ export const RecentTransitsPanel: React.FC<RecentTransitsPanelProps> = ({
   const [internalSelectedVessel, setInternalSelectedVessel] = useState<LiveVessel | null>(null);
   const [currentPage, setCurrentPage] = useState(1);
 
+  const isLoading = recentTransits === null;
   const rawTransits = recentTransits?.transits || [];
   // Cap to the last 50 ships
   const transits = rawTransits.slice(0, 50);
@@ -149,9 +150,13 @@ export const RecentTransitsPanel: React.FC<RecentTransitsPanelProps> = ({
               <CardTitle className="flex items-center gap-2 text-base sm:text-lg">
                 <History className="h-4 w-4 text-sky-400" />
                 <span>Recent Passings</span>
-                <Badge variant="secondary" className="font-mono text-xs">
-                  {count} transits
-                </Badge>
+                {isLoading ? (
+                  <span className="inline-block h-5 w-20 animate-pulse rounded-full bg-muted" />
+                ) : (
+                  <Badge variant="secondary" className="font-mono text-xs">
+                    {count} transits
+                  </Badge>
+                )}
               </CardTitle>
               <CardDescription className="text-xs">
                 Historical record of vessel transits
@@ -171,7 +176,13 @@ export const RecentTransitsPanel: React.FC<RecentTransitsPanelProps> = ({
           </div>
         </CardHeader>
         <CardContent className="p-0">
-          {transits.length === 0 ? (
+          {isLoading ? (
+            <div className="space-y-3 p-4 sm:p-6">
+              {[0, 1, 2].map((i) => (
+                <div key={i} className="h-10 w-full animate-pulse rounded-md bg-muted/60" />
+              ))}
+            </div>
+          ) : transits.length === 0 ? (
             <div className="py-12 px-4 text-center text-xs text-muted-foreground">
               Transits will appear here as vessels are recorded.
             </div>

@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback, Suspense } from "react";
-import { Ship, MapPin, ArrowRight } from "lucide-react";
+import { Ship, MapPin, ArrowRight, Gauge, Compass } from "lucide-react";
 import {
   Card,
   CardHeader,
@@ -243,7 +243,7 @@ export const LiveVesselsPanel: React.FC<LiveVesselsPanelProps> = ({
                     {count} active
                   </Badge>
                 </CardTitle>
-                <CardDescription className="text-xs truncate">
+                <CardDescription className="hidden sm:block text-xs truncate">
                   Vessels actively transmitting AIS telemetry inside the
                   geofenced zone
                 </CardDescription>
@@ -381,8 +381,8 @@ export const LiveVesselsPanel: React.FC<LiveVesselsPanelProps> = ({
               </Table>
             </div>
 
-            {/* Mobile View: Edge-to-Edge shadcn Card Deck */}
-            <div className="flex flex-col gap-3 p-3 md:hidden">
+            {/* Mobile View: Compact shadcn Card Deck */}
+            <div className="flex flex-col gap-2 p-2 md:hidden">
               {vessels.map((v) => {
                 const isMoored = isVesselCurrentlyMoored(
                   v.sog,
@@ -392,117 +392,53 @@ export const LiveVesselsPanel: React.FC<LiveVesselsPanelProps> = ({
                   v.sog,
                   v.nav_status_string
                 );
+                const hasOtherStatus =
+                  !isMoored &&
+                  !statusMismatch &&
+                  Boolean(v.nav_status_string) &&
+                  v.nav_status_string !== "Not defined" &&
+                  formatNavStatus(v.nav_status_string) !== "Under Way";
+                const hInfo = parseHeading(v.heading, v.cog);
+
+                const metaParts: string[] = [formatVesselType(v.vessel_type)];
+                if (v.ship_length) metaParts.push(`${v.ship_length}m`);
+                metaParts.push(
+                  v.sog !== null ? `${Number(v.sog).toFixed(1)} kn` : "—"
+                );
+                if (hInfo) {
+                  metaParts.push(
+                    hInfo.isPrioritised && hInfo.relativeLabel
+                      ? hInfo.relativeLabel
+                      : `${hInfo.cardinal} (${hInfo.degrees}°)`
+                  );
+                }
 
                 return (
                   <div
                     key={v.mmsi}
                     onClick={() => handleVesselClick(v)}
-                    className="flex flex-col gap-2.5 rounded-lg border border-border bg-background/70 p-3.5 transition-colors hover:border-sky-500/40 active:bg-accent/30 cursor-pointer min-w-0 max-w-full overflow-hidden"
+                    className="flex items-center gap-2.5 rounded-lg border border-border bg-background/70 p-2.5 transition-colors hover:border-sky-500/40 active:bg-accent/30 cursor-pointer min-w-0 max-w-full overflow-hidden"
                   >
-                    <div className="flex items-start justify-between gap-2 min-w-0">
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <VesselThumbnail vessel={v} />
-                        <div className="min-w-0">
-                          <div className="text-sm font-semibold text-foreground truncate">
-                            {formatVesselName(v.vessel_name)}
-                          </div>
-                          <div className="font-mono text-[11px] text-muted-foreground truncate">
-                            MMSI {String(v.mmsi).trim()}
-                          </div>
+                    <VesselThumbnail vessel={v} />
+                    <div className="flex-1 min-w-0 space-y-1">
+                      <div className="flex items-center justify-between gap-2 min-w-0">
+                        <div className="text-sm font-semibold text-foreground truncate">
+                          {formatVesselName(v.vessel_name)}
                         </div>
-                      </div>
-                      {(isMoored || statusMismatch) && (
-                        <div className="shrink-0">
-                          <NavStatusBadge
-                            navStatusString={v.nav_status_string}
-                            isMoored={isMoored}
-                            mooredSeconds={v.moored_seconds}
-                            sog={v.sog}
-                            statusMismatch={statusMismatch}
-                          />
-                        </div>
-                      )}
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <Badge variant="secondary">
-                        {formatVesselType(v.vessel_type)}
-                      </Badge>
-                      {v.ship_length && (
-                        <Badge variant="outline" className="font-mono">
-                          {v.ship_length}m
-                        </Badge>
-                      )}
-                      {!isMoored &&
-                        v.nav_status_string &&
-                        v.nav_status_string !== "Not defined" &&
-                        formatNavStatus(v.nav_status_string) !== "Under Way" && (
-                          <NavStatusBadge
-                            navStatusString={v.nav_status_string}
-                            isMoored={false}
-                          />
+                        {(isMoored || statusMismatch || hasOtherStatus) && (
+                          <div className="shrink-0">
+                            <NavStatusBadge
+                              navStatusString={v.nav_status_string}
+                              isMoored={isMoored}
+                              mooredSeconds={v.moored_seconds}
+                              sog={v.sog}
+                              statusMismatch={statusMismatch}
+                            />
+                          </div>
                         )}
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-2 rounded-md border border-border/60 bg-card p-2.5 font-mono text-xs">
-                      <div>
-                        <div className="text-[10px] uppercase text-muted-foreground">
-                          Speed (SOG)
-                        </div>
-                        <div className="font-semibold text-foreground">
-                          {v.sog !== null
-                            ? `${Number(v.sog).toFixed(1)} kn`
-                            : "—"}{" "}
-                          <span className="text-[10px] font-normal text-muted-foreground">
-                            (max {Number(v.max_sog_knots || 0).toFixed(1)})
-                          </span>
-                        </div>
                       </div>
-                      <div>
-                        <div className="text-[10px] uppercase text-muted-foreground">
-                          Heading
-                        </div>
-                        {(() => {
-                          const hInfo = parseHeading(v.heading, v.cog);
-                          if (!hInfo) {
-                            return <div className="font-semibold text-foreground">—</div>;
-                          }
-                          if (hInfo.isPrioritised && hInfo.relativeLabel) {
-                            return (
-                              <>
-                                <div className="font-semibold text-foreground leading-tight truncate">
-                                  {hInfo.relativeLabel}
-                                </div>
-                                <div className="font-mono text-[10px] text-muted-foreground mt-0.5 truncate">
-                                  {hInfo.cardinal} ({hInfo.degrees}°)
-                                </div>
-                              </>
-                            );
-                          }
-                          if (hInfo.relativeEnabled && hInfo.relativeLabel) {
-                            return (
-                              <>
-                                <div className="font-semibold text-foreground leading-tight truncate">
-                                  {hInfo.cardinal}{" "}
-                                  <span className="text-[10px] font-normal text-muted-foreground">
-                                    ({hInfo.degrees}°)
-                                  </span>
-                                </div>
-                                <div className="font-mono text-[10px] text-muted-foreground mt-0.5 truncate">
-                                  {hInfo.relativeLabel}
-                                </div>
-                              </>
-                            );
-                          }
-                          return (
-                            <div className="font-semibold text-foreground leading-tight truncate">
-                              {hInfo.cardinal}{" "}
-                              <span className="text-[10px] font-normal text-muted-foreground">
-                                ({hInfo.degrees}°)
-                              </span>
-                            </div>
-                          );
-                        })()}
+                      <div className="text-xs text-muted-foreground font-mono truncate">
+                        {metaParts.join(" · ")}
                       </div>
                     </div>
                   </div>
