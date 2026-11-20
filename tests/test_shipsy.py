@@ -2636,7 +2636,14 @@ class TestShipsyCore(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as td:
             db_path = Path(td) / "test_vessel_api.db"
             photos_dir = Path(td) / "photos"
-            cfg = Settings(db_path=str(db_path), enable_debug=True)
+            cfg = Settings(
+                db_path=str(db_path),
+                enable_debug=True,
+                geofence_mode="RADIUS",
+                home_lat=51.45,
+                home_lon=-2.71,
+                radius_km=15.0,
+            )
             app = create_app(custom_settings=cfg, photos_dir=str(photos_dir))
 
             async with app.router.lifespan_context(app):

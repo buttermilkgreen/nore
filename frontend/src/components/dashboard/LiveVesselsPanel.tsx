@@ -25,7 +25,6 @@ const LiveVesselsMap = React.lazy(() =>
 );
 import {
   formatDuration,
-  formatNavStatus,
   formatVesselName,
   formatVesselType,
   hasMooredStatusMismatch,
@@ -392,12 +391,6 @@ export const LiveVesselsPanel: React.FC<LiveVesselsPanelProps> = ({
                   v.sog,
                   v.nav_status_string
                 );
-                const hasOtherStatus =
-                  !isMoored &&
-                  !statusMismatch &&
-                  Boolean(v.nav_status_string) &&
-                  v.nav_status_string !== "Not defined" &&
-                  formatNavStatus(v.nav_status_string) !== "Under Way";
                 const hInfo = parseHeading(v.heading, v.cog);
 
                 const metaParts: string[] = [formatVesselType(v.vessel_type)];
@@ -425,17 +418,15 @@ export const LiveVesselsPanel: React.FC<LiveVesselsPanelProps> = ({
                         <div className="text-sm font-semibold text-foreground truncate">
                           {formatVesselName(v.vessel_name)}
                         </div>
-                        {(isMoored || statusMismatch || hasOtherStatus) && (
-                          <div className="shrink-0">
-                            <NavStatusBadge
-                              navStatusString={v.nav_status_string}
-                              isMoored={isMoored}
-                              mooredSeconds={v.moored_seconds}
-                              sog={v.sog}
-                              statusMismatch={statusMismatch}
-                            />
-                          </div>
-                        )}
+                        <div className="shrink-0">
+                          <NavStatusBadge
+                            navStatusString={v.nav_status_string}
+                            isMoored={isMoored}
+                            mooredSeconds={v.moored_seconds}
+                            sog={v.sog}
+                            statusMismatch={statusMismatch}
+                          />
+                        </div>
                       </div>
                       <div className="text-xs text-muted-foreground font-mono truncate">
                         {metaParts.join(" · ")}
