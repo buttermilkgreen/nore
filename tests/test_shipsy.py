@@ -4540,6 +4540,48 @@ class UnconfiguredIngestAndGeofenceTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(body["messages_processed"], 0)
                     self.assertEqual(body["active_vessels"], 0)
 
+    async def test_public_root_icons_and_manifest_served(self) -> None:
+        try:
+            import httpx
+            from app.main import FRONTEND_DIST_DIR, create_app
+        except ModuleNotFoundError as err:
+            self.skipTest(f"Optional web dependency not installed: {err}")
+
+        if not (FRONTEND_DIST_DIR / "favicon.ico").is_file():
+            self.skipTest("frontend/dist assets not built")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cfg = Settings(
+                db_path=str(Path(tmpdir) / "shipsy.db"),
+                ingest_mode="NONE",
+                ingest_source_preset="NONE",
+                mqtt_host="disabled",
+                home_lat=51.05,
+                home_lon=1.50,
+            )
+            app = create_app(custom_settings=cfg, photos_dir=str(Path(tmpdir) / "photos"))
+            async with app.router.lifespan_context(app):
+                async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=app),
+                    base_url="http://test",
+                    follow_redirects=False,
+                ) as client:
+                    for path in (
+                        "/favicon.ico",
+                        "/favicon-16x16.png",
+                        "/favicon-32x32.png",
+                        "/apple-touch-icon.png",
+                        "/icon-192.png",
+                        "/icon-512.png",
+                        "/og-image.jpg",
+                        "/manifest.webmanifest",
+                    ):
+                        res = await client.get(path)
+                        self.assertEqual(res.status_code, 200, f"Expected 200 for {path}")
+
+                    unknown = await client.get("/nonexistent-page")
+                    self.assertEqual(unknown.status_code, 302)
+
 
 if __name__ == "__main__":
     unittest.main()

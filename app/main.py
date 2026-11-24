@@ -1952,10 +1952,26 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
         finally:
             tracker.unsubscribe_ws(q)
 
+    _PUBLIC_ROOT_FILES: dict[str, str] = {
+        "favicon.ico": "image/x-icon",
+        "favicon-16x16.png": "image/png",
+        "favicon-32x32.png": "image/png",
+        "apple-touch-icon.png": "image/png",
+        "icon-192.png": "image/png",
+        "icon-512.png": "image/png",
+        "og-image.jpg": "image/jpeg",
+        "manifest.webmanifest": "application/manifest+json",
+    }
+
     @app.get("/{full_path:path}", include_in_schema=False)
     async def spa_fallback(full_path: str) -> Response:
-        """Redirect unknown browser paths to the dashboard while preserving API/asset 404s."""
+        """Serve root public icon/manifest files or redirect unknown browser paths to the dashboard."""
         normalized = full_path.lstrip("/")
+        if normalized in _PUBLIC_ROOT_FILES:
+            target = FRONTEND_DIST_DIR / normalized
+            if target.is_file():
+                return FileResponse(path=str(target), media_type=_PUBLIC_ROOT_FILES[normalized])
+            raise HTTPException(status_code=404, detail="Not found")
         if normalized.startswith(("api/", "ws/", "assets/")) or normalized in ("api", "ws", "assets"):
             raise HTTPException(status_code=404, detail="Not found")
         return RedirectResponse(url="/", status_code=302)

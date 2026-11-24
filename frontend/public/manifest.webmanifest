@@ -1,0 +1,23 @@
+{
+  "name": "Shipsy — Ship Tracker Dashboard",
+  "short_name": "Shipsy",
+  "description": "Live maritime AIS ship tracker, tides, and transit dashboard.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#d4effa",
+  "theme_color": "#d4effa",
+  "icons": [
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

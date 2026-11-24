@@ -8,6 +8,7 @@ import {
 } from "@/components/ui/popover";
 import { formatRelativeTime, formatShortTime } from "@/lib/formatters";
 import { resolvePhotoUrl } from "@/lib/api";
+import shipsyLogo from "@/assets/shipsy-logo.png";
 import type {
   IngestionStatus,
   StatsCounts,
@@ -159,9 +160,11 @@ export const Header: React.FC<HeaderProps> = ({
             onClick={() => onNavigate("dashboard")}
             className="flex items-center gap-2.5 text-left transition-opacity hover:opacity-90 focus:outline-none"
           >
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl border border-sky-500/35 bg-gradient-to-br from-sky-500/20 to-emerald-500/20 shadow-sm">
-              <Ship className="h-5 w-5 text-sky-400" />
-            </div>
+            <img
+              src={shipsyLogo}
+              alt="Shipsy logo"
+              className="h-9 w-auto shrink-0 select-none object-contain drop-shadow-sm dark:drop-shadow-[0_0_6px_rgba(56,189,248,0.22)]"
+            />
             <div>
               <h1 className="text-lg font-bold tracking-tight text-foreground">
                 Shipsy
