@@ -4601,7 +4601,7 @@ class UnconfiguredIngestAndGeofenceTests(unittest.IsolatedAsyncioTestCase):
             )
             src_app = create_app(custom_settings=src_cfg, photos_dir=str(Path(tmpdir) / "src_photos"))
             async with src_app.router.lifespan_context(src_app):
-                db = src_app.state.database
+                db = src_app.state.db
                 await db.update_system_settings({"timezone": "Europe/London"})
                 await db.conn.execute(
                     """
