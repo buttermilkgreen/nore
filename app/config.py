@@ -93,6 +93,7 @@ class _SettingsMixin:
     worldtides_api_key: str | None
     admin_token: str | None
     ingest_token: str | None
+    nore_mcp_api_key: str | None
     cors_origins: str
 
     @property
@@ -243,6 +244,7 @@ class _SettingsMixin:
         "tide_unit",
         "ukho_api_key",
         "worldtides_api_key",
+        "nore_mcp_api_key",
     )
 
     def reset_to_defaults(self, base_settings: _SettingsMixin | None = None) -> None:
@@ -365,6 +367,9 @@ class _SettingsMixin:
             elif k_lower == "worldtides_api_key":
                 val = str(v).strip() if v is not None and str(v).strip() not in ("", "none", "null") else None
                 setattr(self, k_lower, val)
+            elif k_lower == "nore_mcp_api_key":
+                val = str(v).strip() if v is not None and str(v).strip() not in ("", "none", "null") else None
+                setattr(self, k_lower, val)
 
 
 def sync_to_env_file(updates: dict[str, Any], env_path: Path | str = ".env") -> bool:
@@ -413,6 +418,7 @@ def sync_to_env_file(updates: dict[str, Any], env_path: Path | str = ".env") -> 
         "tide_unit": "TIDE_UNIT",
         "ukho_api_key": "UKHO_API_KEY",
         "worldtides_api_key": "WORLDTIDES_API_KEY",
+        "nore_mcp_api_key": "NORE_MCP_API_KEY",
     }
 
     try:
@@ -538,6 +544,7 @@ if _HAS_PYDANTIC_SETTINGS:
         enable_wrapped: bool = Field(default=True, validation_alias="ENABLE_WRAPPED")
         admin_token: str | None = Field(default=None, validation_alias="ADMIN_TOKEN")
         ingest_token: str | None = Field(default=None, validation_alias="INGEST_TOKEN")
+        nore_mcp_api_key: str | None = Field(default=None, validation_alias="NORE_MCP_API_KEY")
         cors_origins: str = Field(default="", validation_alias="CORS_ORIGINS")
 
         @field_validator(
@@ -560,6 +567,7 @@ if _HAS_PYDANTIC_SETTINGS:
             "worldtides_api_key",
             "admin_token",
             "ingest_token",
+            "nore_mcp_api_key",
             mode="before",
         )
         @classmethod
@@ -686,4 +694,6 @@ else:
             self.admin_token = str(raw_admin_token).strip() or None if raw_admin_token else None
             raw_ingest_token = _get("ingest_token", "INGEST_TOKEN", None)
             self.ingest_token = str(raw_ingest_token).strip() or None if raw_ingest_token else None
+            raw_mcp_key = _get("nore_mcp_api_key", "NORE_MCP_API_KEY", None)
+            self.nore_mcp_api_key = str(raw_mcp_key).strip() or None if raw_mcp_key else None
             self.cors_origins = str(_get("cors_origins", "CORS_ORIGINS", "") or "").strip()

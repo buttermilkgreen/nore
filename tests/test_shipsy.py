@@ -4582,6 +4582,345 @@ class UnconfiguredIngestAndGeofenceTests(unittest.IsolatedAsyncioTestCase):
                     unknown = await client.get("/nonexistent-page")
                     self.assertEqual(unknown.status_code, 302)
 
+    async def test_database_backup_and_restore_roundtrip(self) -> None:
+        """Verify downloading a SQLite backup and restoring it into a fresh instance preserves transits."""
+        try:
+            import httpx
+            from app.main import create_app
+        except ModuleNotFoundError as err:
+            self.skipTest(f"Optional web dependency not installed: {err}")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            src_cfg = Settings(
+                db_path=str(Path(tmpdir) / "source.db"),
+                ingest_mode="NONE",
+                ingest_source_preset="NONE",
+                mqtt_host="disabled",
+                home_lat=51.05,
+                home_lon=1.50,
+            )
+            src_app = create_app(custom_settings=src_cfg, photos_dir=str(Path(tmpdir) / "src_photos"))
+            async with src_app.router.lifespan_context(src_app):
+                db = src_app.state.database
+                await db.update_system_settings({"timezone": "Europe/London"})
+                await db.conn.execute(
+                    """
+                    INSERT INTO transits (mmsi, vessel_name, vessel_type, start_time, end_time, duration_seconds, is_active)
+                    VALUES (235000111, 'NORE EXPLORER', 'Cargo Ship', '2026-01-01T10:00:00Z', '2026-01-01T10:30:00Z', 1800, 0)
+                    """
+                )
+                await db.conn.commit()
+
+                async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=src_app),
+                    base_url="http://test",
+                ) as client:
+                    backup_res = await client.get("/api/system/backup")
+                    self.assertEqual(backup_res.status_code, 200)
+                    backup_bytes = backup_res.content
+                    self.assertTrue(backup_bytes.startswith(b"SQLite format 3\x00"))
+
+            # Restore into a brand-new empty database (simulating fresh Nore deployment)
+            dst_cfg = Settings(
+                db_path=str(Path(tmpdir) / "nore_fresh.db"),
+                ingest_mode="NONE",
+                ingest_source_preset="NONE",
+                mqtt_host="disabled",
+                home_lat=51.05,
+                home_lon=1.50,
+            )
+            dst_app = create_app(custom_settings=dst_cfg, photos_dir=str(Path(tmpdir) / "dst_photos"))
+            async with dst_app.router.lifespan_context(dst_app):
+                async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=dst_app),
+                    base_url="http://test",
+                ) as client:
+                    restore_res = await client.post(
+                        "/api/system/restore",
+                        content=backup_bytes,
+                        headers={"Content-Type": "application/octet-stream"},
+                    )
+                    self.assertEqual(restore_res.status_code, 200)
+                    body = restore_res.json()
+                    self.assertEqual(body["status"], "restarting")
+                    self.assertEqual(body["transits_count"], 1)
+
+                    # Verify restored data is queryable immediately
+                    recent_res = await client.get("/api/transits/recent")
+                    self.assertEqual(recent_res.status_code, 200)
+                    items = recent_res.json().get("items", [])
+                    self.assertEqual(len(items), 1)
+                    self.assertEqual(items[0]["vessel_name"], "NORE EXPLORER")
+
+    async def test_database_restore_rejects_invalid_file(self) -> None:
+        """Verify restoring a non-SQLite or unrelated SQLite file returns 400 without corrupting the DB."""
+        try:
+            import httpx
+            from app.main import create_app
+        except ModuleNotFoundError as err:
+            self.skipTest(f"Optional web dependency not installed: {err}")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cfg = Settings(
+                db_path=str(Path(tmpdir) / "shipsy.db"),
+                ingest_mode="NONE",
+                ingest_source_preset="NONE",
+                mqtt_host="disabled",
+                home_lat=51.05,
+                home_lon=1.50,
+            )
+            app = create_app(custom_settings=cfg, photos_dir=str(Path(tmpdir) / "photos"))
+            async with app.router.lifespan_context(app):
+                async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=app),
+                    base_url="http://test",
+                ) as client:
+                    bad_res = await client.post(
+                        "/api/system/restore",
+                        content=b"not a valid sqlite database",
+                    )
+                    self.assertEqual(bad_res.status_code, 400)
+
+                    # Valid SQLite file but missing transits/settings tables
+                    other_db = Path(tmpdir) / "other.db"
+                    conn = sqlite3.connect(str(other_db))
+                    conn.execute("CREATE TABLE unrelated (id INTEGER PRIMARY KEY);")
+                    conn.commit()
+                    conn.close()
+
+                    wrong_schema_res = await client.post(
+                        "/api/system/restore",
+                        content=other_db.read_bytes(),
+                    )
+                    self.assertEqual(wrong_schema_res.status_code, 400)
+
+    async def test_database_backup_validate_and_replace_unit(self) -> None:
+        """Verify Database.create_backup, validate_backup_file, and replace_database_file without HTTP dependencies."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            src_db = Database(db_path=str(Path(tmpdir) / "shipsy_src.db"))
+            await src_db.connect()
+            try:
+                await src_db.update_system_settings({"timezone": "America/New_York"})
+                await src_db.conn.execute(
+                    """
+                    INSERT INTO transits (mmsi, vessel_name, vessel_type, start_time, end_time, duration_seconds, is_active)
+                    VALUES (366000999, 'NORE PIONEER', 'Tug', '2026-02-01T12:00:00Z', '2026-02-01T12:20:00Z', 1200, 0)
+                    """
+                )
+                await src_db.conn.commit()
+                backup_path = Path(tmpdir) / "backup.db"
+                await src_db.create_backup(backup_path)
+            finally:
+                await src_db.close()
+
+            meta = Database.validate_backup_file(backup_path)
+            self.assertEqual(meta["transits_count"], 1)
+
+            bad_file = Path(tmpdir) / "bad.db"
+            bad_file.write_bytes(b"not sqlite")
+            with self.assertRaises(ValueError):
+                Database.validate_backup_file(bad_file)
+
+            dst_db = Database(db_path=str(Path(tmpdir) / "nore_dst.db"))
+            await dst_db.connect()
+            try:
+                await dst_db.replace_database_file(backup_path)
+                cur = await dst_db.conn.execute(
+                    "SELECT vessel_name FROM transits WHERE mmsi = 366000999"
+                )
+                row = await cur.fetchone()
+                self.assertIsNotNone(row)
+                self.assertEqual(row[0], "NORE PIONEER")
+                settings_map = await dst_db.get_system_settings()
+                self.assertEqual(settings_map.get("timezone"), "America/New_York")
+            finally:
+                await dst_db.close()
+
+
+class TestMcpAndAgentSupport(unittest.IsolatedAsyncioTestCase):
+    """Unit and integration tests for read-only MCP and agent endpoints."""
+
+    async def _seed_sample_db(self, db_path: Path) -> None:
+        db = Database(db_path=str(db_path))
+        await db.connect()
+        try:
+            now = datetime.now(timezone.utc)
+            t1_start = (now - timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            t1_end = (now - timedelta(hours=1, minutes=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            t2_start = (now - timedelta(hours=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            t2_end = (now - timedelta(hours=4, minutes=20)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+            await db.conn.execute(
+                """
+                INSERT INTO transits (
+                    mmsi, vessel_name, vessel_type, vessel_class, call_sign, imo_number,
+                    ship_length, ship_width, draught, destination, start_time, end_time,
+                    duration_seconds, max_sog_knots, avg_sog_knots, min_distance_km,
+                    distance_travelled_km, was_moored, moored_duration_seconds, ping_count, is_active
+                ) VALUES
+                    (235081100, 'SEVERN SPIRIT', 'Passenger Ship', 'A', '2HSS4', '9460887',
+                     213, 30, 7.2, 'BRISTOL', ?, ?, 1800, 14.5, 13.1, 1.2, 12.0, 0, 0, 20, 0),
+                    (235092211, 'AVONMOUTH TRADER', 'Cargo Ship', 'A', '2ATB8', '9811012',
+                     294, 44, 13.5, 'AVONMOUTH', ?, ?, 2400, 11.8, 10.5, 0.0, 10.0, 0, 0, 25, 0)
+                """,
+                (t1_start, t1_end, t2_start, t2_end),
+            )
+            await db.conn.commit()
+        finally:
+            await db.close()
+
+    async def test_readonly_query_layer_and_write_protection(self) -> None:
+        """Verify read-only MCP query helpers and strict SQLite mode=ro write protection."""
+        from app.mcp_server import (
+            _open_readonly_db,
+            query_period_summary_sync,
+            query_recent_activity_sync,
+            query_search_vessel_sync,
+            query_transits_sync,
+        )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "mcp_test.db"
+            await self._seed_sample_db(db_path)
+
+            # Confirm connection rejects any write attempt
+            with _open_readonly_db(db_path) as ro_conn:
+                with self.assertRaises(sqlite3.OperationalError):
+                    ro_conn.execute("DELETE FROM transits")
+
+            now = datetime.now(timezone.utc)
+            start_day = (now - timedelta(days=1)).strftime("%Y-%m-%d")
+            end_day = now.strftime("%Y-%m-%d")
+
+            transits_res = query_transits_sync(db_path, start_day, end_day, limit=10)
+            self.assertEqual(transits_res["count"], 2)
+
+            summary_res = query_period_summary_sync(db_path, start_day, end_day, top_n=3)
+            self.assertEqual(summary_res["total_transits"], 2)
+            self.assertEqual(summary_res["unique_vessels"], 2)
+            self.assertEqual(summary_res["top_fastest_knots"][0]["vessel_name"], "SEVERN SPIRIT")
+            self.assertEqual(summary_res["top_longest_m"][0]["vessel_name"], "AVONMOUTH TRADER")
+            # AVONMOUTH TRADER has min_distance_km=0.0, which must be excluded from closest
+            self.assertEqual(len(summary_res["top_closest_km"]), 1)
+            self.assertEqual(summary_res["top_closest_km"][0]["vessel_name"], "SEVERN SPIRIT")
+
+            search_res = query_search_vessel_sync(db_path, "2HSS4", limit=10)
+            self.assertEqual(search_res["vessel_count"], 1)
+            self.assertEqual(search_res["vessels"][0]["mmsi"], 235081100)
+
+            recent_res = query_recent_activity_sync(db_path, hours=24, now=now)
+            self.assertEqual(recent_res["total_transits"], 2)
+            self.assertEqual(recent_res["unique_vessels"], 2)
+
+    def test_mcp_api_key_settings_and_override(self) -> None:
+        """Verify NORE_MCP_API_KEY loads into Settings and supports live overrides."""
+        s = Settings(NORE_MCP_API_KEY="nore_test_key_123")
+        self.assertEqual(s.nore_mcp_api_key, "nore_test_key_123")
+        s.apply_overrides({"nore_mcp_api_key": ""})
+        self.assertIsNone(s.nore_mcp_api_key)
+
+    async def test_mcp_and_agent_http_auth_and_endpoints(self) -> None:
+        """Verify /mcp and /api/v1/agent/summary gating, 401 auth, and tool/summary execution."""
+        try:
+            import httpx  # noqa: F401
+            from app.main import create_app
+        except ImportError:
+            self.skipTest("fastapi/httpx not installed in current Python environment")
+
+        import httpx
+        from app.mcp_server import has_mcp_sdk
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "mcp_http.db"
+            await self._seed_sample_db(db_path)
+
+            # 1. Disabled when NORE_MCP_API_KEY is unset
+            disabled_settings = Settings(
+                DB_PATH=str(db_path),
+                INGEST_MODE="NONE",
+                GEOFENCE_MODE="NONE",
+                NORE_MCP_API_KEY="",
+            )
+            disabled_app = create_app(custom_settings=disabled_settings, photos_dir=str(Path(tmpdir) / "photos"))
+            async with disabled_app.router.lifespan_context(disabled_app):
+                async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=disabled_app),
+                    base_url="http://test",
+                ) as client:
+                    r_mcp = await client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+                    self.assertEqual(r_mcp.status_code, 503)
+                    r_agent = await client.get("/api/v1/agent/summary")
+                    self.assertEqual(r_agent.status_code, 503)
+
+            # 2. Protected with NORE_MCP_API_KEY
+            api_key = "nore_super_secret_token_abc"
+            enabled_settings = Settings(
+                DB_PATH=str(db_path),
+                INGEST_MODE="NONE",
+                GEOFENCE_MODE="NONE",
+                NORE_MCP_API_KEY=api_key,
+            )
+            enabled_app = create_app(custom_settings=enabled_settings, photos_dir=str(Path(tmpdir) / "photos"))
+            async with enabled_app.router.lifespan_context(enabled_app):
+                async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=enabled_app),
+                    base_url="http://test",
+                ) as client:
+                    # Missing token -> 401
+                    r_unauth = await client.get("/api/v1/agent/summary")
+                    self.assertEqual(r_unauth.status_code, 401)
+
+                    # Invalid token -> 401
+                    r_bad = await client.post(
+                        "/mcp",
+                        headers={"Authorization": "Bearer wrong_token"},
+                        json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+                    )
+                    self.assertEqual(r_bad.status_code, 401)
+
+                    # Valid token on REST summary -> 200
+                    r_ok = await client.get(
+                        "/api/v1/agent/summary",
+                        headers={"Authorization": f"Bearer {api_key}"},
+                    )
+                    self.assertEqual(r_ok.status_code, 200)
+                    body = r_ok.json()
+                    self.assertTrue(body["read_only"])
+                    self.assertEqual(body["recent_activity"]["total_transits"], 2)
+
+                    # Valid token on Streamable HTTP /mcp -> list tools and call search_vessel
+                    if has_mcp_sdk():
+                        mcp_headers = {
+                            "Authorization": f"Bearer {api_key}",
+                            "Accept": "application/json, text/event-stream",
+                            "Content-Type": "application/json",
+                        }
+                        r_list = await client.post(
+                            "/mcp",
+                            headers=mcp_headers,
+                            json={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
+                        )
+                        self.assertEqual(r_list.status_code, 200)
+                        tools_payload = r_list.json()
+                        tool_names = {t["name"] for t in tools_payload["result"]["tools"]}
+                        self.assertEqual(
+                            tool_names,
+                            {"get_transits", "get_period_summary", "search_vessel", "get_recent_activity"},
+                        )
+
+                        r_call = await client.post(
+                            "/mcp",
+                            headers=mcp_headers,
+                            json={
+                                "jsonrpc": "2.0",
+                                "id": 2,
+                                "method": "tools/call",
+                                "params": {"name": "search_vessel", "arguments": {"query": "SEVERN"}},
+                            },
+                        )
+                        self.assertEqual(r_call.status_code, 200)
+                        self.assertIn("SEVERN SPIRIT", json.dumps(r_call.json()))
+
 
 if __name__ == "__main__":
     unittest.main()

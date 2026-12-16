@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 import copy
 from datetime import datetime, timedelta, timezone
 import hmac
@@ -13,9 +13,11 @@ import math
 import os
 from pathlib import Path
 import random
+import secrets
 import shutil
 import signal
 import sys
+import tempfile
 from typing import Any
 import urllib.parse
 
@@ -24,6 +26,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from starlette.background import BackgroundTask
 
 from . import __version__
 from .config import Settings
@@ -39,6 +42,11 @@ from .ingestor import (
     test_mqtt_connection,
 )
 from .photos import PhotoManager
+from .mcp_server import (
+    create_mcp_server,
+    query_period_summary_sync,
+    query_recent_activity_sync,
+)
 from .tides import TideManager
 from .tracker import TransitTracker
 
@@ -80,6 +88,7 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
     tide_manager = TideManager()
     tracker = TransitTracker(settings, database, geofence, photo_manager=photo_manager)
     ingestor = IngestionManager(settings, tracker)
+    mcp_server = create_mcp_server(database.db_path)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -135,7 +144,10 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
         )
 
         try:
-            yield
+            async with AsyncExitStack() as stack:
+                if mcp_server is not None:
+                    await stack.enter_async_context(mcp_server.session_manager.run())
+                yield
         finally:
             stop_sweeper.set()
             sweeper_task.cancel()
@@ -870,6 +882,7 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
         "tide_unit",
         "ukho_api_key",
         "worldtides_api_key",
+        "nore_mcp_api_key",
     }
 
     _INGEST_SYS_KEYS = {
@@ -888,7 +901,7 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
     }
 
     _MASKED_SECRET = "••••••••"
-    _SECRET_SYS_KEYS = ("mqtt_password", "ukho_api_key", "worldtides_api_key")
+    _SECRET_SYS_KEYS = ("mqtt_password", "ukho_api_key", "worldtides_api_key", "nore_mcp_api_key")
 
     def _mask_secret(value: str | None) -> str:
         return _MASKED_SECRET if value else ""
@@ -948,6 +961,8 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
             "has_ukho_api_key": bool(settings.ukho_api_key),
             "worldtides_api_key": _mask_secret(settings.worldtides_api_key),
             "has_worldtides_api_key": bool(settings.worldtides_api_key),
+            "nore_mcp_api_key": _mask_secret(settings.nore_mcp_api_key),
+            "has_nore_mcp_api_key": bool(settings.nore_mcp_api_key),
         }
 
     def _build_settings_system_payload() -> dict[str, Any]:
@@ -996,6 +1011,7 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
             "tide_unit": settings.tide_unit,
             "has_ukho_api_key": bool(settings.ukho_api_key),
             "has_worldtides_api_key": bool(settings.worldtides_api_key),
+            "has_nore_mcp_api_key": bool(settings.nore_mcp_api_key),
         }
 
     @app.get("/api/auth/status")
@@ -1333,9 +1349,9 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
         url = str(payload.get("aiscatcher_url") or "").strip()
         return await test_aiscatcher_connection(url)
 
-    @app.post("/api/system/restart", dependencies=[Depends(_require_admin)])
-    async def restart_system_api() -> dict[str, Any]:
-        """Trigger a graceful restart of the Shipsy server."""
+    def _schedule_server_restart(flush_active: bool = True) -> None:
+        """Schedule a graceful process restart after HTTP response transmission."""
+
         async def _do_restart() -> None:
             await asyncio.sleep(1.0)  # Allow HTTP response to be transmitted first
             _LOGGER.info("🔄 Initiating Shipsy server restart requested from Web UI...")
@@ -1349,12 +1365,13 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
             except Exception:
                 pass
 
-            try:
-                flushed = await tracker.flush_all_active(reason="restart")
-                if flushed:
-                    _LOGGER.info("Flushed %d active vessel session(s) before restart.", flushed)
-            except Exception as err:
-                _LOGGER.warning("Error during active vessel flush: %s", err)
+            if flush_active:
+                try:
+                    flushed = await tracker.flush_all_active(reason="restart")
+                    if flushed:
+                        _LOGGER.info("Flushed %d active vessel session(s) before restart.", flushed)
+                except Exception as err:
+                    _LOGGER.warning("Error during active vessel flush: %s", err)
 
             try:
                 await database.close()
@@ -1418,6 +1435,67 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
                 os._exit(1)
 
         asyncio.create_task(_do_restart(), name="shipsy_restart_task")
+
+    @app.get("/api/system/backup", dependencies=[Depends(_require_admin)])
+    async def download_database_backup_api() -> FileResponse:
+        """Create and stream a consistent SQLite backup snapshot (.db)."""
+        tmp_fd, tmp_name = tempfile.mkstemp(prefix="ais_backup_", suffix=".db")
+        os.close(tmp_fd)
+        tmp_path = Path(tmp_name)
+        try:
+            await database.create_backup(tmp_path)
+        except Exception as err:
+            tmp_path.unlink(missing_ok=True)
+            raise HTTPException(status_code=500, detail=f"Failed to create database backup: {err}") from err
+
+        stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d_%H%M%S")
+        return FileResponse(
+            path=str(tmp_path),
+            media_type="application/octet-stream",
+            filename=f"ais_records_backup_{stamp}.db",
+            background=BackgroundTask(lambda p: Path(p).unlink(missing_ok=True), str(tmp_path)),
+        )
+
+    @app.post("/api/system/restore", dependencies=[Depends(_require_admin)])
+    async def restore_database_backup_api(request: Request) -> dict[str, Any]:
+        """Validate an uploaded SQLite backup (.db), replace the active database, and restart."""
+        tmp_fd, tmp_name = tempfile.mkstemp(prefix="ais_restore_", suffix=".db")
+        os.close(tmp_fd)
+        tmp_path = Path(tmp_name)
+        try:
+            with tmp_path.open("wb") as out_fh:
+                async for chunk in request.stream():
+                    if chunk:
+                        out_fh.write(chunk)
+
+            try:
+                meta = await asyncio.to_thread(Database.validate_backup_file, tmp_path)
+            except ValueError as err:
+                raise HTTPException(status_code=400, detail=str(err)) from err
+
+            try:
+                await ingestor.stop()
+            except Exception:
+                pass
+            await tracker.purge_all_memory()
+            await database.replace_database_file(tmp_path)
+        finally:
+            tmp_path.unlink(missing_ok=True)
+
+        _schedule_server_restart(flush_active=False)
+        return {
+            "status": "restarting",
+            "transits_count": meta["transits_count"],
+            "message": (
+                f"Database restored ({meta['transits_count']} transit(s)). "
+                "Server is restarting and will reconnect automatically..."
+            ),
+        }
+
+    @app.post("/api/system/restart", dependencies=[Depends(_require_admin)])
+    async def restart_system_api() -> dict[str, Any]:
+        """Trigger a graceful restart of the Shipsy server."""
+        _schedule_server_restart(flush_active=True)
         return {
             "status": "restarting",
             "message": "Shipsy server is restarting. Automatically reconnecting...",
@@ -1952,6 +2030,77 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
         finally:
             tracker.unsubscribe_ws(q)
 
+    @app.middleware("http")
+    async def mcp_and_agent_auth_middleware(request: Request, call_next: Any) -> Response:
+        """Gate /mcp and /api/v1/agent/* behind NORE_MCP_API_KEY Bearer authentication."""
+        path = request.url.path
+        is_mcp_path = path == "/mcp" or path.startswith("/mcp/")
+        is_agent_path = path == "/api/v1/agent" or path.startswith("/api/v1/agent/")
+        if not (is_mcp_path or is_agent_path):
+            return await call_next(request)
+
+        expected_key = (settings.nore_mcp_api_key or "").strip()
+        if not expected_key:
+            return JSONResponse(
+                status_code=503,
+                content={
+                    "detail": (
+                        "MCP and agent endpoints are disabled. Set NORE_MCP_API_KEY in your "
+                        "environment or configure an API key in Settings -> Connection & Area -> MCP."
+                    )
+                },
+            )
+
+        auth_header = request.headers.get("authorization", "")
+        provided_token = ""
+        if auth_header.lower().startswith("bearer "):
+            provided_token = auth_header[7:].strip()
+
+        if not provided_token or not secrets.compare_digest(
+            provided_token.encode("utf-8"),
+            expected_key.encode("utf-8"),
+        ):
+            return JSONResponse(
+                status_code=401,
+                content={"detail": "Valid Bearer token required for MCP/agent access."},
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+
+        if is_mcp_path and mcp_server is None:
+            return JSONResponse(
+                status_code=503,
+                content={"detail": "MCP SDK is not installed in this Python environment."},
+            )
+
+        return await call_next(request)
+
+    @app.get("/api/v1/agent/summary")
+    async def get_agent_summary(
+        hours: int = Query(default=24, ge=1, le=720),
+        top_n: int = Query(default=3, ge=1, le=25),
+    ) -> dict[str, Any]:
+        """Return a read-only JSON activity and leaderboard summary for non-MCP agents and scripts."""
+        now = datetime.now(timezone.utc)
+        since_iso = (now - timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        now_iso = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+        activity = await asyncio.to_thread(query_recent_activity_sync, database.db_path, hours, now)
+        period_summary = await asyncio.to_thread(
+            query_period_summary_sync,
+            database.db_path,
+            since_iso,
+            now_iso,
+            top_n,
+        )
+        return {
+            "status": "ok",
+            "read_only": True,
+            "recent_activity": activity,
+            "period_summary": period_summary,
+        }
+
+    if mcp_server is not None:
+        app.mount("/mcp", mcp_server.streamable_http_app())
+
     _PUBLIC_ROOT_FILES: dict[str, str] = {
         "favicon.ico": "image/x-icon",
         "favicon-16x16.png": "image/png",
@@ -1972,7 +2121,7 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
             if target.is_file():
                 return FileResponse(path=str(target), media_type=_PUBLIC_ROOT_FILES[normalized])
             raise HTTPException(status_code=404, detail="Not found")
-        if normalized.startswith(("api/", "ws/", "assets/")) or normalized in ("api", "ws", "assets"):
+        if normalized.startswith(("api/", "ws/", "assets/", "mcp/")) or normalized in ("api", "ws", "assets", "mcp"):
             raise HTTPException(status_code=404, detail="Not found")
         return RedirectResponse(url="/", status_code=302)
 

@@ -53,6 +53,9 @@ services:
       INGEST_TOKEN: ${INGEST_TOKEN:-}
       CORS_ORIGINS: ${CORS_ORIGINS:-}
 
+      # Optional Read-Only MCP & Agent API Access (leave blank to disable /mcp and /api/v1/agent/*)
+      NORE_MCP_API_KEY: ${NORE_MCP_API_KEY:-}
+
 volumes:
   shipsy_data:
     name: shipsy_data

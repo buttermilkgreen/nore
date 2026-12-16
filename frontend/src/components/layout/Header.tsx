@@ -8,7 +8,7 @@ import {
 } from "@/components/ui/popover";
 import { formatRelativeTime, formatShortTime } from "@/lib/formatters";
 import { resolvePhotoUrl } from "@/lib/api";
-import shipsyLogo from "@/assets/shipsy-logo.png";
+import noreLogo from "@/assets/nore-logo.png";
 import type {
   IngestionStatus,
   StatsCounts,
@@ -161,13 +161,13 @@ export const Header: React.FC<HeaderProps> = ({
             className="flex items-center gap-2.5 text-left transition-opacity hover:opacity-90 focus:outline-none"
           >
             <img
-              src={shipsyLogo}
-              alt="Shipsy logo"
-              className="h-9 w-auto shrink-0 select-none object-contain drop-shadow-sm dark:drop-shadow-[0_0_6px_rgba(56,189,248,0.22)]"
+              src={noreLogo}
+              alt="Nore logo"
+              className="h-9 w-9 shrink-0 select-none rounded-xl object-cover shadow-sm ring-1 ring-border/70 dark:ring-white/15"
             />
             <div>
-              <h1 className="text-lg font-bold tracking-tight text-foreground">
-                Shipsy
+              <h1 className="font-['Plus_Jakarta_Sans',sans-serif] text-lg font-semibold tracking-tight text-foreground">
+                Nore
               </h1>
             </div>
           </button>

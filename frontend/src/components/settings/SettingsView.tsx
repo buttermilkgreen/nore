@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from "react";
+import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { toast } from "sonner";
 import { apiUrl, adminFetch } from "@/lib/api";
 import { TIMEZONE_OPTIONS } from "@/lib/timezones";
@@ -41,6 +41,12 @@ import {
   Plug,
   HelpCircle,
   ShieldCheck,
+  Download,
+  Upload,
+  KeyRound,
+  Copy,
+  Eye,
+  EyeOff,
 } from "lucide-react";
 import { ReleaseNotesDialog } from "./ReleaseNotesDialog";
 import { DashboardLayoutSettings } from "./DashboardLayoutSettings";
@@ -162,6 +168,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [deletePhotosDialogOpen, setDeletePhotosDialogOpen] = useState(false);
   const [deletePhotosConfirmText, setDeletePhotosConfirmText] = useState("");
   const [purging, setPurging] = useState(false);
+  const [downloadingBackup, setDownloadingBackup] = useState(false);
+  const [restoringBackup, setRestoringBackup] = useState(false);
+  const [restoreFile, setRestoreFile] = useState<File | null>(null);
+  const [restoreDialogOpen, setRestoreDialogOpen] = useState(false);
+  const restoreInputRef = useRef<HTMLInputElement | null>(null);
   const [testingMqtt, setTestingMqtt] = useState(false);
   const [discoveringMqtt, setDiscoveringMqtt] = useState(false);
   const [scanningAiscatcher, setScanningAiscatcher] = useState(false);
@@ -241,6 +252,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [tideUnit, setTideUnit] = useState("METRES");
   const [ukhoApiKey, setUkhoApiKey] = useState("");
   const [worldtidesApiKey, setWorldtidesApiKey] = useState("");
+  const [noreMcpApiKey, setNoreMcpApiKey] = useState("");
+  const [hasNoreMcpApiKey, setHasNoreMcpApiKey] = useState(false);
+  const [showMcpKey, setShowMcpKey] = useState(false);
 
   const [stationCandidates, setStationCandidates] = useState<TideStationCandidate[]>([]);
   const [loadingStations, setLoadingStations] = useState(false);
@@ -333,6 +347,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         tideUnit,
         ukhoApiKey,
         worldtidesApiKey,
+        noreMcpApiKey,
       }),
     [
       ingestPreset,
@@ -391,6 +406,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       tideUnit,
       ukhoApiKey,
       worldtidesApiKey,
+      noreMcpApiKey,
     ]
   );
 
@@ -535,6 +551,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     if (cfg.ukho_api_key !== undefined) setUkhoApiKey(nextUkhoApiKey);
     const nextWorldtidesApiKey = cfg.worldtides_api_key !== undefined ? cfg.worldtides_api_key || "" : worldtidesApiKey;
     if (cfg.worldtides_api_key !== undefined) setWorldtidesApiKey(nextWorldtidesApiKey);
+    const nextNoreMcpApiKey = cfg.nore_mcp_api_key !== undefined ? cfg.nore_mcp_api_key || "" : noreMcpApiKey;
+    if (cfg.nore_mcp_api_key !== undefined) setNoreMcpApiKey(nextNoreMcpApiKey);
+    if (cfg.has_nore_mcp_api_key !== undefined) setHasNoreMcpApiKey(Boolean(cfg.has_nore_mcp_api_key));
 
     const nextDailyShipCount = ui.daily_report_ship_count !== undefined ? ui.daily_report_ship_count : dailyShipCount;
     if (ui.daily_report_ship_count !== undefined) setDailyShipCount(nextDailyShipCount);
@@ -628,6 +647,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         tideUnit: nextTideUnit,
         ukhoApiKey: nextUkhoApiKey,
         worldtidesApiKey: nextWorldtidesApiKey,
+        noreMcpApiKey: nextNoreMcpApiKey,
       })
     );
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1071,6 +1091,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         tide_unit: tideUnit,
         ukho_api_key: ukhoApiKey.trim() || null,
         worldtides_api_key: worldtidesApiKey.trim() || null,
+        nore_mcp_api_key: noreMcpApiKey.trim() || null,
       };
 
       if (geofenceMode === "BBOX") {
@@ -1286,16 +1307,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
   };
 
-  // Restart server
-  const handleRestart = async () => {
-    setRestarting(true);
-    try {
-      await adminFetch(apiUrl("/api/system/restart"), { method: "POST" });
-      toast.info("Shipsy server is restarting. Automatically reconnecting...");
-    } catch {
-      toast.info("Restart command sent. Waiting for Shipsy to reconnect...");
-    }
-
+  const waitForServerReconnect = async (onTimeout: () => void) => {
     await new Promise((resolve) => setTimeout(resolve, 2000));
 
     let attempts = 0;
@@ -1317,10 +1329,78 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
       if (attempts >= maxAttempts) {
         clearInterval(interval);
-        setRestarting(false);
+        onTimeout();
         toast.error("Restart taking longer than expected. Please refresh page manually.");
       }
     }, 1000);
+  };
+
+  // Download SQLite database backup
+  const handleDownloadBackup = async () => {
+    setDownloadingBackup(true);
+    try {
+      const res = await adminFetch(apiUrl("/api/system/backup"));
+      if (!res.ok) {
+        const text = await res.text();
+        throw new Error(text || "Failed to download database backup.");
+      }
+      const blob = await res.blob();
+      const disposition = res.headers.get("content-disposition") || "";
+      const match = disposition.match(/filename="?([^"]+)"?/i);
+      const filename =
+        match?.[1] || `ais_records_backup_${new Date().toISOString().slice(0, 10)}.db`;
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      toast.success("Database backup downloaded.");
+    } catch (err) {
+      toast.error(String(err));
+    } finally {
+      setDownloadingBackup(false);
+    }
+  };
+
+  // Restore SQLite database from uploaded .db backup
+  const handleRestoreBackup = async () => {
+    if (!restoreFile) return;
+    setRestoringBackup(true);
+    setRestoreDialogOpen(false);
+    try {
+      const res = await adminFetch(apiUrl("/api/system/restore"), {
+        method: "POST",
+        headers: { "Content-Type": "application/octet-stream" },
+        body: restoreFile,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.detail || "Failed to restore database backup.");
+      }
+      toast.success(data.message || "Database restored. Restarting server...");
+      setRestoreFile(null);
+      if (restoreInputRef.current) restoreInputRef.current.value = "";
+      await waitForServerReconnect(() => setRestoringBackup(false));
+    } catch (err) {
+      setRestoringBackup(false);
+      toast.error(String(err));
+    }
+  };
+
+  // Restart server
+  const handleRestart = async () => {
+    setRestarting(true);
+    try {
+      await adminFetch(apiUrl("/api/system/restart"), { method: "POST" });
+      toast.info("Shipsy server is restarting. Automatically reconnecting...");
+    } catch {
+      toast.info("Restart command sent. Waiting for Shipsy to reconnect...");
+    }
+
+    await waitForServerReconnect(() => setRestarting(false));
   };
 
   const photoStats = settingsData?.photo_library;
@@ -2563,6 +2643,134 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               )}
             </AccordionContent>
           </AccordionItem>
+
+          {/* ================================================================
+              SECTION 2: MCP (MODEL CONTEXT PROTOCOL)
+              ================================================================ */}
+          <AccordionItem value="mcp">
+            <AccordionTrigger>
+              <div className="flex flex-wrap items-center justify-between gap-2 w-full pr-2">
+                <div className="space-y-0.5 text-left">
+                  <div className="flex items-center gap-2 text-sm sm:text-base font-semibold text-foreground">
+                    <Plug className="h-4 w-4 text-sky-400 shrink-0" />
+                    <span>MCP</span>
+                  </div>
+                </div>
+                <Badge
+                  variant="outline"
+                  className={
+                    hasNoreMcpApiKey || noreMcpApiKey.trim().length > 0
+                      ? "text-[11px] font-medium border-emerald-500/40 text-emerald-500 dark:text-emerald-400 bg-emerald-500/10"
+                      : "text-[11px] font-medium border-border text-muted-foreground bg-muted/40"
+                  }
+                >
+                  {hasNoreMcpApiKey || noreMcpApiKey.trim().length > 0 ? "Enabled" : "Disabled"}
+                </Badge>
+              </div>
+            </AccordionTrigger>
+            <AccordionContent className="space-y-4 px-3 sm:px-6 pt-3 pb-5 border-t border-border/40 bg-background/30">
+              <p className="text-xs text-muted-foreground">
+                Allow external AI assistants and scripts to query your vessel transit history read-only over MCP and REST using a Bearer API key.
+              </p>
+
+              <div className="space-y-2 min-w-0 max-w-full overflow-hidden">
+                <Label htmlFor="nore-mcp-api-key" className="text-xs font-medium flex items-center gap-1.5">
+                  <KeyRound className="h-3.5 w-3.5 text-sky-400 shrink-0" />
+                  <span>MCP API Key (NORE_MCP_API_KEY)</span>
+                </Label>
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <div className="relative flex-1 min-w-0">
+                    <Input
+                      id="nore-mcp-api-key"
+                      type={showMcpKey ? "text" : "password"}
+                      value={noreMcpApiKey}
+                      onChange={(e) => setNoreMcpApiKey(e.target.value)}
+                      placeholder="Leave blank to disable /mcp and /api/v1/agent/*"
+                      className="font-mono text-xs pr-9"
+                      autoComplete="off"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowMcpKey((v) => !v)}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                      aria-label={showMcpKey ? "Hide MCP API key" : "Show MCP API key"}
+                    >
+                      {showMcpKey ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                    </button>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => {
+                        const bytes = new Uint8Array(24);
+                        window.crypto.getRandomValues(bytes);
+                        const generated =
+                          "nore_" +
+                          Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+                        setNoreMcpApiKey(generated);
+                        setShowMcpKey(true);
+                      }}
+                    >
+                      Generate Key
+                    </Button>
+                    {noreMcpApiKey && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => {
+                          setNoreMcpApiKey("");
+                          setHasNoreMcpApiKey(false);
+                        }}
+                      >
+                        Clear
+                      </Button>
+                    )}
+                  </div>
+                </div>
+                <p className="text-[11px] text-muted-foreground">
+                  Click <strong>Save Settings</strong> after changing the key. Unset or blank keys keep all MCP and agent endpoints disabled (503).
+                </p>
+              </div>
+
+              <div className="rounded-lg border border-border/70 bg-card p-3 space-y-2 min-w-0 max-w-full overflow-hidden">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-foreground">Connection Endpoints</span>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="h-7 px-2 text-xs gap-1"
+                    onClick={() => {
+                      const mcpUrl = `${window.location.origin}/mcp`;
+                      navigator.clipboard?.writeText(mcpUrl);
+                      toast.success("Copied MCP URL to clipboard");
+                    }}
+                  >
+                    <Copy className="h-3 w-3" />
+                    <span>Copy MCP URL</span>
+                  </Button>
+                </div>
+                <div className="space-y-1 text-[11px] font-mono text-muted-foreground break-all">
+                  <div>
+                    <span className="text-foreground">MCP (Streamable HTTP):</span>{" "}
+                    {typeof window !== "undefined" ? `${window.location.origin}/mcp` : "/mcp"}
+                  </div>
+                  <div>
+                    <span className="text-foreground">REST Summary:</span>{" "}
+                    {typeof window !== "undefined"
+                      ? `${window.location.origin}/api/v1/agent/summary`
+                      : "/api/v1/agent/summary"}
+                  </div>
+                  <div>
+                    <span className="text-foreground">Header:</span> Authorization: Bearer &lt;NORE_MCP_API_KEY&gt;
+                  </div>
+                </div>
+              </div>
+            </AccordionContent>
+          </AccordionItem>
           </div>
         </div>
 
@@ -2944,6 +3152,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               )}
             </AccordionContent>
           </AccordionItem>
+
           </div>
         </div>
 
@@ -3363,6 +3572,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               )}
             </AccordionContent>
           </AccordionItem>
+
           </div>
         </div>
 
@@ -3857,6 +4067,102 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
               </div>
 
+              {/* Backup & Restore */}
+              <div className="space-y-3 border-t border-border/60 pt-4">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-muted-foreground uppercase tracking-wider">
+                  <Database className="h-3.5 w-3.5 text-sky-400" />
+                  <span>Backup &amp; Restore</span>
+                </div>
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
+                  <div>
+                    <div className="text-sm font-medium text-foreground">Database Snapshot</div>
+                    <p className="text-xs text-muted-foreground mt-0.5">
+                      Download a complete <code className="font-mono">.db</code> backup of your ship history and settings, or restore from a previous backup.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={downloadingBackup || restoringBackup || restarting}
+                      onClick={handleDownloadBackup}
+                      className="gap-1.5 text-xs h-9"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      <span>{downloadingBackup ? "Preparing..." : "Download Backup"}</span>
+                    </Button>
+
+                    <input
+                      ref={restoreInputRef}
+                      type="file"
+                      accept=".db,.sqlite,.sqlite3,application/octet-stream"
+                      className="hidden"
+                      onChange={(e) => {
+                        const picked = e.target.files?.[0] || null;
+                        if (picked) {
+                          setRestoreFile(picked);
+                          setRestoreDialogOpen(true);
+                        }
+                      }}
+                    />
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={downloadingBackup || restoringBackup || restarting}
+                      onClick={() => restoreInputRef.current?.click()}
+                      className="gap-1.5 text-xs h-9"
+                    >
+                      <Upload className="h-3.5 w-3.5" />
+                      <span>{restoringBackup ? "Restoring..." : "Restore Backup"}</span>
+                    </Button>
+
+                    <AlertDialog
+                      open={restoreDialogOpen}
+                      onOpenChange={(open) => {
+                        setRestoreDialogOpen(open);
+                        if (!open) {
+                          setRestoreFile(null);
+                          if (restoreInputRef.current) restoreInputRef.current.value = "";
+                        }
+                      }}
+                    >
+                      <AlertDialogContent>
+                        <AlertDialogHeader>
+                          <AlertDialogTitle className="flex items-center gap-2 text-amber-400">
+                            <Upload className="h-5 w-5" />
+                            Restore Database from Backup?
+                          </AlertDialogTitle>
+                          <AlertDialogDescription className="space-y-2">
+                            <p>
+                              This will replace your current ship records and settings with{" "}
+                              <span className="font-mono font-semibold text-foreground">
+                                {restoreFile?.name}
+                              </span>{" "}
+                              and restart the server automatically.
+                            </p>
+                            <p className="text-xs text-muted-foreground">
+                              Download a backup of your current database first if you want to keep anything recorded since that snapshot.
+                            </p>
+                          </AlertDialogDescription>
+                        </AlertDialogHeader>
+                        <AlertDialogFooter>
+                          <AlertDialogCancel>Cancel</AlertDialogCancel>
+                          <AlertDialogAction
+                            onClick={handleRestoreBackup}
+                            disabled={restoringBackup}
+                            className="bg-amber-600 hover:bg-amber-500 text-white"
+                          >
+                            {restoringBackup ? "Restoring..." : "Restore & Restart"}
+                          </AlertDialogAction>
+                        </AlertDialogFooter>
+                      </AlertDialogContent>
+                    </AlertDialog>
+                  </div>
+                </div>
+              </div>
+
               {/* Actions & Process Control */}
               <div className="flex flex-wrap items-center justify-end gap-3 border-t border-border/60 pt-4">
                 <AlertDialog>
@@ -4114,6 +4420,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
             </AccordionContent>
           </AccordionItem>
+
           </div>
         </div>
       </Accordion>

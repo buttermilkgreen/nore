@@ -730,6 +730,8 @@ export interface SettingsResponse {
     has_ukho_api_key?: boolean;
     worldtides_api_key?: string | null;
     has_worldtides_api_key?: boolean;
+    nore_mcp_api_key?: string | null;
+    has_nore_mcp_api_key?: boolean;
   };
   system: {
     version: string;
@@ -773,6 +775,7 @@ export interface SettingsResponse {
     tide_unit?: string;
     has_ukho_api_key?: boolean;
     has_worldtides_api_key?: boolean;
+    has_nore_mcp_api_key?: boolean;
   };
 }
 

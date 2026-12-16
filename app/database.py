@@ -7,6 +7,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import shutil
 import sqlite3
 from typing import Any
 
@@ -2758,5 +2759,82 @@ class Database:
                 pass
             await self.conn.commit()
         _LOGGER.warning("🧹 Purged all ship records from SQLite database.")
+
+    async def create_backup(self, dest_path: str | Path) -> Path:
+        """Create a consistent, self-contained SQLite backup snapshot at `dest_path`."""
+        dest = Path(dest_path)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        async with self._write_lock:
+            if self._conn is not None:
+                await self._conn.commit()
+
+            def _run_backup() -> None:
+                src = sqlite3.connect(self.db_path, timeout=10.0)
+                dst = sqlite3.connect(str(dest))
+                try:
+                    src.backup(dst)
+                finally:
+                    dst.close()
+                    src.close()
+
+            await asyncio.to_thread(_run_backup)
+        return dest
+
+    @staticmethod
+    def validate_backup_file(file_path: str | Path) -> dict[str, Any]:
+        """Verify that `file_path` is a valid, uncorrupted AIS tracker SQLite database."""
+        path = Path(file_path)
+        if not path.is_file() or path.stat().st_size < 100:
+            raise ValueError("Uploaded file is empty or too small to be a valid SQLite database.")
+
+        with path.open("rb") as fh:
+            header = fh.read(16)
+        if header != b"SQLite format 3\x00":
+            raise ValueError("Uploaded file is not a valid SQLite 3 database.")
+
+        conn = sqlite3.connect(str(path))
+        try:
+            check_row = conn.execute("PRAGMA quick_check;").fetchone()
+            if not check_row or str(check_row[0]).lower() != "ok":
+                raise ValueError("Database integrity check failed.")
+
+            tables = {
+                row[0]
+                for row in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table';"
+                ).fetchall()
+            }
+            if not {"transits", "app_settings"}.issubset(tables):
+                raise ValueError(
+                    "Database does not contain the expected transits and app_settings tables."
+                )
+
+            count_row = conn.execute("SELECT COUNT(*) FROM transits;").fetchone()
+            transits_count = int(count_row[0]) if count_row else 0
+            return {"transits_count": transits_count, "tables": sorted(tables)}
+        except sqlite3.DatabaseError as err:
+            raise ValueError(f"Invalid or corrupted SQLite database: {err}") from err
+        finally:
+            conn.close()
+
+    async def replace_database_file(self, backup_path: str | Path) -> None:
+        """Atomically replace the active SQLite database with a validated backup file."""
+        src = Path(backup_path)
+        target = Path(self.db_path)
+        tmp_target = Path(f"{self.db_path}.restore_tmp")
+
+        async with self._write_lock:
+            await self.close()
+            try:
+                shutil.copyfile(src, tmp_target)
+                for suffix in ("-wal", "-shm"):
+                    Path(f"{self.db_path}{suffix}").unlink(missing_ok=True)
+                os.replace(tmp_target, target)
+            except Exception:
+                tmp_target.unlink(missing_ok=True)
+                await self.connect()
+                raise
+            await self.connect()
+        _LOGGER.info("💾 Restored SQLite database from backup (%s).", target)
 
 

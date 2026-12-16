@@ -183,3 +183,39 @@ You can configure Shipsy directly from the web interface at **`http://<SHIPSY_HO
 * **Instant Live Application & Persistence**:
   * Clicking **💾 Save Configuration** persists settings to SQLite (`/data/ais_records.db`), syncs values to `.env`, and **applies them live in-memory immediately** without downtime.
   * An explicit **🔄 Restart Server** button is provided if you wish to trigger a full process/container reboot. Active vessel sessions are safely flushed to SQLite before restart, and the web interface automatically reconnects once the server is back online.
+
+---
+
+## 🤖 6. Built-In Read-Only MCP & Agent API
+
+Nore includes a built-in, stateless **Streamable HTTP MCP** server at `/mcp` and a lightweight REST summary endpoint at `/api/v1/agent/summary`. Both use a dedicated read-only SQLite connection (`?mode=ro`) and are **disabled by default** (`503`) until an API key is configured.
+
+### Enable MCP Access
+1. Set `NORE_MCP_API_KEY` in `.env` or `docker-compose.yml` (or generate/save one in **Settings → Connection & Area → MCP**):
+   ```env
+   NORE_MCP_API_KEY=nore_your_long_random_secret_here
+   ```
+2. Restart or save settings, then connect your MCP client over HTTPS (e.g., behind a reverse proxy or tunnel):
+   ```json
+   {
+     "mcpServers": {
+       "nore": {
+         "url": "https://your-nore-domain.example/mcp",
+         "headers": {
+           "Authorization": "Bearer nore_your_long_random_secret_here"
+         }
+       }
+     }
+   }
+   ```
+3. Non-MCP scripts can fetch the JSON summary directly:
+   ```bash
+   curl -H "Authorization: Bearer nore_your_long_random_secret_here" \
+     "https://your-nore-domain.example/api/v1/agent/summary?hours=24&top_n=3"
+   ```
+
+### Available MCP Tools
+* `get_transits(start_date, end_date, limit=100)` — Vessel transits overlapping an ISO 8601 date/datetime window.
+* `get_period_summary(start_date, end_date, top_n=3)` — Total transits, unique vessels, and top fastest, longest, widest, and closest vessels.
+* `search_vessel(query, limit=20)` — Search vessel history and recent transits by name, MMSI, or call sign.
+* `get_recent_activity(hours=24)` — Concise digest of recent vessel sightings and type breakdowns.
