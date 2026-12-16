@@ -1,6 +1,6 @@
 services:
   shipsy:
-    image: ghcr.io/buttermilkgreen/shipsy:latest
+    image: ghcr.io/buttermilkgreen/nore:latest
     container_name: shipsy
     restart: unless-stopped
     ports:
