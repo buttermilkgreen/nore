@@ -87,7 +87,7 @@ import type {
   IngestionStatus,
   SettingsResponse,
   TideStationCandidate,
-} from "@/types/shipsy";
+} from "@/types/nore";
 
 function sanitizeDigits(raw: string): string {
   return raw.replace(/[^0-9]/g, "");
@@ -1123,6 +1123,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const clearLocalPreferences = () => {
     const localKeys = [
+      "nore_theme",
+      "nore_dashboard_layout",
+      "nore_show_bbox",
+      "nore_locked_view",
+      "nore_map_minimized",
+      "nore_story_last_viewed",
+      "nore_onboarding_dismissed",
       "shipsy_theme",
       "shipsy_dashboard_layout",
       "shipsy_show_bbox",
@@ -1318,7 +1325,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         const res = await fetch(apiUrl("/api/health"), { cache: "no-store" });
         if (res.ok) {
           clearInterval(interval);
-          toast.success("Shipsy is back online! Refreshing dashboard...");
+          toast.success("Nore is back online! Refreshing dashboard...");
           setTimeout(() => {
             window.location.reload();
           }, 800);
@@ -1395,9 +1402,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setRestarting(true);
     try {
       await adminFetch(apiUrl("/api/system/restart"), { method: "POST" });
-      toast.info("Shipsy server is restarting. Automatically reconnecting...");
+      toast.info("Nore server is restarting. Automatically reconnecting...");
     } catch {
-      toast.info("Restart command sent. Waiting for Shipsy to reconnect...");
+      toast.info("Restart command sent. Waiting for Nore to reconnect...");
     }
 
     await waitForServerReconnect(() => setRestarting(false));
@@ -1832,7 +1839,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           Ensure your AIS feeder (such as <strong>AIS-catcher</strong>) publishes JSON messages to your broker under <code className="text-foreground">ais/#</code> or <code className="text-foreground">aiscatcher/#</code>.
                         </li>
                         <li>
-                          Click <strong>Test Connection</strong> above to verify Shipsy can reach Mosquitto, then click <strong>Save Settings</strong>.
+                          Click <strong>Test Connection</strong> above to verify Nore can reach Mosquitto, then click <strong>Save Settings</strong>.
                         </li>
                       </ol>
                     </div>
@@ -2071,7 +2078,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                             <SelectItem value="AISCATCHER_HTTP">Poll AIS-catcher Web UI (:8100)</SelectItem>
                             <SelectItem value="UDP">UDP Listener (Push from AIS-catcher)</SelectItem>
                             <SelectItem value="TCP_CONNECT">TCP Client (Pull from AIS-catcher -S)</SelectItem>
-                            <SelectItem value="TCP_LISTEN">TCP Server Listener (Push to Shipsy)</SelectItem>
+                            <SelectItem value="TCP_LISTEN">TCP Server Listener (Push to Nore)</SelectItem>
                           </SelectContent>
                         </Select>
                         {ingestMode === "AUTO" && (
@@ -2253,9 +2260,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           )}
                           {ingestMode === "UDP" && (
                             <div className="space-y-1">
-                              <div>Add this flag to push UDP packets directly to Shipsy:</div>
+                              <div>Add this flag to push UDP packets directly to Nore:</div>
                               <div className="font-mono text-foreground select-all break-all">
-                                AIS-catcher -u {aiscatcherScanResults?.local_ip || settingsData?.config?.local_ip || "<shipsy-ip>"} {udpPort || 5001}
+                                AIS-catcher -u {aiscatcherScanResults?.local_ip || settingsData?.config?.local_ip || "<nore-ip>"} {udpPort || 5001}
                               </div>
                             </div>
                           )}
@@ -3062,13 +3069,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
               </div>
 
-              {/* Shipsy Wrapped Annual Availability Schedule (Hidden if ENABLE_WRAPPED=false) */}
+              {/* Nore Wrapped Annual Availability Schedule (Hidden if ENABLE_WRAPPED=false) */}
               {enableWrapped && (
                 <div className="py-4 space-y-4">
                   <div className="flex items-center justify-between gap-4">
                     <div className="space-y-0.5 pr-4">
                       <Label htmlFor="wrapped-toggle" className="text-sm font-medium text-foreground cursor-pointer flex items-center gap-1.5">
-                        <span>🎆 Shipsy Wrapped (Year in Review)</span>
+                        <span>🎆 Nore Wrapped (Year in Review)</span>
                       </Label>
                       <p className="text-xs text-muted-foreground">
                         Show the annual Wrapped button in the header starting on your chosen date.
@@ -3535,7 +3542,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     {showTideKeys && (
                       <div className="mt-3 space-y-3 rounded-lg border border-border/60 bg-card p-3.5">
                         <p className="text-xs text-muted-foreground">
-                          Shipsy works free without keys. Only add these if you have your own subscription.
+                          Nore works free without keys. Only add these if you have your own subscription.
                         </p>
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                           <div className="space-y-1">
@@ -3710,11 +3717,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     </div>
                   </div>
 
-                  {/* Spoiler-Free Shipsy Wrapped Simulator */}
+                  {/* Spoiler-Free Nore Wrapped Simulator */}
                   {enableWrapped && (
                     <div className="space-y-2 border-t border-border/60 pt-4">
                       <span className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">
-                        Shipsy Wrapped (Spoiler-Free Preview)
+                        Nore Wrapped (Spoiler-Free Preview)
                       </span>
                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-lg border border-amber-500/30 bg-amber-500/5 p-3.5">
                         <div className="text-xs text-muted-foreground">
@@ -3750,7 +3757,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         <AlertDialogHeader>
                           <AlertDialogTitle className="flex items-center gap-2 text-rose-400">
                             <AlertTriangle className="h-5 w-5" />
-                            Purge All Shipsy Data?
+                            Purge All Nore Data?
                           </AlertDialogTitle>
                           <AlertDialogDescription>
                             This will wipe all active in-memory sessions, clear all historical SQLite transit and
@@ -4174,17 +4181,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       className="gap-1.5 text-xs h-9"
                     >
                       <RotateCcw className={`h-3.5 w-3.5 ${restarting ? "animate-spin" : ""}`} />
-                      <span>{restarting ? "Restarting..." : "Restart Shipsy"}</span>
+                      <span>{restarting ? "Restarting..." : "Restart Nore"}</span>
                     </Button>
                   </AlertDialogTrigger>
                   <AlertDialogContent>
                     <AlertDialogHeader>
                       <AlertDialogTitle className="flex items-center gap-2 text-rose-400">
                         <AlertTriangle className="h-5 w-5" />
-                        Restart Shipsy?
+                        Restart Nore?
                       </AlertDialogTitle>
                       <AlertDialogDescription>
-                        Saves active ships and restarts Shipsy. The page will reconnect automatically.
+                        Saves active ships and restarts Nore. The page will reconnect automatically.
                       </AlertDialogDescription>
                     </AlertDialogHeader>
                     <AlertDialogFooter>

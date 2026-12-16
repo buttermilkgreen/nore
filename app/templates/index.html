@@ -4,7 +4,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Shipsy — Ship Tracker Dashboard</title>
+  <title>Nore — Ship Tracker Dashboard</title>
   <style>
     :root {
       --bg-base: #0b1120;
@@ -1168,7 +1168,7 @@
       <div class="brand">
         <div class="brand-icon">🚢</div>
         <div>
-          <h1>Shipsy</h1>
+          <h1>Nore</h1>
           <div class="brand-subtitle"></div>
         </div>
       </div>
@@ -1725,7 +1725,7 @@
         if (liveBadge) liveBadge.style.display = "block";
       } else {
         if (liveBadge) liveBadge.style.display = "none";
-        const lastViewed = localStorage.getItem("shipsy_story_last_viewed");
+        const lastViewed = localStorage.getItem("nore_story_last_viewed");
         if (lastViewed && latestTime && lastViewed >= latestTime) {
           ring.className = "story-ring watched";
         } else {
@@ -2111,7 +2111,7 @@
 
         // Instagram-style story resumption:
         // Find if there has been a new ship since looking last. If so, skip directly to that slide!
-        const lastViewedStr = localStorage.getItem("shipsy_story_last_viewed");
+        const lastViewedStr = localStorage.getItem("nore_story_last_viewed");
         const lastViewedMs = lastViewedStr ? new Date(lastViewedStr).getTime() : 0;
         const ships = dailyReportData.ships || [];
 
@@ -2132,7 +2132,7 @@
         const latestTime = (ships.length > 0)
           ? (ships[ships.length - 1].end_time || ships[ships.length - 1].start_time)
           : new Date().toISOString();
-        localStorage.setItem("shipsy_story_last_viewed", latestTime || new Date().toISOString());
+        localStorage.setItem("nore_story_last_viewed", latestTime || new Date().toISOString());
 
         const ring = document.getElementById("header-story-ring");
         if (ring && !ring.classList.contains("live-ring")) {

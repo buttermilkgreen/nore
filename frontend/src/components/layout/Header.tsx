@@ -8,12 +8,12 @@ import {
 } from "@/components/ui/popover";
 import { formatRelativeTime, formatShortTime } from "@/lib/formatters";
 import { resolvePhotoUrl } from "@/lib/api";
-import noreLogo from "@/assets/nore-logo.png";
+import { BlackNoreLogo } from "@/components/layout/BlackNoreLogo";
 import type {
   IngestionStatus,
   StatsCounts,
   WsConnectionStatus,
-} from "@/types/shipsy";
+} from "@/types/nore";
 
 interface HeaderProps {
   ingestion?: IngestionStatus | null;
@@ -108,7 +108,7 @@ export const Header: React.FC<HeaderProps> = ({
 
   const lastViewed =
     typeof window !== "undefined"
-      ? localStorage.getItem("shipsy_story_last_viewed")
+      ? localStorage.getItem("nore_story_last_viewed")
       : null;
   const isWatched = Boolean(
     !hasLive && lastViewed && latestTime && lastViewed >= latestTime
@@ -152,21 +152,17 @@ export const Header: React.FC<HeaderProps> = ({
 
   return (
     <header className="sticky top-0 z-30 w-full max-w-full overflow-x-hidden border-b border-border/80 bg-background/85 backdrop-blur-md">
-      <div className="flex w-full min-w-0 items-center justify-between gap-2 sm:gap-3 px-4 sm:px-6 lg:px-8 py-3">
+      <div className="flex w-full min-w-0 items-center justify-between gap-2 sm:gap-3 px-4 sm:px-6 lg:px-8 py-2.5">
         {/* Left: Brand Identity (No version badge, no bounding box subtitle) */}
         <div className="flex items-center gap-3">
           <button
             type="button"
             onClick={() => onNavigate("dashboard")}
-            className="flex items-center gap-2.5 text-left transition-opacity hover:opacity-90 focus:outline-none"
+            className="flex items-center gap-2 text-left transition-opacity hover:opacity-90 focus:outline-none"
           >
-            <img
-              src={noreLogo}
-              alt="Nore logo"
-              className="h-9 w-9 shrink-0 select-none rounded-xl object-cover shadow-sm ring-1 ring-border/70 dark:ring-white/15"
-            />
+            <BlackNoreLogo className="h-10 w-auto" />
             <div>
-              <h1 className="font-['Plus_Jakarta_Sans',sans-serif] text-lg font-semibold tracking-tight text-foreground">
+              <h1 className="font-['Plus_Jakarta_Sans',sans-serif] text-xl font-bold leading-none tracking-tight text-foreground">
                 Nore
               </h1>
             </div>
@@ -175,12 +171,12 @@ export const Header: React.FC<HeaderProps> = ({
 
         {/* Right: Wrapped Ring (when active), Story Ring, Ingest Status (Dot Only), & Settings Cog */}
         <div className="flex items-center gap-2 sm:gap-3">
-          {/* Shipsy Wrapped Trigger (Visible during configured annual window) */}
+          {/* Nore Wrapped Trigger (Visible during configured annual window) */}
           {counts?.wrapped_preview?.available && (
             <button
               type="button"
               onClick={onOpenWrapped}
-              title={`Open Shipsy Wrapped ${counts.wrapped_preview.year}`}
+              title={`Open Nore Wrapped ${counts.wrapped_preview.year}`}
               className="group flex items-center justify-center rounded-full text-xs font-medium text-foreground transition-all focus:outline-none sm:gap-2.5 sm:border sm:border-amber-500/50 sm:bg-gradient-to-r sm:from-amber-500/15 sm:via-pink-500/10 sm:to-sky-500/15 sm:py-1 sm:pl-1.5 sm:pr-3 sm:shadow-sm sm:hover:border-amber-400"
             >
               <div className="relative flex items-center justify-center">

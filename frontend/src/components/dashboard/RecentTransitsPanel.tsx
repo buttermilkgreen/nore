@@ -26,7 +26,7 @@ import {
   parseHeading,
 } from "@/lib/formatters";
 import { apiUrl, resolvePhotoUrl } from "@/lib/api";
-import type { CompletedTransit, LiveVessel, RecentTransitsResponse } from "@/types/shipsy";
+import type { CompletedTransit, LiveVessel, RecentTransitsResponse } from "@/types/nore";
 
 interface RecentTransitsPanelProps {
   recentTransits: RecentTransitsResponse | null;
@@ -90,7 +90,7 @@ export const RecentTransitsPanel: React.FC<RecentTransitsPanelProps> = ({
     link.setAttribute("href", encodedUri);
     link.setAttribute(
       "download",
-      `shipsy_recent_transits_${new Date().toISOString().slice(0, 10)}.csv`
+      `nore_recent_transits_${new Date().toISOString().slice(0, 10)}.csv`
     );
     document.body.appendChild(link);
     link.click();

@@ -5,7 +5,7 @@ export type Theme = "light" | "dark";
 export function useTheme() {
   const [theme, setTheme] = useState<Theme>(() => {
     if (typeof window !== "undefined") {
-      const saved = localStorage.getItem("shipsy_theme");
+      const saved = localStorage.getItem("nore_theme");
       if (saved === "light" || saved === "dark") return saved;
       return "light";
     }
@@ -20,7 +20,7 @@ export function useTheme() {
       root.classList.remove("dark");
     }
     try {
-      localStorage.setItem("shipsy_theme", theme);
+      localStorage.setItem("nore_theme", theme);
     } catch (_) {}
   }, [theme]);
 

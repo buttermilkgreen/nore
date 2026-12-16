@@ -2,7 +2,7 @@ import React from "react";
 import { Calendar, BarChart3, CalendarDays, Trophy } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { TideCard } from "@/components/dashboard/TideCard";
-import type { StatsCounts, TideData } from "@/types/shipsy";
+import type { StatsCounts, TideData } from "@/types/nore";
 
 interface MetricsGridProps {
   counts: StatsCounts | null;

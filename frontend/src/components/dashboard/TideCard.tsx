@@ -1,7 +1,7 @@
 import React, { useState, useRef, useMemo, useId } from "react";
 import { Waves, ArrowUp, ArrowDown, MapPin } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
-import type { TideData } from "@/types/shipsy";
+import type { TideData } from "@/types/nore";
 
 interface TideCardProps {
   tides: TideData | null;

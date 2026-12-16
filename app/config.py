@@ -1,4 +1,4 @@
-"""Environment configuration for Shipsy."""
+"""Environment configuration for Nore."""
 from __future__ import annotations
 
 import os

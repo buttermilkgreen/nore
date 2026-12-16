@@ -46,7 +46,7 @@ import type {
   LeaderboardsData,
   LiveVessel,
   RecentTransitsResponse,
-} from "@/types/shipsy";
+} from "@/types/nore";
 import { loadInitialDashboardLayout } from "@/lib/dashboard-layout";
 
 export interface LeaderboardsGridProps {
@@ -80,12 +80,12 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
       }
     };
     window.addEventListener(
-      "shipsy_dashboard_layout_changed",
+      "nore_dashboard_layout_changed",
       handleLayoutChange
     );
     return () => {
       window.removeEventListener(
-        "shipsy_dashboard_layout_changed",
+        "nore_dashboard_layout_changed",
         handleLayoutChange
       );
     };

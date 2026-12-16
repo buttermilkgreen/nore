@@ -26,7 +26,7 @@ export class ErrorBoundary extends React.Component<
   }
 
   componentDidCatch(error: Error, info: React.ErrorInfo): void {
-    console.error("Shipsy UI ErrorBoundary caught an error:", error, info.componentStack);
+    console.error("Nore UI ErrorBoundary caught an error:", error, info.componentStack);
   }
 
   private handleReload = () => {

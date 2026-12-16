@@ -1,4 +1,4 @@
-"""Free Tide Prediction & Curve Engine for Shipsy.
+"""Free Tide Prediction & Curve Engine for Nore.
 
 Supports a zero-key fallback chain:
 1. UKHO ADMIRALTY Official API (if UKHO_API_KEY env var is set)
@@ -27,7 +27,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .geofence import haversine_km
 
-_LOGGER = logging.getLogger("shipsy.tides")
+_LOGGER = logging.getLogger("nore.tides")
 
 # Curated UKHO station directory for instant coordinate matching without initial network round-trip.
 # Standard Reference Ports with complete High & Low water predictions are prioritized.

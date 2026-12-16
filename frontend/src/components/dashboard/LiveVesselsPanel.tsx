@@ -32,7 +32,7 @@ import {
   parseHeading,
 } from "@/lib/formatters";
 import { apiUrl, resolvePhotoUrl } from "@/lib/api";
-import type { LiveSnapshot, LiveVessel } from "@/types/shipsy";
+import type { LiveSnapshot, LiveVessel } from "@/types/nore";
 
 interface LiveVesselsPanelProps {
   live: LiveSnapshot | null;
@@ -40,7 +40,7 @@ interface LiveVesselsPanelProps {
   onConfigureTrackingArea?: () => void;
 }
 
-const MAP_MINIMIZED_STORAGE_KEY = "shipsy_map_minimized";
+const MAP_MINIMIZED_STORAGE_KEY = "nore_map_minimized";
 
 const VesselThumbnail: React.FC<{ vessel: LiveVessel }> = ({ vessel }) => {
   const [hasError, setHasError] = useState(false);

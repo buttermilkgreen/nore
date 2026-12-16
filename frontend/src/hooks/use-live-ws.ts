@@ -5,7 +5,7 @@ import type {
   LiveVessel,
   WsConnectionStatus,
   WsEventPayload,
-} from "@/types/shipsy";
+} from "@/types/nore";
 
 interface UseLiveWsOptions {
   onSnapshot?: (snapshot: LiveSnapshot) => void;

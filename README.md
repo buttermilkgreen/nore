@@ -1,8 +1,8 @@
 # Note: This is in early preview. V1 to be released before the end of 2026. 
 
-# 🚢 Shipsy — Lightweight AIS Vessel Transit Tracker
+# 🚢 Nore — Lightweight AIS Vessel Transit Tracker
 
-**Shipsy** is a self-contained Python 3.12 application that ingests real-time AIS streams from **AIS-catcher** (via MQTT, raw UDP/TCP JSON streams, or HTTP POST), filters vessels against a configurable geographic geofence (radial distance or bounding box), manages active vessel transit sessions in memory to eliminate database thrashing, and flushes completed transits to a persistent SQLite database (`/data/ais_records.db`).
+**Nore** is a self-contained Python 3.12 application that ingests real-time AIS streams from **AIS-catcher** (via MQTT, raw UDP/TCP JSON streams, or HTTP POST), filters vessels against a configurable geographic geofence (radial distance or bounding box), manages active vessel transit sessions in memory to eliminate database thrashing, and flushes completed transits to a persistent SQLite database (`/data/ais_records.db`).
 
 It includes a responsive dark-mode web dashboard, REST/WebSocket APIs, and built-in compatibility with the Home Assistant `ais_ship_tracker` custom integration.
 
@@ -13,8 +13,8 @@ For detailed technical design, data flows, and subsystem specifications, see [AR
 ## ✨ Features
 
 - **Zero-Friction Multi-Transport Ingestion (`INGEST_MODE=AUTO`)**:
-  - **MQTT**: Subscribes to AIS-catcher JSON topics (`ais/#, aiscatcher/#`). When `MQTT_HOST=auto`, Shipsy automatically probes your local network for Home Assistant's Mosquitto broker (`homeassistant.local`, `homeassistant`, `mosquitto`).
-  - **Standalone UDP / TCP / HTTP (No Home Assistant or MQTT Broker Required)**: Listens simultaneously on UDP `:5001`, TCP `:5001`, and `POST /api/ingest` (`:8050`) so standalone AIS-catcher users can point AIS-catcher directly at Shipsy.
+  - **MQTT**: Subscribes to AIS-catcher JSON topics (`ais/#, aiscatcher/#`). When `MQTT_HOST=auto`, Nore automatically probes your local network for Home Assistant's Mosquitto broker (`homeassistant.local`, `homeassistant`, `mosquitto`).
+  - **Standalone UDP / TCP / HTTP (No Home Assistant or MQTT Broker Required)**: Listens simultaneously on UDP `:5001`, TCP `:5001`, and `POST /api/ingest` (`:8050`) so standalone AIS-catcher users can point AIS-catcher directly at Nore.
 - **Geofencing & Closest Point of Approach (CPA)**:
   - Filter incoming pings using either a **Centre-Coordinate Radius** (`HOME_LAT`, `HOME_LON`, `RADIUS_KM`) or a **Bounding Box** (`LAT_MIN`, `LAT_MAX`, `LON_MIN`, `LON_MAX`).
   - Automatically calculates Haversine distance (`min_distance_km`) to your home coordinates on every ping.
@@ -43,14 +43,14 @@ For detailed technical design, data flows, and subsystem specifications, see [AR
 2. **Build and push (single-arch or multi-arch for Raspberry Pi / x86_64):**
    ```bash
    # Standard local architecture build & push
-   docker build -t ghcr.io/buttermilkgreen/shipsy:latest .
-   docker push ghcr.io/buttermilkgreen/shipsy:latest
+   docker build -t ghcr.io/buttermilkgreen/nore:latest .
+   docker push ghcr.io/buttermilkgreen/nore:latest
 
    # Or multi-arch (linux/amd64 + linux/arm64 for Raspberry Pi / Home Server)
-   docker buildx create --use --name shipsy-builder || true
+   docker buildx create --use --name nore-builder || true
    docker buildx build \
      --platform linux/amd64,linux/arm64 \
-     -t ghcr.io/buttermilkgreen/shipsy:latest \
+     -t ghcr.io/buttermilkgreen/nore:latest \
      --push .
    ```
 
@@ -58,8 +58,8 @@ For detailed technical design, data flows, and subsystem specifications, see [AR
 
 ```bash
 docker login
-docker build -t YOUR_DOCKERHUB_USER/shipsy:latest .
-docker push YOUR_DOCKERHUB_USER/shipsy:latest
+docker build -t YOUR_DOCKERHUB_USER/nore:latest .
+docker push YOUR_DOCKERHUB_USER/nore:latest
 ```
 
 ---
@@ -67,21 +67,21 @@ docker push YOUR_DOCKERHUB_USER/shipsy:latest
 ## 🐳 2. Deploying via Portainer (Compose Stack)
 
 1. Open **Portainer** and navigate to **Stacks** → **+ Add stack**.
-2. Name the stack `shipsy`.
+2. Name the stack `nore`.
 3. Under **Build method**, select **Web editor** (or **Repository** if pulling directly from GitHub) and paste the following Compose configuration:
 
 ```yaml
 services:
-  shipsy:
-    image: ghcr.io/buttermilkgreen/shipsy:latest
-    container_name: shipsy
+  nore:
+    image: ghcr.io/buttermilkgreen/nore:latest
+    container_name: nore
     restart: unless-stopped
     ports:
       - "${PORT:-8050}:8000"
       - "5001:5001/udp"
       - "5001:5001/tcp"
     volumes:
-      - shipsy_data:/data
+      - nore_data:/data
     environment:
       INGEST_MODE: ${INGEST_MODE:-AUTO}
       MQTT_HOST: ${MQTT_HOST:-auto}
@@ -104,45 +104,45 @@ services:
       DB_PATH: /data/ais_records.db
 
 volumes:
-  shipsy_data:
+  nore_data:
 ```
 
 4. Scroll down to **Environment variables** in Portainer (or click **Load variables from .env file** using `.env.example`) and set your coordinates:
    - **For Radial Geofence:** Set `GEOFENCE_MODE=RADIUS`, `HOME_LAT`, `HOME_LON`, and `RADIUS_KM`.
    - **For Bounding Box Geofence:** Set `GEOFENCE_MODE=BBOX`, `LAT_MIN`, `LAT_MAX`, `LON_MIN`, `LON_MAX` (plus optional `HOME_LAT`/`HOME_LON` for closest-approach distance calculation).
 5. Click **Deploy the stack**.
-6. Open `http://<YOUR_SERVER_IP>:8050` to view the live Shipsy dashboard!
+6. Open `http://<YOUR_SERVER_IP>:8050` to view the live Nore dashboard!
 
 > **Running with Docker Compose CLI:** End-users can download `docker-compose.yml` and run `docker compose up -d` to pull the prebuilt image without cloning the repo. To build locally from source instead, run `docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build`.
 
-> **Note on Configuration Precedence**: Environment variables provide initial seed defaults when you first deploy Shipsy. Once you adjust and save settings in the Web UI, those settings are stored persistently in SQLite and take precedence across container restarts. You can revert back to your environment variable defaults at any time using the **Reset to Defaults** button in the Settings view.
+> **Note on Configuration Precedence**: Environment variables provide initial seed defaults when you first deploy Nore. Once you adjust and save settings in the Web UI, those settings are stored persistently in SQLite and take precedence across container restarts. You can revert back to your environment variable defaults at any time using the **Reset to Defaults** button in the Settings view.
 
 ---
 
-## 📡 3. Configuring AIS-catcher to Feed Shipsy
+## 📡 3. Configuring AIS-catcher to Feed Nore
 
-Shipsy works both **with Home Assistant (Mosquitto MQTT)** and **completely standalone (direct UDP, TCP, or HTTP from AIS-catcher)**.
+Nore works both **with Home Assistant (Mosquitto MQTT)** and **completely standalone (direct UDP, TCP, or HTTP from AIS-catcher)**.
 
 ### Method A: Standalone AIS-catcher via UDP (Simplest — No MQTT Broker Needed)
-Point AIS-catcher directly at your Shipsy server IP on UDP port `5001` with JSON output enabled:
+Point AIS-catcher directly at your Nore server IP on UDP port `5001` with JSON output enabled:
 
 ```bash
-AIS-catcher -u <SHIPSY_HOST_IP> 5001 -o 5
+AIS-catcher -u <NORE_HOST_IP> 5001 -o 5
 ```
-*(In `AIS-catcher` config file or Docker arguments, add `-u <SHIPSY_HOST_IP> 5001` — Shipsy's default `INGEST_MODE=AUTO` or `INGEST_MODE=UDP` listens on UDP 5001 out of the box).*
+*(In `AIS-catcher` config file or Docker arguments, add `-u <NORE_HOST_IP> 5001` — Nore's default `INGEST_MODE=AUTO` or `INGEST_MODE=UDP` listens on UDP 5001 out of the box).*
 
 ### Method B: Standalone AIS-catcher via TCP
-Push newline-delimited JSON over TCP to Shipsy port `5001`:
+Push newline-delimited JSON over TCP to Nore port `5001`:
 
 ```bash
-AIS-catcher -P <SHIPSY_HOST_IP> 5001
+AIS-catcher -P <NORE_HOST_IP> 5001
 ```
 
 ### Method C: Standalone AIS-catcher via HTTP POST
-Send JSON payloads directly to Shipsy's web port (`8050`):
+Send JSON payloads directly to Nore's web port (`8050`):
 
 ```bash
-AIS-catcher -H http://<SHIPSY_HOST_IP>:8050/api/ingest
+AIS-catcher -H http://<NORE_HOST_IP>:8050/api/ingest
 ```
 
 ### Method D: Via MQTT (Home Assistant Mosquitto or Standalone Broker)
@@ -151,7 +151,7 @@ If AIS-catcher is already publishing to your Home Assistant Mosquitto broker (or
 ```bash
 AIS-catcher -M mqtt://<MOSQUITTO_IP>:1883 -O topic=ais/rx
 ```
-In Shipsy:
+In Nore:
 - Leave `INGEST_MODE=AUTO` (or set `INGEST_MODE=MQTT`).
 - Leave `MQTT_HOST=auto` (to auto-detect `homeassistant.local:1883`) or set `MQTT_HOST=<MOSQUITTO_IP>`.
 - Set `MQTT_USERNAME` and `MQTT_PASSWORD` if your Mosquitto broker requires authentication.
@@ -161,15 +161,15 @@ In Shipsy:
 
 ## 🏠 4. Home Assistant Integration
 
-Shipsy exposes `/api/ha/state` and `/ws/live` with 100% attribute parity (`name`, `mmsi`, `spotted_time`, `latitude`, `longitude`, `sog`, `cog`, `heading`, `nav_status_string`, `vessel_class`, `icon`, `destination`, `eta`, `ship_length`, `imo_number`, `call_sign`, `vessel_type`) for the `ais_ship_tracker` integration, plus live `counts` and `leaderboards`.
+Nore exposes `/api/ha/state` and `/ws/live` with 100% attribute parity (`name`, `mmsi`, `spotted_time`, `latitude`, `longitude`, `sog`, `cog`, `heading`, `nav_status_string`, `vessel_class`, `icon`, `destination`, `eta`, `ship_length`, `imo_number`, `call_sign`, `vessel_type`) for the `ais_ship_tracker` integration, plus live `counts` and `leaderboards`.
 
-You can also embed Shipsy's dark-mode dashboard directly into any Home Assistant Lovelace view using a **Webpage (`iframe`) Card** pointing to `http://<SHIPSY_HOST_IP>:8050`.
+You can also embed Nore's dark-mode dashboard directly into any Home Assistant Lovelace view using a **Webpage (`iframe`) Card** pointing to `http://<NORE_HOST_IP>:8050`.
 
 ---
 
 ## ⚙️ 5. Web-Based Settings & Live Configuration
 
-You can configure Shipsy directly from the web interface at **`http://<SHIPSY_HOST_IP>:8050/settings`** without needing to manually edit the `.env` file or recreate containers:
+You can configure Nore directly from the web interface at **`http://<NORE_HOST_IP>:8050/settings`** without needing to manually edit the `.env` file or recreate containers:
 
 * **Geofence Mode & Boundary Coordinates**:
   * Switch between **Bounding Box (`BBOX`)**, **Radial (`RADIUS`)**, **Automatic (`AUTO`)**, and **None (`NONE`)**.

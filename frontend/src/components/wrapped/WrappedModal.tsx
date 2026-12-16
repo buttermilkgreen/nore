@@ -30,7 +30,7 @@ import type {
   WrappedReportResponse,
   WrappedShipCard,
   WrappedSingleAward,
-} from "@/types/shipsy";
+} from "@/types/nore";
 
 // Celebratory Fireworks + Confetti Canvas
 const WrappedCelebrationCanvas: React.FC<{
@@ -522,7 +522,7 @@ export const WrappedModal: React.FC<WrappedModalProps> = ({
               <div className="flex items-center gap-2 min-w-0">
                 <span className="text-base">🎆</span>
                 <DialogTitle className="text-sm font-bold text-foreground truncate">
-                  Shipsy Wrapped{" "}
+                  Nore Wrapped{" "}
                   <span className="font-mono font-normal text-muted-foreground text-xs">
                     • {data?.period_label || new Date().getFullYear()}
                   </span>
@@ -536,7 +536,7 @@ export const WrappedModal: React.FC<WrappedModalProps> = ({
                   </Badge>
                 )}
                 <DialogDescription className="sr-only">
-                  Shipsy Year in Review, Awards, Fun Facts, and Quiz
+                  Nore Year in Review, Awards, Fun Facts, and Quiz
                 </DialogDescription>
               </div>
 
@@ -596,7 +596,7 @@ export const WrappedModal: React.FC<WrappedModalProps> = ({
             {loading ? (
               <div className="flex h-96 flex-col items-center justify-center gap-3 p-6 text-center text-muted-foreground">
                 <Sparkles className="h-9 w-9 text-amber-400 animate-spin" />
-                <p className="text-xs font-mono">Launching Shipsy Wrapped...</p>
+                <p className="text-xs font-mono">Launching Nore Wrapped...</p>
               </div>
             ) : error ? (
               <div className="p-8 text-center text-xs text-rose-500">

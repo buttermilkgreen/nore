@@ -1,14 +1,14 @@
 services:
-  shipsy:
+  nore:
     image: ghcr.io/buttermilkgreen/nore:latest
-    container_name: shipsy
+    container_name: nore
     restart: unless-stopped
     ports:
       - "${PORT:-8050}:8000"
       - "${STREAM_PORT:-5001}:${STREAM_PORT:-5001}/udp"
       - "${STREAM_PORT:-5001}:${STREAM_PORT:-5001}/tcp"
     volumes:
-      - shipsy_data:/data
+      - nore_data:/data
     environment:
       # Ingestion Mode: NONE (configure in Settings UI), AUTO, MQTT, UDP, TCP_LISTEN, or TCP_CONNECT
       INGEST_MODE: ${INGEST_MODE:-NONE}
@@ -57,6 +57,6 @@ services:
       NORE_MCP_API_KEY: ${NORE_MCP_API_KEY:-}
 
 volumes:
-  shipsy_data:
-    name: shipsy_data
+  nore_data:
+    name: nore_data
 

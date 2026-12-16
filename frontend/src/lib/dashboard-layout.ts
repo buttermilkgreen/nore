@@ -1,6 +1,6 @@
-import type { DashboardTableConfig, DashboardTableId } from "@/types/shipsy";
+import type { DashboardTableConfig, DashboardTableId } from "@/types/nore";
 
-export const DASHBOARD_LAYOUT_STORAGE_KEY = "shipsy_dashboard_layout";
+export const DASHBOARD_LAYOUT_STORAGE_KEY = "nore_dashboard_layout";
 
 export interface DashboardTableMeta {
   id: DashboardTableId;
@@ -203,7 +203,7 @@ export function saveDashboardLayoutToStorage(layout: DashboardTableConfig[]): vo
   if (typeof window === "undefined") return;
   try {
     localStorage.setItem(DASHBOARD_LAYOUT_STORAGE_KEY, JSON.stringify(layout));
-    window.dispatchEvent(new CustomEvent("shipsy_dashboard_layout_changed", { detail: layout }));
+    window.dispatchEvent(new CustomEvent("nore_dashboard_layout_changed", { detail: layout }));
   } catch (err) {
     console.warn("Failed to persist dashboard layout to localStorage:", err);
   }

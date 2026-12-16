@@ -43,7 +43,7 @@ import {
   parseHeading,
 } from "@/lib/formatters";
 import { VesselInspectorDialog } from "@/components/dashboard/VesselInspectorDialog";
-import type { DailyReportResponse, DailyReportShip, LiveVessel } from "@/types/shipsy";
+import type { DailyReportResponse, DailyReportShip, LiveVessel } from "@/types/nore";
 
 // Lightweight canvas-based celebratory confetti in two staggered bursts ("pop pop")
 const StoryConfetti: React.FC<{ triggerKey: string | number }> = ({ triggerKey }) => {
@@ -237,7 +237,7 @@ export const DailyReportModal: React.FC<DailyReportModalProps> = ({
       setData(json);
 
       const ships = json.ships || [];
-      const lastViewedStr = localStorage.getItem("shipsy_story_last_viewed");
+      const lastViewedStr = localStorage.getItem("nore_story_last_viewed");
       const lastViewedMs = lastViewedStr ? new Date(lastViewedStr).getTime() : 0;
 
       let resumeIdx = 0;
@@ -259,7 +259,7 @@ export const DailyReportModal: React.FC<DailyReportModalProps> = ({
           ? ships[ships.length - 1].end_time || ships[ships.length - 1].start_time
           : new Date().toISOString();
       localStorage.setItem(
-        "shipsy_story_last_viewed",
+        "nore_story_last_viewed",
         latestTime || new Date().toISOString()
       );
     } catch (err) {

@@ -1,4 +1,4 @@
-"""Automated tests for Shipsy geofencing, ingestion, stateful transit tracker, SQLite storage, and API."""
+"""Automated tests for Nore geofencing, ingestion, stateful transit tracker, SQLite storage, and API."""
 from __future__ import annotations
 
 import asyncio
@@ -21,8 +21,8 @@ from app.tides import TideManager
 from app.tracker import TransitTracker
 
 
-class TestShipsyCore(unittest.IsolatedAsyncioTestCase):
-    """Comprehensive unit and integration tests for Shipsy."""
+class TestNoreCore(unittest.IsolatedAsyncioTestCase):
+    """Comprehensive unit and integration tests for Nore."""
 
     def test_haversine_and_radial_geofence(self) -> None:
         """Verify Haversine distance and radial geofence filtering."""
@@ -2057,7 +2057,7 @@ class TestShipsyCore(unittest.IsolatedAsyncioTestCase):
                 # Trigger restart API
                 res = await post_restart()
                 self.assertEqual(res["status"], "restarting")
-                self.assertIn("Shipsy server is restarting", res["message"])
+                self.assertIn("Nore server is restarting", res["message"])
             finally:
                 await app.state.db.close()
 
@@ -2976,7 +2976,7 @@ class TestShipsyCore(unittest.IsolatedAsyncioTestCase):
                 await db.close()
 
     async def test_resilient_restart_recovery_prevents_duplicates(self) -> None:
-        """Verify that restarting Shipsy while vessels are active does NOT duplicate transits."""
+        """Verify that restarting Nore while vessels are active does NOT duplicate transits."""
         with tempfile.TemporaryDirectory() as tmpdir:
             db_path = str(Path(tmpdir) / "test_restart.db")
             db = Database(db_path)
@@ -3213,7 +3213,7 @@ class TestShipsyCore(unittest.IsolatedAsyncioTestCase):
     async def test_migration_legacy_database_without_is_active(self) -> None:
         """Verify that connecting to an existing database lacking is_active/track_json migrates cleanly."""
         with tempfile.TemporaryDirectory() as tmpdir:
-            db_file = Path(tmpdir) / "legacy_shipsy.db"
+            db_file = Path(tmpdir) / "legacy_nore.db"
             # Manually bootstrap legacy schema without is_active or track_json
             legacy_conn = sqlite3.connect(str(db_file))
             legacy_conn.executescript(
@@ -3361,8 +3361,8 @@ class TestShipsyCore(unittest.IsolatedAsyncioTestCase):
                 await ingestor.stop()
                 await db.close()
 
-    async def test_shipsy_wrapped_report_and_availability_window(self) -> None:
-        """Verify Shipsy Wrapped availability window calculation, awards, inferred facts, quiz pool, and simulator mode."""
+    async def test_nore_wrapped_report_and_availability_window(self) -> None:
+        """Verify Nore Wrapped availability window calculation, awards, inferred facts, quiz pool, and simulator mode."""
         from app.wrapped import check_wrapped_availability
 
         # 1. Verify availability window (Dec 20 for 14 days -> active on Dec 25 and Jan 2 of next year)
@@ -4045,7 +4045,7 @@ class TestShipsyCore(unittest.IsolatedAsyncioTestCase):
                             "ingest_mode": "MQTT",
                             "mqtt_host": "mqtt.internal.lan",
                             "mqtt_port": 8883,
-                            "mqtt_username": "shipsy_user",
+                            "mqtt_username": "nore_user",
                             "mqtt_password": "super_secret_password",
                             "mqtt_topic": "maritime/ais/#",
                             "mqtt_tls": True,
@@ -4057,7 +4057,7 @@ class TestShipsyCore(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(c1["effective_ingest_source_preset"], "MQTT")
                     self.assertEqual(c1["mqtt_host"], "mqtt.internal.lan")
                     self.assertEqual(c1["mqtt_port"], 8883)
-                    self.assertEqual(c1["mqtt_username"], "shipsy_user")
+                    self.assertEqual(c1["mqtt_username"], "nore_user")
                     self.assertTrue(c1["has_mqtt_password"])
                     self.assertEqual(c1["mqtt_password"], "••••••••")
                     self.assertEqual(c1["mqtt_topic"], "maritime/ais/#")
@@ -4209,7 +4209,7 @@ class SecurityAndAccessControlTests(unittest.IsolatedAsyncioTestCase):
 
         with tempfile.TemporaryDirectory() as tmpdir:
             cfg = Settings(
-                db_path=str(Path(tmpdir) / "shipsy.db"),
+                db_path=str(Path(tmpdir) / "nore.db"),
                 ingest_mode="NONE",
                 mqtt_host="disabled",
             )
@@ -4242,7 +4242,7 @@ class SecurityAndAccessControlTests(unittest.IsolatedAsyncioTestCase):
 
         with tempfile.TemporaryDirectory() as tmpdir:
             cfg = Settings(
-                db_path=str(Path(tmpdir) / "shipsy.db"),
+                db_path=str(Path(tmpdir) / "nore.db"),
                 ingest_mode="NONE",
                 mqtt_host="disabled",
                 admin_token="super-secret-admin",
@@ -4454,7 +4454,7 @@ class UnconfiguredIngestAndGeofenceTests(unittest.IsolatedAsyncioTestCase):
     async def test_unconfigured_home_location_does_not_track_fallback_coords(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             cfg = Settings(
-                db_path=str(Path(tmpdir) / "shipsy.db"),
+                db_path=str(Path(tmpdir) / "nore.db"),
                 ingest_mode="NONE",
                 ingest_source_preset="NONE",
                 geofence_mode="AUTO",
@@ -4491,7 +4491,7 @@ class UnconfiguredIngestAndGeofenceTests(unittest.IsolatedAsyncioTestCase):
 
             # Explicit geofence_mode="NONE" still tracks without a home location
             cfg_no_geo = Settings(
-                db_path=str(Path(tmpdir) / "shipsy_nogeo.db"),
+                db_path=str(Path(tmpdir) / "nore_nogeo.db"),
                 geofence_mode="NONE",
                 home_lat=None,
                 home_lon=None,
@@ -4510,7 +4510,7 @@ class UnconfiguredIngestAndGeofenceTests(unittest.IsolatedAsyncioTestCase):
 
         with tempfile.TemporaryDirectory() as tmpdir:
             cfg = Settings(
-                db_path=str(Path(tmpdir) / "shipsy.db"),
+                db_path=str(Path(tmpdir) / "nore.db"),
                 ingest_mode="NONE",
                 ingest_source_preset="NONE",
                 mqtt_host="disabled",
@@ -4552,7 +4552,7 @@ class UnconfiguredIngestAndGeofenceTests(unittest.IsolatedAsyncioTestCase):
 
         with tempfile.TemporaryDirectory() as tmpdir:
             cfg = Settings(
-                db_path=str(Path(tmpdir) / "shipsy.db"),
+                db_path=str(Path(tmpdir) / "nore.db"),
                 ingest_mode="NONE",
                 ingest_source_preset="NONE",
                 mqtt_host="disabled",
@@ -4567,6 +4567,7 @@ class UnconfiguredIngestAndGeofenceTests(unittest.IsolatedAsyncioTestCase):
                     follow_redirects=False,
                 ) as client:
                     for path in (
+                        "/favicon.svg",
                         "/favicon.ico",
                         "/favicon-16x16.png",
                         "/favicon-32x32.png",
@@ -4662,7 +4663,7 @@ class UnconfiguredIngestAndGeofenceTests(unittest.IsolatedAsyncioTestCase):
 
         with tempfile.TemporaryDirectory() as tmpdir:
             cfg = Settings(
-                db_path=str(Path(tmpdir) / "shipsy.db"),
+                db_path=str(Path(tmpdir) / "nore.db"),
                 ingest_mode="NONE",
                 ingest_source_preset="NONE",
                 mqtt_host="disabled",
@@ -4697,7 +4698,7 @@ class UnconfiguredIngestAndGeofenceTests(unittest.IsolatedAsyncioTestCase):
     async def test_database_backup_validate_and_replace_unit(self) -> None:
         """Verify Database.create_backup, validate_backup_file, and replace_database_file without HTTP dependencies."""
         with tempfile.TemporaryDirectory() as tmpdir:
-            src_db = Database(db_path=str(Path(tmpdir) / "shipsy_src.db"))
+            src_db = Database(db_path=str(Path(tmpdir) / "nore_src.db"))
             await src_db.connect()
             try:
                 await src_db.update_system_settings({"timezone": "America/New_York"})

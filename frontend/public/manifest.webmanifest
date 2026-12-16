@@ -1,11 +1,11 @@
 {
-  "name": "Shipsy — Ship Tracker Dashboard",
-  "short_name": "Shipsy",
+  "name": "Nore — Ship Tracker Dashboard",
+  "short_name": "Nore",
   "description": "Live maritime AIS ship tracker, tides, and transit dashboard.",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#d4effa",
-  "theme_color": "#d4effa",
+  "background_color": "#19272e",
+  "theme_color": "#19272e",
   "icons": [
     {
       "src": "/icon-192.png",

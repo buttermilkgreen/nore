@@ -1,4 +1,4 @@
-"""Shipsy Wrapped — Year (and Month) in Review analytics, awards, facts, and quiz generator."""
+"""Nore Wrapped — Year (and Month) in Review analytics, awards, facts, and quiz generator."""
 from __future__ import annotations
 
 import calendar
@@ -113,7 +113,7 @@ def _safe_date(year: int, month: int, day: int) -> date:
 def check_wrapped_availability(
     ui_settings: dict[str, Any], now: datetime | None = None
 ) -> dict[str, Any]:
-    """Determine if Shipsy Wrapped is currently within its active display window."""
+    """Determine if Nore Wrapped is currently within its active display window."""
     ref = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     today = ref.date()
 
@@ -222,7 +222,7 @@ async def build_wrapped_report(
     simulate: bool = False,
     now: datetime | None = None,
 ) -> dict[str, Any]:
-    """Compile the Shipsy Wrapped report for a calendar year (or month) with awards, facts, and quiz pool."""
+    """Compile the Nore Wrapped report for a calendar year (or month) with awards, facts, and quiz pool."""
     now_utc = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     target_year = int(year) if year is not None else now_utc.year
 

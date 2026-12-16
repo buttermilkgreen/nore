@@ -71,7 +71,7 @@ export function AdminAuthDialog({
             Admin Access Required
           </DialogTitle>
           <DialogDescription>
-            This Shipsy instance has admin protection enabled. Enter your{" "}
+            This Nore instance has admin protection enabled. Enter your{" "}
             <code className="rounded bg-muted px-1 py-0.5 text-xs">ADMIN_TOKEN</code>{" "}
             to unlock settings and management actions for this browser session.
           </DialogDescription>

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Shipsy — Settings, Photo Library &amp; Simulator</title>
+  <title>Nore — Settings, Photo Library &amp; Simulator</title>
   <style>
     :root {
       --bg-base: #0b1120;
@@ -370,7 +370,7 @@
         <span style="font-size: 1.45rem;">⚙️</span>
         <div>
           <h1 style="font-size: 1.15rem; font-weight: 700; display: flex; align-items: center; gap: 0.5rem;">
-            Shipsy Settings &amp; System Configuration
+            Nore Settings &amp; System Configuration
             <span class="version-badge">v{{ version }}</span>
             {% if enable_debug %}
             <span class="debug-badge">DEBUG ENABLED</span>
@@ -426,7 +426,7 @@
           <span class="mono" style="font-size: 0.74rem; color: var(--accent-cyan);">VesselFinder + Verified</span>
         </div>
         <p class="panel-subtitle">
-          Shipsy automatically saves a verified image for every tracked vessel into <code class="mono">{{ photo_stats.photos_dir }}</code> for instant use in Daily, Monthly, and Yearly Wrapped reports.
+          Nore automatically saves a verified image for every tracked vessel into <code class="mono">{{ photo_stats.photos_dir }}</code> for instant use in Daily, Monthly, and Yearly Wrapped reports.
         </p>
 
         <div class="mini-stats">
@@ -483,7 +483,7 @@
           </div>
         </div>
         <button class="btn-amber btn-sm" style="width: 100%; margin-top: auto;" onclick="restartServer()">
-          🔄 Restart Shipsy Server
+          🔄 Restart Nore Server
         </button>
       </div>
     </section>
@@ -1165,7 +1165,7 @@
     }
 
     async function restartServer() {
-      if (!confirm("Are you sure you want to restart Shipsy?\n\nActive vessel transits will be flushed to SQLite before the restart.")) {
+      if (!confirm("Are you sure you want to restart Nore?\n\nActive vessel transits will be flushed to SQLite before the restart.")) {
         return;
       }
 
@@ -1202,9 +1202,9 @@
   <!-- Reconnect Overlay -->
   <div id="reconnect-overlay" style="display: none; position: fixed; inset: 0; background: rgba(11, 17, 32, 0.94); z-index: 9999; backdrop-filter: blur(10px); flex-direction: column; align-items: center; justify-content: center; gap: 1.1rem; text-align: center; padding: 2rem;">
     <div style="font-size: 3.5rem; animation: pulse-slow 1.6s infinite ease-in-out;">🚢</div>
-    <h2 style="font-size: 1.4rem; font-weight: 700; color: var(--accent-cyan);">Restarting Shipsy Server...</h2>
+    <h2 style="font-size: 1.4rem; font-weight: 700; color: var(--accent-cyan);">Restarting Nore Server...</h2>
     <p style="color: var(--text-secondary); max-width: 480px; font-size: 0.9rem;">
-      Active transits are saved to the database, connections are closed, and the server is restarting. The web page will automatically reconnect as soon as Shipsy is back online.
+      Active transits are saved to the database, connections are closed, and the server is restarting. The web page will automatically reconnect as soon as Nore is back online.
     </p>
     <div class="mono" style="font-size: 0.88rem; color: var(--accent-emerald); background: rgba(16, 185, 129, 0.12); border: 1px solid rgba(16, 185, 129, 0.35); padding: 0.4rem 1rem; border-radius: 999px;" id="reconnect-counter">
       Connecting to /api/health...

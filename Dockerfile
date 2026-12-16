@@ -11,14 +11,14 @@ RUN npm run build
 # Stage 2: Final Lightweight Python Runtime
 FROM python:3.12-slim
 
-ARG SHIPSY_COMMIT_SHA=""
-ARG SHIPSY_BUILD_CHANNEL=""
+ARG NORE_COMMIT_SHA=""
+ARG NORE_BUILD_CHANNEL=""
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
-    SHIPSY_COMMIT_SHA=${SHIPSY_COMMIT_SHA} \
-    SHIPSY_BUILD_CHANNEL=${SHIPSY_BUILD_CHANNEL} \
+    NORE_COMMIT_SHA=${NORE_COMMIT_SHA} \
+    NORE_BUILD_CHANNEL=${NORE_BUILD_CHANNEL} \
     DB_PATH=/data/ais_records.db \
     HOST=0.0.0.0 \
     PORT=8000 \
@@ -27,21 +27,21 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /app
 
 # Create non-root user and persistent data volume directory
-RUN groupadd --gid 1000 shipsy \
-    && useradd --uid 1000 --gid shipsy --shell /bin/sh --create-home shipsy \
+RUN groupadd --gid 1000 nore \
+    && useradd --uid 1000 --gid nore --shell /bin/sh --create-home nore \
     && mkdir -p /data \
-    && chown -R shipsy:shipsy /data /app \
+    && chown -R nore:nore /data /app \
     && chmod 750 /data
 
 COPY requirements.txt .
 RUN pip install --upgrade pip \
     && pip install -r requirements.txt
 
-COPY --chown=shipsy:shipsy app ./app
-COPY --chown=shipsy:shipsy CHANGELOG.md ./CHANGELOG.md
-COPY --from=frontend-builder --chown=shipsy:shipsy /build/dist ./frontend/dist
+COPY --chown=nore:nore app ./app
+COPY --chown=nore:nore CHANGELOG.md ./CHANGELOG.md
+COPY --from=frontend-builder --chown=nore:nore /build/dist ./frontend/dist
 
-USER shipsy
+USER nore
 
 EXPOSE 8000
 EXPOSE 5001/udp

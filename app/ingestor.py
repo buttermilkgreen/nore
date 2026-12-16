@@ -21,7 +21,7 @@ from .ais_constants import (
 from .config import Settings
 from .tracker import TransitTracker
 
-_LOGGER = logging.getLogger("shipsy.ingestor")
+_LOGGER = logging.getLogger("nore.ingestor")
 
 HA_MQTT_DISCOVERY_CANDIDATES = (
     "homeassistant.local",
@@ -557,7 +557,7 @@ class IngestionManager:
         if mode == "TCP_CONNECT":
             self._tasks.append(
                 asyncio.create_task(
-                    self._run_tcp_client_loop(), name="shipsy_tcp_client"
+                    self._run_tcp_client_loop(), name="nore_tcp_client"
                 )
             )
 
@@ -567,13 +567,13 @@ class IngestionManager:
         ):
             self._tasks.append(
                 asyncio.create_task(
-                    self._run_aiscatcher_http_loop(), name="shipsy_aiscatcher_http"
+                    self._run_aiscatcher_http_loop(), name="nore_aiscatcher_http"
                 )
             )
 
         if mode in ("MQTT", "AUTO", "MOSQUITTO", "MOSQUITO"):
             self._tasks.append(
-                asyncio.create_task(self._run_mqtt_loop(), name="shipsy_mqtt_worker")
+                asyncio.create_task(self._run_mqtt_loop(), name="nore_mqtt_worker")
             )
 
         self.active_listeners.append(f"HTTP POST /api/ingest (:{self.settings.port})")
@@ -879,7 +879,7 @@ class IngestionManager:
                 try:
                     req = urllib.request.Request(
                         url,
-                        headers={"User-Agent": "Shipsy-AIS-Poller/1.0", "Accept": "application/json"},
+                        headers={"User-Agent": "Nore-AIS-Poller/1.0", "Accept": "application/json"},
                     )
                     with urllib.request.urlopen(req, timeout=4.0) as resp:
                         return resp.read()
@@ -936,7 +936,7 @@ async def _probe_aiscatcher_http(host: str, port: int = 8100) -> dict[str, Any] 
             try:
                 req = urllib.request.Request(
                     url,
-                    headers={"User-Agent": "Shipsy-Scanner/1.0", "Accept": "application/json"},
+                    headers={"User-Agent": "Nore-Scanner/1.0", "Accept": "application/json"},
                 )
                 with urllib.request.urlopen(req, timeout=1.0) as resp:
                     if resp.status != 200:
@@ -1037,7 +1037,7 @@ async def test_aiscatcher_connection(raw_url: str) -> dict[str, Any]:
             try:
                 req = urllib.request.Request(
                     f"{probe_base}{path}",
-                    headers={"User-Agent": "Shipsy-Scanner/1.0", "Accept": "application/json"},
+                    headers={"User-Agent": "Nore-Scanner/1.0", "Accept": "application/json"},
                 )
                 with urllib.request.urlopen(req, timeout=3.0) as resp:
                     if path == "":

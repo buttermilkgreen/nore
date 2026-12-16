@@ -22,7 +22,7 @@ except ImportError:  # pragma: no cover - stdlib sqlite3 async wrapper fallback
 from .ais_constants import get_flag_for_mmsi, normalize_vessel_type
 from .wrapped import build_wrapped_report, check_wrapped_availability
 
-_LOGGER = logging.getLogger("shipsy.database")
+_LOGGER = logging.getLogger("nore.database")
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS transits (
@@ -129,7 +129,7 @@ class _StdlibAsyncConnection:
 
 
 class Database:
-    """Asynchronous SQLite manager for Shipsy."""
+    """Asynchronous SQLite manager for Nore."""
 
     def __init__(self, db_path: str = "/data/ais_records.db") -> None:
         """Initialize the database manager."""
@@ -2736,7 +2736,7 @@ class Database:
         simulate: bool = False,
         now: datetime | None = None,
     ) -> dict[str, Any]:
-        """Build the Shipsy Wrapped report for a calendar year (or month), optionally in spoiler-free simulator mode."""
+        """Build the Nore Wrapped report for a calendar year (or month), optionally in spoiler-free simulator mode."""
         return await build_wrapped_report(
             conn=self.conn,
             active_sessions=active_sessions,

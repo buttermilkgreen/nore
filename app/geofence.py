@@ -1,4 +1,4 @@
-"""Geofencing and Haversine distance calculations for Shipsy."""
+"""Geofencing and Haversine distance calculations for Nore."""
 from __future__ import annotations
 
 import math

@@ -24,7 +24,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { isVesselCurrentlyMoored } from "@/lib/formatters";
-import type { GeofenceInfo, LiveVessel } from "@/types/shipsy";
+import type { GeofenceInfo, LiveVessel } from "@/types/nore";
 
 interface LiveVesselsMapProps {
   vessels: LiveVessel[];
@@ -150,7 +150,7 @@ function buildVesselMarkerIcon(vessel: LiveVessel, isDark: boolean): L.DivIcon {
   `;
 
   return L.divIcon({
-    className: "shipsy-ship-marker",
+    className: "nore-ship-marker",
     html,
     iconSize: [0, 0],
     iconAnchor: [0, 0],
@@ -172,7 +172,7 @@ function buildHomeMarkerIcon(isDark: boolean): L.DivIcon {
   `;
 
   return L.divIcon({
-    className: "shipsy-home-marker",
+    className: "nore-home-marker",
     html,
     iconSize: [24, 24],
     iconAnchor: [12, 12],
@@ -214,7 +214,7 @@ export const LiveVesselsMap: React.FC<LiveVesselsMapProps> = ({
 
   const [showBoundingBox, setShowBoundingBox] = useState<boolean>(() => {
     try {
-      const stored = localStorage.getItem("shipsy_show_bbox");
+      const stored = localStorage.getItem("nore_show_bbox");
       return stored === null ? true : stored === "1";
     } catch {
       return true;
@@ -225,7 +225,7 @@ export const LiveVesselsMap: React.FC<LiveVesselsMapProps> = ({
     setShowBoundingBox((prev) => {
       const next = !prev;
       try {
-        localStorage.setItem("shipsy_show_bbox", next ? "1" : "0");
+        localStorage.setItem("nore_show_bbox", next ? "1" : "0");
       } catch {
         // ignore
       }
@@ -242,7 +242,7 @@ export const LiveVesselsMap: React.FC<LiveVesselsMapProps> = ({
 
   const [lockedView, setLockedView] = useState<LockedView | null>(() => {
     try {
-      const val = localStorage.getItem("shipsy_locked_view");
+      const val = localStorage.getItem("nore_locked_view");
       if (val) {
         const parsed = JSON.parse(val);
         if (
@@ -267,7 +267,7 @@ export const LiveVesselsMap: React.FC<LiveVesselsMapProps> = ({
       // Unlock default view
       setLockedView(null);
       try {
-        localStorage.removeItem("shipsy_locked_view");
+        localStorage.removeItem("nore_locked_view");
       } catch {
         // ignore
       }
@@ -285,7 +285,7 @@ export const LiveVesselsMap: React.FC<LiveVesselsMapProps> = ({
       };
       setLockedView(view);
       try {
-        localStorage.setItem("shipsy_locked_view", JSON.stringify(view));
+        localStorage.setItem("nore_locked_view", JSON.stringify(view));
       } catch {
         // ignore
       }
@@ -814,7 +814,7 @@ export const LiveVesselsMap: React.FC<LiveVesselsMapProps> = ({
       <CardContent className="p-0 relative z-0 isolate flex-1 flex flex-col min-h-0">
         <div
           ref={mapContainerRef}
-          className="shipsy-leaflet-container w-full flex-1 min-h-[260px] sm:min-h-[300px] lg:min-h-[320px]"
+          className="nore-leaflet-container w-full flex-1 min-h-[260px] sm:min-h-[300px] lg:min-h-[320px]"
         />
 
         {/* Top-Right Floating Controls Overlay */}

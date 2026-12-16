@@ -1,4 +1,4 @@
-"""Geocoding utilities for Shipsy using OpenStreetMap Nominatim."""
+"""Geocoding utilities for Nore using OpenStreetMap Nominatim."""
 from __future__ import annotations
 
 import asyncio
@@ -13,10 +13,10 @@ from typing import Any
 
 from . import __version__
 
-_LOGGER = logging.getLogger("shipsy.geocoding")
+_LOGGER = logging.getLogger("nore.geocoding")
 
 _NOMINATIM_BASE_URL = "https://nominatim.openstreetmap.org/search"
-_USER_AGENT = f"Shipsy-AIS-Tracker/{__version__} (https://github.com/buttermilkgreen/shipsy)"
+_USER_AGENT = f"Nore-AIS-Tracker/{__version__} (https://github.com/buttermilkgreen/nore)"
 
 # In-memory query cache: { query_lower: (expire_timestamp, results) }
 _GEOCODE_CACHE: dict[str, tuple[float, list[dict[str, Any]]]] = {}

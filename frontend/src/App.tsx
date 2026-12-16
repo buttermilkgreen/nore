@@ -33,7 +33,7 @@ import {
   parseDashboardLayout,
   saveDashboardLayoutToStorage,
 } from "@/lib/dashboard-layout";
-import type { DashboardTableConfig, LiveVessel } from "@/types/shipsy";
+import type { DashboardTableConfig, LiveVessel } from "@/types/nore";
 
 export function App() {
   const { theme, toggleTheme } = useTheme();
@@ -68,7 +68,7 @@ export function App() {
   const [adminAuthOpen, setAdminAuthOpen] = useState(false);
   const [onboardingDismissed, setOnboardingDismissed] = useState<boolean>(() => {
     try {
-      return localStorage.getItem("shipsy_onboarding_dismissed") === "1";
+      return localStorage.getItem("nore_onboarding_dismissed") === "1";
     } catch {
       return false;
     }
@@ -95,12 +95,12 @@ export function App() {
       }
     };
     window.addEventListener(
-      "shipsy_dashboard_layout_changed",
+      "nore_dashboard_layout_changed",
       handleLayoutChange
     );
     return () => {
       window.removeEventListener(
-        "shipsy_dashboard_layout_changed",
+        "nore_dashboard_layout_changed",
         handleLayoutChange
       );
     };
@@ -346,9 +346,9 @@ export function App() {
 
   useEffect(() => {
     const onAuthRequired = () => setAdminAuthOpen(true);
-    window.addEventListener("shipsy_admin_auth_required", onAuthRequired);
+    window.addEventListener("nore_admin_auth_required", onAuthRequired);
     return () => {
-      window.removeEventListener("shipsy_admin_auth_required", onAuthRequired);
+      window.removeEventListener("nore_admin_auth_required", onAuthRequired);
     };
   }, []);
 
@@ -377,7 +377,7 @@ export function App() {
 
     if (settingsData?.ui_settings?.onboarding_completed === false) {
       try {
-        setOnboardingDismissed(localStorage.getItem("shipsy_onboarding_dismissed") === "1");
+        setOnboardingDismissed(localStorage.getItem("nore_onboarding_dismissed") === "1");
       } catch {
         setOnboardingDismissed(false);
       }
@@ -397,7 +397,7 @@ export function App() {
 
   const handleDismissOnboarding = () => {
     try {
-      localStorage.setItem("shipsy_onboarding_dismissed", "1");
+      localStorage.setItem("nore_onboarding_dismissed", "1");
     } catch {
       // ignore storage errors
     }
@@ -406,7 +406,7 @@ export function App() {
 
   const handleOpenOnboarding = () => {
     try {
-      localStorage.removeItem("shipsy_onboarding_dismissed");
+      localStorage.removeItem("nore_onboarding_dismissed");
     } catch {
       // ignore storage errors
     }

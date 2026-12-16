@@ -19,7 +19,7 @@ import urllib.request
 
 from .database import Database
 
-_LOGGER = logging.getLogger("shipsy.photos")
+_LOGGER = logging.getLogger("nore.photos")
 
 PHOTOS_PER_VESSEL = 1
 MAX_ATTEMPTED_MMSIS_CACHE = 5000
@@ -803,7 +803,7 @@ class PhotoManager:
         )
         api_url = f"https://commons.wikimedia.org/w/api.php?{params}"
         wiki_headers = {
-            "User-Agent": "ShipsyAIS/1.0 (https://github.com/buttermilkgreen/shipsy; https://github.com/buttermilkgreen/shipsy/issues)"
+            "User-Agent": "NoreAIS/1.0 (https://github.com/buttermilkgreen/nore; https://github.com/buttermilkgreen/nore/issues)"
         }
         raw = self._download_url_bytes(api_url, timeout=5.0, headers=wiki_headers)
         if not raw:

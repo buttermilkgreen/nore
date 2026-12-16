@@ -40,7 +40,7 @@ import { TIMEZONE_OPTIONS } from "@/lib/timezones";
 import type {
   SettingsResponse,
   TideStationCandidate,
-} from "@/types/shipsy";
+} from "@/types/nore";
 
 interface AisCatcherDiscoverySource {
   type: string;
@@ -77,7 +77,7 @@ export function OnboardingBanner({ onOpenOnboarding }: OnboardingBannerProps) {
         </div>
         <div className="min-w-0">
           <p className="text-sm font-semibold text-foreground leading-tight">
-            Finish setting up Shipsy
+            Finish setting up Nore
           </p>
           <p className="text-xs text-muted-foreground mt-0.5">
             Connect your AIS source, set your home location, and choose your timezone to start tracking.
@@ -434,11 +434,11 @@ export function OnboardingDialog({
       }
 
       try {
-        localStorage.removeItem("shipsy_onboarding_dismissed");
+        localStorage.removeItem("nore_onboarding_dismissed");
       } catch {
         // ignore storage errors
       }
-      toast.success("Setup complete! Shipsy is ready.");
+      toast.success("Setup complete! Nore is ready.");
       onComplete();
     } catch (err) {
       toast.error(String(err));
@@ -465,7 +465,7 @@ export function OnboardingDialog({
             </div>
             <div className="min-w-0">
               <DialogTitle className="text-base sm:text-lg font-semibold text-foreground">
-                Welcome to Shipsy
+                Welcome to Nore
               </DialogTitle>
               <DialogDescription className="text-xs text-muted-foreground mt-0.5">
                 Quick setup — you can adjust everything later in Settings.
@@ -495,7 +495,7 @@ export function OnboardingDialog({
                     <SelectContent>
                       <SelectItem value="AUTO">Auto-Detect on Local Network</SelectItem>
                       <SelectItem value="AISCATCHER_HTTP">Poll AIS-catcher Web UI (:8100)</SelectItem>
-                      <SelectItem value="UDP">UDP Listener (Push to Shipsy)</SelectItem>
+                      <SelectItem value="UDP">UDP Listener (Push to Nore)</SelectItem>
                       <SelectItem value="TCP_CONNECT">TCP Client (Pull from AIS-catcher)</SelectItem>
                       <SelectItem value="TCP_LISTEN">TCP Server Listener</SelectItem>
                     </SelectContent>

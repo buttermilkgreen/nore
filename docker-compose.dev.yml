@@ -1,5 +1,5 @@
 services:
-  shipsy:
+  nore:
     build:
       context: .
       dockerfile: Dockerfile

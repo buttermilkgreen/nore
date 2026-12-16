@@ -42,7 +42,7 @@ import {
 } from "@/lib/formatters";
 import { apiUrl, adminFetch, resolvePhotoUrl } from "@/lib/api";
 import { cn } from "@/lib/utils";
-import type { LiveVessel } from "@/types/shipsy";
+import type { LiveVessel } from "@/types/nore";
 
 interface VesselInspectorDialogProps {
   vessel: LiveVessel | null;

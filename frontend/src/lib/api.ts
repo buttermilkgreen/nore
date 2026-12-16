@@ -1,10 +1,10 @@
 /**
- * Utility functions to support running Shipsy standalone or behind reverse proxies
- * and Home Assistant Ingress (e.g. /api/ingress/shipsy/ or /api/hassio_ingress/<token>/).
+ * Utility functions to support running Nore standalone or behind reverse proxies
+ * and Home Assistant Ingress (e.g. /api/ingress/nore/ or /api/hassio_ingress/<token>/).
  */
 
 /**
- * Returns the base subpath if Shipsy is served under a reverse proxy or Ingress prefix,
+ * Returns the base subpath if Nore is served under a reverse proxy or Ingress prefix,
  * or empty string if served directly at root.
  */
 export function getBasePath(): string {
@@ -28,7 +28,7 @@ export function getBasePath(): string {
  * Prepends the ingress base path to an API endpoint.
  * Strictly idempotent: if the endpoint already starts with the base path
  * or an ingress prefix, it will not be duplicated.
- * e.g. apiUrl("/api/live") -> "/api/ingress/shipsy/api/live" (under Ingress)
+ * e.g. apiUrl("/api/live") -> "/api/ingress/nore/api/live" (under Ingress)
  * or "/api/live" (standalone)
  */
 export function apiUrl(endpoint: string): string {
@@ -94,7 +94,7 @@ export function wsUrl(endpoint: string = "/ws/live"): string {
   return `${protocol}//${window.location.host}${targetPath}`;
 }
 
-const ADMIN_TOKEN_KEY = "shipsy_admin_token";
+const ADMIN_TOKEN_KEY = "nore_admin_token";
 
 export function getAdminToken(): string {
   if (typeof window === "undefined") return "";
@@ -141,7 +141,7 @@ export async function adminFetch(
   const res = await fetch(input, { ...init, headers });
   if (res.status === 401 && !options?.suppressAuthPrompt && typeof window !== "undefined") {
     clearAdminToken();
-    window.dispatchEvent(new CustomEvent("shipsy_admin_auth_required"));
+    window.dispatchEvent(new CustomEvent("nore_admin_auth_required"));
   }
   return res;
 }

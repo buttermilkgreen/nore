@@ -10,7 +10,7 @@ import type {
   RecentTransitsResponse,
   SettingsResponse,
   TideData,
-} from "@/types/shipsy";
+} from "@/types/nore";
 
 export function useDashboardData() {
   const [live, setLive] = useState<LiveSnapshot | null>(null);

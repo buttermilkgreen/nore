@@ -31,7 +31,7 @@ import {
   parseDashboardLayout,
   saveDashboardLayoutToStorage,
 } from "@/lib/dashboard-layout";
-import type { DashboardTableConfig, DashboardTableId, SettingsResponse } from "@/types/shipsy";
+import type { DashboardTableConfig, DashboardTableId, SettingsResponse } from "@/types/nore";
 
 interface DashboardLayoutSettingsProps {
   settingsData: SettingsResponse | null;

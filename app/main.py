@@ -1,4 +1,4 @@
-"""FastAPI application and HTTP/WebSocket routes for Shipsy."""
+"""FastAPI application and HTTP/WebSocket routes for Nore."""
 from __future__ import annotations
 
 import asyncio
@@ -50,7 +50,7 @@ from .mcp_server import (
 from .tides import TideManager
 from .tracker import TransitTracker
 
-_LOGGER = logging.getLogger("shipsy.main")
+_LOGGER = logging.getLogger("nore.main")
 
 TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
 FRONTEND_DIST_DIR = Path(__file__).resolve().parent.parent / "frontend" / "dist"
@@ -74,7 +74,7 @@ _SAMPLE_FLEET: list[dict[str, Any]] = [
 
 
 def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data/photos") -> FastAPI:
-    """Create and configure the Shipsy FastAPI application."""
+    """Create and configure the Nore FastAPI application."""
     settings = custom_settings or Settings()
     base_settings = copy.deepcopy(custom_settings) if custom_settings is not None else None
     logging.basicConfig(
@@ -133,9 +133,9 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
                     except Exception as err:  # noqa: BLE001
                         _LOGGER.error("Error sweeping expired sessions: %s", err)
 
-        sweeper_task = asyncio.create_task(_sweeper_loop(), name="shipsy_session_sweeper")
+        sweeper_task = asyncio.create_task(_sweeper_loop(), name="nore_session_sweeper")
         _LOGGER.info(
-            "🚀 Shipsy v%s started (Mode: %s | Geofence: %s | Timeout: %sm | Debug: %s)",
+            "🚀 Nore v%s started (Mode: %s | Geofence: %s | Timeout: %sm | Debug: %s)",
             __version__,
             settings.ingest_mode,
             geofence.describe()["label"],
@@ -160,7 +160,7 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
             await database.close()
 
     app = FastAPI(
-        title="Shipsy",
+        title="Nore",
         description="Lightweight AIS Vessel Transit Tracker & Analytics Engine",
         version=__version__,
         lifespan=lifespan,
@@ -541,11 +541,11 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
         month: int | None = Query(default=None, ge=1, le=12, description="Optional target month (1-12) for monthly review"),
         simulate: bool = Query(default=False, description="Generate spoiler-free simulated Wrapped using DB ships"),
     ) -> dict[str, Any]:
-        """Return Shipsy Wrapped (Year or Month in Review) with funny awards, inferred facts, and quiz pool."""
+        """Return Nore Wrapped (Year or Month in Review) with funny awards, inferred facts, and quiz pool."""
         if not settings.enable_wrapped:
             raise HTTPException(
                 status_code=403,
-                detail="Shipsy Wrapped is disabled. Set ENABLE_WRAPPED=true in environment variables.",
+                detail="Nore Wrapped is disabled. Set ENABLE_WRAPPED=true in environment variables.",
             )
         active_list = [
             s.to_live_dict() for s in list(tracker.active_transits.values())
@@ -966,8 +966,12 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
         }
 
     def _build_settings_system_payload() -> dict[str, Any]:
-        commit_sha = os.environ.get("SHIPSY_COMMIT_SHA", "").strip()[:7]
-        build_channel = os.environ.get("SHIPSY_BUILD_CHANNEL", "").strip()
+        commit_sha = (
+            os.environ.get("NORE_COMMIT_SHA") or os.environ.get("SHIPSY_COMMIT_SHA") or ""
+        ).strip()[:7]
+        build_channel = (
+            os.environ.get("NORE_BUILD_CHANNEL") or os.environ.get("SHIPSY_BUILD_CHANNEL") or ""
+        ).strip()
         return {
             "version": __version__,
             "build_channel": build_channel,
@@ -1354,7 +1358,7 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
 
         async def _do_restart() -> None:
             await asyncio.sleep(1.0)  # Allow HTTP response to be transmitted first
-            _LOGGER.info("🔄 Initiating Shipsy server restart requested from Web UI...")
+            _LOGGER.info("🔄 Initiating Nore server restart requested from Web UI...")
             try:
                 await ingestor.stop()
             except Exception:
@@ -1421,7 +1425,7 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
                         str(settings.port),
                     ]
 
-            _LOGGER.info("🔄 Re-executing Shipsy process: %s", " ".join(cmd))
+            _LOGGER.info("🔄 Re-executing Nore process: %s", " ".join(cmd))
 
             try:
                 prog = cmd[0]
@@ -1434,7 +1438,7 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
                 _LOGGER.critical("os.execv failed during restart: %s. Exiting process.", err)
                 os._exit(1)
 
-        asyncio.create_task(_do_restart(), name="shipsy_restart_task")
+        asyncio.create_task(_do_restart(), name="nore_restart_task")
 
     @app.get("/api/system/backup", dependencies=[Depends(_require_admin)])
     async def download_database_backup_api() -> FileResponse:
@@ -1494,11 +1498,11 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
 
     @app.post("/api/system/restart", dependencies=[Depends(_require_admin)])
     async def restart_system_api() -> dict[str, Any]:
-        """Trigger a graceful restart of the Shipsy server."""
+        """Trigger a graceful restart of the Nore server."""
         _schedule_server_restart(flush_active=True)
         return {
             "status": "restarting",
-            "message": "Shipsy server is restarting. Automatically reconnecting...",
+            "message": "Nore server is restarting. Automatically reconnecting...",
         }
 
     @app.post("/api/photos/backfill", dependencies=[Depends(_require_admin)])
@@ -1942,8 +1946,12 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
             "status": "ok" if db_ok else "degraded",
             "database": "ok" if db_ok else "error",
             "version": __version__,
-            "build_channel": os.environ.get("SHIPSY_BUILD_CHANNEL", "").strip(),
-            "commit_sha": os.environ.get("SHIPSY_COMMIT_SHA", "").strip()[:7],
+            "build_channel": (
+                os.environ.get("NORE_BUILD_CHANNEL") or os.environ.get("SHIPSY_BUILD_CHANNEL") or ""
+            ).strip(),
+            "commit_sha": (
+                os.environ.get("NORE_COMMIT_SHA") or os.environ.get("SHIPSY_COMMIT_SHA") or ""
+            ).strip()[:7],
             "ingestor_status": tracker.ingestor_status,
             "active_vessels": len(tracker.active_transits),
             "total_messages_received": tracker.total_messages_received,
@@ -2102,6 +2110,7 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
         app.mount("/mcp", mcp_server.streamable_http_app())
 
     _PUBLIC_ROOT_FILES: dict[str, str] = {
+        "favicon.svg": "image/svg+xml",
         "favicon.ico": "image/x-icon",
         "favicon-16x16.png": "image/png",
         "favicon-32x32.png": "image/png",

@@ -1,4 +1,4 @@
-"""Stateful in-memory vessel transit tracker for Shipsy."""
+"""Stateful in-memory vessel transit tracker for Nore."""
 from __future__ import annotations
 
 import asyncio
@@ -16,7 +16,7 @@ from .config import Settings
 from .database import Database
 from .geofence import Geofence, haversine_km
 
-_LOGGER = logging.getLogger("shipsy.tracker")
+_LOGGER = logging.getLogger("nore.tracker")
 
 MAX_STATIC_CACHE_SIZE = 5000
 MAX_TRACK_POINTS = 150
