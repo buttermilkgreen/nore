@@ -3395,24 +3395,29 @@ class TestNoreCore(unittest.IsolatedAsyncioTestCase):
             db = Database(str(db_file))
             await db.connect()
             try:
-                await db.insert_transit(
-                    {
-                        "mmsi": 235055512,
-                        "vessel_name": "SVITZER HAWK",
-                        "vessel_type": "Tug",
-                        "vessel_class": "Class A",
-                        "imo_number": "9429194",
-                        "ship_length": 32,
-                        "destination": "AVONMOUTH",
-                        "start_time": "2026-06-10T02:15:00Z",
-                        "end_time": "2026-06-10T04:15:00Z",
-                        "duration_seconds": 7200,
-                        "max_sog_knots": 11.4,
-                        "min_distance_km": 0.25,
-                        "was_moored": True,
-                        "moored_duration_seconds": 3600,
-                    }
-                )
+                # Busy UK local tug doing multiple escorts (including night passes & moored time)
+                for day in (10, 11, 12):
+                    await db.insert_transit(
+                        {
+                            "mmsi": 235055512,
+                            "vessel_name": "SVITZER HAWK",
+                            "vessel_type": "Tug",
+                            "vessel_class": "Class A",
+                            "imo_number": "9429194",
+                            "ship_length": 32,
+                            "ship_width": 11,
+                            "draught": 4.8,
+                            "destination": "AVONMOUTH",
+                            "start_time": f"2026-06-{day:02d}T02:15:00Z",
+                            "end_time": f"2026-06-{day:02d}T04:15:00Z",
+                            "duration_seconds": 7200,
+                            "max_sog_knots": 11.4,
+                            "min_distance_km": 0.15,
+                            "was_moored": True,
+                            "moored_duration_seconds": 3600,
+                        }
+                    )
+                # Visiting wide cargo ship (Panama)
                 await db.insert_transit(
                     {
                         "mmsi": 353136000,
@@ -3421,6 +3426,8 @@ class TestNoreCore(unittest.IsolatedAsyncioTestCase):
                         "vessel_class": "Class A",
                         "imo_number": "9811000",
                         "ship_length": 399,
+                        "ship_width": 59,
+                        "draught": 14.0,
                         "destination": "ROTTERDAM",
                         "start_time": "2026-09-14T14:00:00Z",
                         "end_time": "2026-09-14T15:00:00Z",
@@ -3431,11 +3438,105 @@ class TestNoreCore(unittest.IsolatedAsyncioTestCase):
                         "moored_duration_seconds": 0,
                     }
                 )
+                # Visiting deep-draught tanker (Marshall Islands)
+                await db.insert_transit(
+                    {
+                        "mmsi": 538009123,
+                        "vessel_name": "PACIFIC VOYAGER",
+                        "vessel_type": "Tanker",
+                        "vessel_class": "Class A",
+                        "imo_number": "9741102",
+                        "ship_length": 248,
+                        "ship_width": 42,
+                        "draught": 16.0,
+                        "destination": "ROTTERDAM",
+                        "start_time": "2026-08-20T01:30:00Z",
+                        "end_time": "2026-08-20T03:00:00Z",
+                        "duration_seconds": 5400,
+                        "max_sog_knots": 14.5,
+                        "min_distance_km": 0.60,
+                        "was_moored": False,
+                        "moored_duration_seconds": 0,
+                    }
+                )
+                # Second Marshall Islands visiting cargo ship (night pass & moored)
+                await db.insert_transit(
+                    {
+                        "mmsi": 538009999,
+                        "vessel_name": "CORAL TRADER",
+                        "vessel_type": "Cargo",
+                        "vessel_class": "Class A",
+                        "imo_number": "9381190",
+                        "ship_length": 182,
+                        "ship_width": 30,
+                        "draught": 9.8,
+                        "destination": "ANTWERP",
+                        "start_time": "2026-07-05T03:10:00Z",
+                        "end_time": "2026-07-05T05:10:00Z",
+                        "duration_seconds": 7200,
+                        "max_sog_knots": 6.5,
+                        "min_distance_km": 0.45,
+                        "was_moored": True,
+                        "moored_duration_seconds": 1800,
+                    }
+                )
 
-                real_wrapped = await db.get_wrapped_report(year=2026, simulate=False)
+                real_wrapped = await db.get_wrapped_report(
+                    year=2026,
+                    simulate=False,
+                    watchlist_mmsis={235055512, 353136000, 538009123, 538009999},
+                )
                 self.assertFalse(real_wrapped["is_simulated"])
-                self.assertEqual(real_wrapped["totals"]["total_transits"], 2)
-                self.assertEqual(real_wrapped["totals"]["unique_vessels"], 2)
+                self.assertTrue(real_wrapped["waters_personality"]["title"])
+                self.assertTrue(real_wrapped["waters_personality"]["tagline"])
+                self.assertEqual(real_wrapped["totals"]["total_transits"], 6)
+                self.assertEqual(real_wrapped["totals"]["unique_vessels"], 4)
+                # VIP sightings caps at max 3 ships even when 4 watchlisted ships visited
+                self.assertIsNotNone(real_wrapped["vip_sightings"])
+                self.assertEqual(
+                    real_wrapped["vip_sightings"]["total_vip_ships_spotted"], 4
+                )
+                self.assertEqual(len(real_wrapped["vip_sightings"]["ships"]), 3)
+                self.assertEqual(
+                    real_wrapped["vip_sightings"]["ships"][0]["mmsi"], 235055512
+                )
+
+                # When no watchlisted ships match, vip_sightings is None
+                no_vip_wrapped = await db.get_wrapped_report(
+                    year=2026, simulate=False, watchlist_mmsis=set()
+                )
+                self.assertIsNone(no_vip_wrapped["vip_sightings"])
+                # Local tug rightfully wins Hardest Worker, but visiting ships win the rest
+                self.assertEqual(
+                    real_wrapped["awards"]["hardest_worker"]["ship"]["mmsi"], 235055512
+                )
+                self.assertNotEqual(
+                    real_wrapped["awards"]["three_am_creep"]["ship"]["mmsi"], 235055512
+                )
+                self.assertNotEqual(
+                    real_wrapped["awards"]["nosey_bird"]["ship"]["mmsi"], 235055512
+                )
+                self.assertNotEqual(
+                    real_wrapped["awards"]["couch_potato"]["ship"]["mmsi"], 235055512
+                )
+                # Passport Control ranks by unique vessels (Marshall Islands: 2 > UK tug: 1)
+                self.assertEqual(
+                    real_wrapped["facts"]["passport_control"]["top_flags"][0]["country_name"],
+                    "Marshall Islands",
+                )
+                self.assertEqual(
+                    real_wrapped["facts"]["passport_control"]["top_flags"][0]["unique_vessels"],
+                    2,
+                )
+                # Destination Roulette counts unique visiting ships (ROTTERDAM: 2, ignoring tug's AVONMOUTH)
+                self.assertEqual(
+                    real_wrapped["facts"]["destination_roulette"]["top_destination"],
+                    "ROTTERDAM",
+                )
+                self.assertEqual(
+                    real_wrapped["facts"]["destination_roulette"]["top_destination_count"],
+                    2,
+                )
                 self.assertEqual(
                     real_wrapped["awards"]["snail_vs_whale"]["shortest_ship"]["ship_length"],
                     32,
@@ -3444,7 +3545,39 @@ class TestNoreCore(unittest.IsolatedAsyncioTestCase):
                     real_wrapped["awards"]["snail_vs_whale"]["largest_ship"]["ship_length"],
                     399,
                 )
-                self.assertGreaterEqual(len(real_wrapped["quiz_pool"]), 4)
+                self.assertEqual(real_wrapped["awards"]["wide_load"]["title"], "Wide Load")
+                self.assertEqual(real_wrapped["awards"]["wide_load"]["stat_label"], "Beam: 59 m")
+                self.assertEqual(real_wrapped["awards"]["wide_load"]["ship"]["ship_width"], 59)
+                self.assertEqual(
+                    real_wrapped["awards"]["deepest_draught"]["title"], "Bottom Scraper"
+                )
+                self.assertEqual(
+                    real_wrapped["awards"]["deepest_draught"]["stat_label"], "Draught: 16.0 m"
+                )
+                self.assertEqual(
+                    real_wrapped["awards"]["deepest_draught"]["ship"]["draught"], 16.0
+                )
+                self.assertTrue(
+                    real_wrapped["awards"]["call_me_colin"]["stat_label"].startswith("Top speed: ")
+                )
+                self.assertTrue(
+                    real_wrapped["awards"]["slowpoke"]["stat_label"].startswith("Top speed: ")
+                )
+                self.assertTrue(
+                    real_wrapped["awards"]["nosey_bird"]["stat_label"].startswith(
+                        "Closest pass to home: "
+                    )
+                )
+                self.assertIn(
+                    "early hours pass", real_wrapped["awards"]["three_am_creep"]["stat_label"]
+                )
+                self.assertLessEqual(
+                    len(real_wrapped["facts"]["destination_roulette"]["top_list"]), 3
+                )
+                real_quiz_ids = {q["id"] for q in real_wrapped["quiz_pool"]}
+                self.assertIn("quiz_wide_load", real_quiz_ids)
+                self.assertIn("quiz_deepest_draught", real_quiz_ids)
+                self.assertGreaterEqual(len(real_wrapped["quiz_pool"]), 6)
 
                 sim_wrapped = await db.get_wrapped_report(year=2026, simulate=True)
                 self.assertTrue(sim_wrapped["is_simulated"])
@@ -3454,7 +3587,12 @@ class TestNoreCore(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNotNone(sim_wrapped["awards"]["call_me_colin"])
                 self.assertIsNotNone(sim_wrapped["awards"]["nosey_bird"])
                 self.assertIsNotNone(sim_wrapped["awards"]["three_am_creep"])
-                self.assertGreaterEqual(len(sim_wrapped["quiz_pool"]), 5)
+                self.assertIsNotNone(sim_wrapped["awards"]["wide_load"])
+                self.assertIsNotNone(sim_wrapped["awards"]["deepest_draught"])
+                self.assertEqual(
+                    len(sim_wrapped["facts"]["destination_roulette"]["top_list"]), 3
+                )
+                self.assertGreaterEqual(len(sim_wrapped["quiz_pool"]), 7)
             finally:
                 await db.close()
 

@@ -22,6 +22,7 @@ import {
   formatDuration,
   formatVesselName,
   formatVesselType,
+  setWatchlistMmsis,
 } from "@/lib/formatters";
 import { VesselInspectorDialog } from "@/components/dashboard/VesselInspectorDialog";
 import type {
@@ -168,6 +169,64 @@ const WrappedCelebrationCanvas: React.FC<{
   );
 };
 
+// Compact semicircular speedometer gauge for Fast vs Slow awards
+const SpeedometerGauge: React.FC<{ level: "low" | "high" }> = ({ level }) => {
+  const isHigh = level === "high";
+  // Needle angle in degrees where -90 is far left (0%) and +90 is far right (100%)
+  const angleDeg = isHigh ? 74 : -72;
+  const arcColor = isHigh ? "#f97316" : "#38bdf8";
+  const needleColor = isHigh ? "#ef4444" : "#38bdf8";
+  // Semicircle path length for radius 16 is pi * 16 ~= 50.27
+  const arcLength = 50.27;
+  const fillLength = isHigh ? arcLength * 0.92 : arcLength * 0.14;
+
+  return (
+    <div
+      className="flex flex-col items-center justify-center shrink-0"
+      aria-label={isHigh ? "Full speed gauge" : "Low speed gauge"}
+    >
+      <svg
+        viewBox="0 0 44 28"
+        className="w-11 h-7 overflow-visible"
+        role="img"
+        aria-hidden="true"
+      >
+        {/* Background track */}
+        <path
+          d="M 6 24 A 16 16 0 0 1 38 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="3.5"
+          strokeLinecap="round"
+          className="text-muted-foreground/25"
+        />
+        {/* Active speed fill */}
+        <path
+          d="M 6 24 A 16 16 0 0 1 38 24"
+          fill="none"
+          stroke={arcColor}
+          strokeWidth="3.5"
+          strokeLinecap="round"
+          strokeDasharray={`${fillLength} ${arcLength}`}
+        />
+        {/* Needle */}
+        <g transform={`translate(22 24) rotate(${angleDeg})`}>
+          <line
+            x1="0"
+            y1="0"
+            x2="0"
+            y2="-12.5"
+            stroke={needleColor}
+            strokeWidth="2"
+            strokeLinecap="round"
+          />
+          <circle cx="0" cy="0" r="2.2" fill={needleColor} />
+        </g>
+      </svg>
+    </div>
+  );
+};
+
 interface WrappedModalProps {
   open: boolean;
   simulate?: boolean;
@@ -182,7 +241,9 @@ type SlideDescriptor =
   | { kind: "lineup_and_size" }
   | { kind: "speed_awards" }
   | { kind: "passport_and_dest" }
+  | { kind: "dimension_awards" }
   | { kind: "stealth_awards" }
+  | { kind: "vip_tribute" }
   | { kind: "summary" };
 
 const CHEEKY_WRONG_LINES = [
@@ -190,6 +251,35 @@ const CHEEKY_WRONG_LINES = [
   "Swing and a miss on the high seas!",
   "Close, but no cigar, deckhand!",
 ];
+
+const SINGLE_AWARD_VERDICTS: Record<string, string> = {
+  hardest_worker: "Basically paying council tax in your channel.",
+  couch_potato: "Paid rent in mooring lines this year.",
+};
+
+function formatShortMonthDay(iso?: string | null): string | null {
+  if (!iso) return null;
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return null;
+  return d.toLocaleDateString(undefined, { day: "numeric", month: "short" });
+}
+
+function parseStatDisplay(
+  statBadge: string,
+  fallbackLabel?: string
+): { label: string | null; value: string } {
+  const colonIdx = statBadge.indexOf(":");
+  if (colonIdx > 0) {
+    return {
+      label: statBadge.slice(0, colonIdx).trim(),
+      value: statBadge.slice(colonIdx + 1).trim(),
+    };
+  }
+  return {
+    label: fallbackLabel || null,
+    value: statBadge.trim(),
+  };
+}
 
 export const WrappedModal: React.FC<WrappedModalProps> = ({
   open,
@@ -200,7 +290,9 @@ export const WrappedModal: React.FC<WrappedModalProps> = ({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [slideIdx, setSlideIdx] = useState(0);
-  const [activeQuizzes, setActiveQuizzes] = useState<WrappedQuizQuestion[]>([]);
+  const [activeQuizzes, setActiveQuizzes] = useState<
+    Array<WrappedQuizQuestion | null>
+  >([null, null, null]);
   const [quizAnswers, setQuizAnswers] = useState<Record<string, string>>({});
   const [celebrationBurst, setCelebrationBurst] = useState<number>(0);
   const [inspectedVessel, setInspectedVessel] = useState<LiveVessel | null>(null);
@@ -214,14 +306,56 @@ export const WrappedModal: React.FC<WrappedModalProps> = ({
     isScrolling: boolean;
   } | null>(null);
 
-  const pickThreeQuizzes = useCallback((pool: WrappedQuizQuestion[]) => {
-    const copy = [...pool];
-    for (let i = copy.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
-      [copy[i], copy[j]] = [copy[j], copy[i]];
-    }
-    return copy.slice(0, 3);
-  }, []);
+  const pickThreeQuizzes = useCallback(
+    (pool: WrappedQuizQuestion[]): Array<WrappedQuizQuestion | null> => {
+      // Map each quiz slot strictly to questions whose reveal slides come AFTER that slot
+      // Slot 0: before Hardest Worker, Couch Potato, and Bow-to-Stern/Size
+      // Slot 1: before Speed, Passport/Destination, and Wide Load/Bottom Scraper
+      // Slot 2: before Nosey Bird and 3AM Creep
+      const slotGroups: string[][] = [
+        ["quiz_hardest_worker", "quiz_couch_potato", "quiz_ship_length"],
+        [
+          "quiz_call_me_colin",
+          "quiz_top_destination",
+          "quiz_wide_load",
+          "quiz_deepest_draught",
+        ],
+        ["quiz_nosey_bird", "quiz_3am_creep"],
+      ];
+
+      const usedIds = new Set<string>();
+      const pickRandomFrom = (
+        candidates: WrappedQuizQuestion[]
+      ): WrappedQuizQuestion | null => {
+        if (candidates.length === 0) return null;
+        const chosen =
+          candidates[Math.floor(Math.random() * candidates.length)];
+        usedIds.add(chosen.id);
+        return chosen;
+      };
+
+      const picked: Array<WrappedQuizQuestion | null> = [null, null, null];
+      for (let slot = 0; slot < 3; slot++) {
+        const preferredIds = new Set(slotGroups[slot]);
+        const preferred = pool.filter(
+          (q) => preferredIds.has(q.id) && !usedIds.has(q.id)
+        );
+        if (preferred.length > 0) {
+          picked[slot] = pickRandomFrom(preferred);
+          continue;
+        }
+        // Fallback only to questions from LATER slots (never earlier, already-revealed ones)
+        const laterIds = new Set(slotGroups.slice(slot + 1).flat());
+        const laterCandidates = pool.filter(
+          (q) => laterIds.has(q.id) && !usedIds.has(q.id)
+        );
+        picked[slot] = pickRandomFrom(laterCandidates);
+      }
+
+      return picked;
+    },
+    []
+  );
 
   const fetchWrapped = useCallback(async () => {
     setLoading(true);
@@ -231,6 +365,9 @@ export const WrappedModal: React.FC<WrappedModalProps> = ({
       const res = await fetch(url);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const json = (await res.json()) as WrappedReportResponse;
+      if (Array.isArray(json.watchlist_mmsis)) {
+        setWatchlistMmsis(json.watchlist_mmsis);
+      }
       setData(json);
       setActiveQuizzes(pickThreeQuizzes(json.quiz_pool || []));
       setQuizAnswers({});
@@ -313,10 +450,17 @@ export const WrappedModal: React.FC<WrappedModalProps> = ({
     }
 
     list.push({ kind: "passport_and_dest" });
+    if (data.awards.wide_load || data.awards.deepest_draught) {
+      list.push({ kind: "dimension_awards" });
+    }
     if (activeQuizzes[2]) list.push({ kind: "quiz", quizIdx: 2 });
 
     if (data.awards.nosey_bird || data.awards.three_am_creep) {
       list.push({ kind: "stealth_awards" });
+    }
+
+    if (data.vip_sightings && data.vip_sightings.ships.length > 0) {
+      list.push({ kind: "vip_tribute" });
     }
 
     list.push({ kind: "summary" });
@@ -351,8 +495,11 @@ export const WrappedModal: React.FC<WrappedModalProps> = ({
   }, [open, inspectedVessel, nextSlide, prevSlide, onOpenChange]);
 
   // Quiz score & Below Deck rank calculation
-  const totalQuizzes = activeQuizzes.length;
-  const correctQuizCount = activeQuizzes.reduce((acc, q) => {
+  const presentQuizzes = activeQuizzes.filter(
+    (q): q is WrappedQuizQuestion => Boolean(q)
+  );
+  const totalQuizzes = presentQuizzes.length;
+  const correctQuizCount = presentQuizzes.reduce((acc, q) => {
     return acc + (quizAnswers[q.id] === q.correct_id ? 1 : 0);
   }, 0);
 
@@ -394,10 +541,17 @@ export const WrappedModal: React.FC<WrappedModalProps> = ({
     awardEmoji: string,
     awardTitle: string,
     statBadge: string,
-    compact = false
+    options?: {
+      compact?: boolean;
+      statLabelHint?: string;
+      rightAccessory?: React.ReactNode;
+    }
   ) => {
+    const compact = Boolean(options?.compact);
+    const rightAccessory = options?.rightAccessory;
     const imgKey = `${ship.mmsi}-${compact ? "sm" : "lg"}`;
     const photoSrc = resolvePhotoUrl(ship.photo_url);
+    const parsedStat = parseStatDisplay(statBadge, options?.statLabelHint);
 
     return (
       <div
@@ -407,7 +561,7 @@ export const WrappedModal: React.FC<WrappedModalProps> = ({
         {!failedImages[imgKey] ? (
           <div
             className={`relative w-full flex items-center justify-center overflow-hidden ${
-              compact ? "h-36 sm:h-40" : "h-52 sm:h-60"
+              compact ? "h-32 sm:h-36" : "h-48 sm:h-56"
             }`}
           >
             <img
@@ -429,7 +583,7 @@ export const WrappedModal: React.FC<WrappedModalProps> = ({
         ) : (
           <div
             className={`flex flex-col items-center justify-center gap-1.5 bg-gradient-to-br from-sky-500/10 via-muted to-emerald-500/10 text-muted-foreground ${
-              compact ? "h-36" : "h-52"
+              compact ? "h-32" : "h-48"
             }`}
           >
             <Ship className="h-8 w-8 text-sky-400/60" />
@@ -439,47 +593,58 @@ export const WrappedModal: React.FC<WrappedModalProps> = ({
 
         {/* Top-left flag pill */}
         {ship.flag_country && ship.flag_country !== "Unknown" && (
-          <div className="absolute left-2.5 top-2.5 z-10">
+          <div className="absolute left-2.5 top-2.5 z-10 max-w-[75%]">
             <Badge
               variant="secondary"
               className="bg-background/90 backdrop-blur-md border border-border/80 text-foreground text-[11px] px-2 py-0.5 flex items-center gap-1 shadow-sm"
             >
               <span>{ship.flag_emoji}</span>
-              <span className="truncate max-w-[110px] font-semibold">
+              <span className="truncate font-semibold">
                 {ship.flag_country}
               </span>
             </Badge>
           </div>
         )}
 
-        {/* Top-right stat pill */}
-        <div className="absolute right-2.5 top-2.5 z-10">
-          <Badge className="bg-amber-500 text-slate-950 hover:bg-amber-500 font-mono text-xs font-bold px-2.5 py-0.5 shadow-md border border-amber-300">
-            {statBadge}
-          </Badge>
-        </div>
-
-        {/* Bottom bar with ship name & award label */}
-        <div className="flex items-center justify-between gap-2 border-t border-border/80 bg-card/95 px-3.5 py-2.5">
-          <div className="min-w-0">
-            <div className="flex items-center gap-1.5">
-              <span className="text-sm">{awardEmoji}</span>
-              <span className="text-[11px] font-bold uppercase tracking-wider text-amber-500">
-                {awardTitle}
-              </span>
+        {/* Bottom bar with ship name, award label, and dedicated stat strip */}
+        <div className="border-t border-border/80 bg-card/95 px-3.5 py-2.5 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5">
+                <span className="text-sm">{awardEmoji}</span>
+                <span className="text-[11px] font-bold uppercase tracking-wider text-amber-500">
+                  {awardTitle}
+                </span>
+              </div>
+              <div className="truncate text-sm sm:text-base font-bold text-foreground mt-0.5">
+                {formatVesselName(ship.vessel_name, ship.mmsi)}
+              </div>
             </div>
-            <div className="truncate text-sm sm:text-base font-bold text-foreground mt-0.5">
-              {formatVesselName(ship.vessel_name)}
+            <div className="shrink-0 flex items-center gap-2.5">
+              {rightAccessory}
+              <div className="text-right">
+                <Badge variant="secondary" className="text-[10px]">
+                  {formatVesselType(ship.vessel_type)}
+                </Badge>
+              </div>
             </div>
           </div>
-          <div className="shrink-0 text-right">
-            <Badge variant="secondary" className="text-[10px]">
-              {formatVesselType(ship.vessel_type)}
-            </Badge>
-            {ship.ship_length > 0 && (
-              <div className="font-mono text-[11px] text-muted-foreground mt-0.5">
-                {ship.ship_length}m
-              </div>
+
+          {/* Dedicated full-width headline stat strip (no pill collisions) */}
+          <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5">
+            {parsedStat.label ? (
+              <>
+                <span className="text-[11px] font-medium text-muted-foreground truncate">
+                  {parsedStat.label}
+                </span>
+                <span className="font-mono text-xs sm:text-sm font-extrabold text-amber-500 dark:text-amber-400 shrink-0">
+                  {parsedStat.value}
+                </span>
+              </>
+            ) : (
+              <span className="w-full text-center font-mono text-xs sm:text-sm font-extrabold text-amber-500 dark:text-amber-400">
+                {parsedStat.value}
+              </span>
             )}
           </div>
         </div>
@@ -492,7 +657,7 @@ export const WrappedModal: React.FC<WrappedModalProps> = ({
       <Dialog open={open} onOpenChange={onOpenChange}>
         <DialogContent
           hideClose
-          className="max-w-md w-full p-0 overflow-hidden bg-card border-border text-card-foreground shadow-2xl rounded-2xl"
+          className="max-w-md w-full p-0 gap-0 overflow-hidden bg-card border-border text-card-foreground shadow-2xl rounded-2xl"
         >
           {/* Top Story Progress Bars & Header */}
           <div className="border-b border-border bg-card/95 p-3.5 pb-2.5 backdrop-blur-md">
@@ -613,13 +778,13 @@ export const WrappedModal: React.FC<WrappedModalProps> = ({
               /* ============================================================
                  SLIDE 1: INTRO / YEAR IN NUMBERS
                  ============================================================ */
-              <div className="relative flex flex-col items-center justify-between p-6 text-center min-h-[440px]">
+              <div className="relative flex flex-col items-center justify-between px-6 pt-4 pb-6 text-center min-h-[440px]">
                 <WrappedCelebrationCanvas
                   triggerKey={`intro-${celebrationBurst}`}
                   mode="fireworks"
                 />
 
-                <div className="mt-2 space-y-2">
+                <div className="space-y-2">
                   <div className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/40 bg-amber-500/10 px-3 py-1 font-mono text-xs font-semibold text-amber-500">
                     <span>✨</span>
                     <span>{data.timeframe.subtitle}</span>
@@ -632,7 +797,19 @@ export const WrappedModal: React.FC<WrappedModalProps> = ({
                   </h2>
                 </div>
 
-                <div className="grid grid-cols-2 gap-3 w-full my-6">
+                {data.waters_personality && (
+                  <div className="w-full rounded-2xl border border-amber-500/30 bg-gradient-to-br from-amber-500/10 via-card to-sky-500/10 px-4 py-3 mt-4 text-center space-y-1">
+                    <div className="inline-flex items-center gap-1.5 text-sm font-extrabold tracking-tight text-foreground">
+                      <span>{data.waters_personality.emoji}</span>
+                      <span>{data.waters_personality.title}</span>
+                    </div>
+                    <p className="text-xs italic text-muted-foreground leading-snug">
+                      “{data.waters_personality.tagline}”
+                    </p>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-2 gap-3 w-full my-4">
                   <div className="rounded-2xl border border-border bg-muted/40 p-4 text-center">
                     <div className="text-2xl mb-1">🚢</div>
                     <div className="font-mono text-2xl sm:text-3xl font-extrabold text-sky-400">
@@ -667,7 +844,7 @@ export const WrappedModal: React.FC<WrappedModalProps> = ({
               /* ============================================================
                  SLIDE 2: NON-STOP WATCH & PEAK RUSH HOUR
                  ============================================================ */
-              <div className="p-5 space-y-4">
+              <div className="px-5 pt-4 pb-5 space-y-4">
                 <div className="rounded-2xl border border-sky-500/30 bg-gradient-to-br from-sky-500/10 via-card to-emerald-500/10 p-5 text-center space-y-2">
                   <div className="text-xs font-bold uppercase tracking-wider text-sky-400">
                     ⏱️ Non-Stop Watch ({data.facts.non_stop_watch.tracked_days} Days Tracked)
@@ -688,7 +865,7 @@ export const WrappedModal: React.FC<WrappedModalProps> = ({
                   <div className="text-xs font-bold uppercase tracking-wider text-muted-foreground px-1">
                     🚦 Peak Rush Hour
                   </div>
-                  <div className="grid grid-cols-3 gap-2.5">
+                  <div className="grid grid-cols-2 gap-2.5">
                     <div className="rounded-xl border border-border bg-muted/40 p-3 text-center">
                       <div className="text-lg">🌊</div>
                       <div className="font-mono text-lg font-extrabold text-amber-400 mt-0.5">
@@ -705,17 +882,28 @@ export const WrappedModal: React.FC<WrappedModalProps> = ({
                         {data.facts.rush_hour.busiest_day_date}
                       </div>
                       <div className="text-[10px] font-semibold uppercase text-muted-foreground mt-0.5">
-                        {data.facts.rush_hour.busiest_day_count} Ships
+                        Busiest Date • {data.facts.rush_hour.busiest_day_count}{" "}
+                        Ships
+                      </div>
+                    </div>
+
+                    <div className="rounded-xl border border-border bg-muted/40 p-3 text-center">
+                      <div className="text-lg">📆</div>
+                      <div className="font-mono text-sm sm:text-base font-extrabold text-purple-400 mt-1 truncate">
+                        {data.facts.rush_hour.busiest_day_of_week}s
+                      </div>
+                      <div className="text-[10px] font-semibold uppercase text-muted-foreground mt-0.5">
+                        Busiest Weekday
                       </div>
                     </div>
 
                     <div className="rounded-xl border border-border bg-muted/40 p-3 text-center">
                       <div className="text-lg">🕒</div>
                       <div className="font-mono text-xs sm:text-sm font-extrabold text-sky-400 mt-1.5">
-                        {data.facts.rush_hour.busiest_hour_label.split("–")[0]}
+                        {data.facts.rush_hour.busiest_hour_label}
                       </div>
                       <div className="text-[10px] font-semibold uppercase text-muted-foreground mt-0.5">
-                        {data.facts.rush_hour.busiest_day_of_week}s
+                        Peak Hour of Day
                       </div>
                     </div>
                   </div>
@@ -728,25 +916,28 @@ export const WrappedModal: React.FC<WrappedModalProps> = ({
               (() => {
                 const quiz = activeQuizzes[currentSlide.quizIdx];
                 if (!quiz) return null;
+                const displayQuizNum =
+                  presentQuizzes.findIndex((q) => q.id === quiz.id) + 1;
                 const selectedId = quizAnswers[quiz.id];
                 const isAnswered = Boolean(selectedId);
                 const isCorrect = selectedId === quiz.correct_id;
 
                 return (
-                  <div className="relative p-5 space-y-4">
+                  <div className="relative px-5 pt-4 pb-5">
                     {isAnswered && isCorrect && (
                       <WrappedCelebrationCanvas
                         triggerKey={`quiz-${quiz.id}-${selectedId}`}
                         mode="fireworks"
                       />
                     )}
+                    <div className="space-y-4">
 
                     <div className="flex items-center justify-between">
                       <Badge
                         variant="outline"
                         className="font-mono text-xs border-amber-500/40 text-amber-500"
                       >
-                        🧠 QUIZ {currentSlide.quizIdx + 1} OF {totalQuizzes}
+                        🧠 QUIZ {displayQuizNum} OF {totalQuizzes}
                       </Badge>
                       <span className="text-xl">{quiz.emoji}</span>
                     </div>
@@ -856,7 +1047,7 @@ export const WrappedModal: React.FC<WrappedModalProps> = ({
                                 </div>
                                 <div className="p-2.5 min-w-0 w-full">
                                   <div className="truncate text-xs font-bold text-foreground">
-                                    {formatVesselName(opt.label)}
+                                    {formatVesselName(opt.label, opt.id)}
                                   </div>
                                   {opt.sublabel && (
                                     <div className="truncate text-[10px] text-muted-foreground">
@@ -908,6 +1099,7 @@ export const WrappedModal: React.FC<WrappedModalProps> = ({
                         </div>
                       </div>
                     )}
+                    </div>
                   </div>
                 );
               })()
@@ -917,47 +1109,50 @@ export const WrappedModal: React.FC<WrappedModalProps> = ({
                  ============================================================ */
               (() => {
                 const aw = currentSlide.award;
+                const verdict =
+                  SINGLE_AWARD_VERDICTS[aw.id] ||
+                  "A standout performer in your waters this year.";
+                const statLabelHint =
+                  aw.id === "hardest_worker"
+                    ? "Total passages"
+                    : aw.id === "couch_potato"
+                    ? "Cumulative time parked"
+                    : undefined;
                 return (
-                  <div className="relative p-5 space-y-4">
+                  <div className="relative px-5 pt-3.5 pb-5">
                     <WrappedCelebrationCanvas
                       triggerKey={`award-${aw.id}-${slideIdx}`}
                       mode="confetti"
                     />
-
-                    <div className="text-center space-y-1">
-                      <div className="text-3xl">{aw.emoji}</div>
-                      <h3 className="text-xl font-extrabold tracking-tight text-foreground">
-                        {aw.title}
-                      </h3>
-                      <p className="text-xs text-muted-foreground">
-                        {aw.subtitle}
-                      </p>
-                    </div>
-
-                    {renderShipHeroBanner(
-                      aw.ship,
-                      aw.emoji,
-                      aw.title,
-                      aw.stat_label,
-                      false
-                    )}
-
-                    <div className="grid grid-cols-2 gap-2.5">
-                      <div className="rounded-xl border border-border bg-muted/40 p-3 text-center">
-                        <div className="text-[10px] font-bold uppercase text-muted-foreground">
-                          Headline Record
-                        </div>
-                        <div className="font-mono text-sm font-bold text-amber-400 mt-0.5">
-                          {aw.stat_label}
-                        </div>
+                    <div className="space-y-3.5">
+                      <div className="text-center space-y-0.5">
+                        <div className="text-3xl leading-none">{aw.emoji}</div>
+                        <h3 className="text-xl font-extrabold tracking-tight text-foreground pt-1">
+                          {aw.title}
+                        </h3>
+                        <p className="text-xs text-muted-foreground">
+                          {aw.subtitle}
+                        </p>
                       </div>
-                      <div className="rounded-xl border border-border bg-muted/40 p-3 text-center">
-                        <div className="text-[10px] font-bold uppercase text-muted-foreground">
-                          Bonus Stat
-                        </div>
-                        <div className="font-mono text-sm font-bold text-sky-400 mt-0.5">
+
+                      {renderShipHeroBanner(
+                        aw.ship,
+                        aw.emoji,
+                        aw.title,
+                        aw.stat_label,
+                        { compact: false, statLabelHint }
+                      )}
+
+                      <div className="rounded-xl border border-border bg-muted/40 px-3.5 py-2.5 flex items-center justify-between gap-3">
+                        <span className="text-xs italic text-foreground/90">
+                          “{verdict}”
+                        </span>
+                        <Badge
+                          variant="secondary"
+                          className="font-mono text-[11px] text-sky-400 shrink-0"
+                        >
                           {aw.substat_label}
-                        </div>
+                        </Badge>
                       </div>
                     </div>
                   </div>
@@ -967,10 +1162,19 @@ export const WrappedModal: React.FC<WrappedModalProps> = ({
               /* ============================================================
                  BOW-TO-STERN LINEUP & 🐋 SNAIL VS WHALE
                  ============================================================ */
-              <div className="p-5 space-y-4">
+              <div className="px-5 pt-4 pb-5 space-y-4">
                 <div className="rounded-2xl border border-emerald-500/30 bg-gradient-to-br from-emerald-500/10 via-card to-sky-500/10 p-4 text-center space-y-2">
-                  <div className="text-xs font-bold uppercase tracking-wider text-emerald-400">
-                    📏 Bow-to-Stern Lineup
+                  <div className="space-y-0.5">
+                    <div className="text-xs font-bold uppercase tracking-wider text-emerald-400">
+                      📏 Bow-to-Stern Lineup
+                    </div>
+                    <p className="text-[11px] text-muted-foreground leading-snug">
+                      Every passing ship lined up end-to-end across{" "}
+                      {data.timeframe.tracked_days} day
+                      {data.timeframe.tracked_days !== 1 ? "s" : ""} (
+                      {data.timeframe.first_date_label} –{" "}
+                      {data.timeframe.last_date_label})
+                    </p>
                   </div>
                   <div className="font-mono text-3xl font-extrabold text-foreground">
                     {data.facts.bow_to_stern.total_length_km.toLocaleString()} km
@@ -1050,7 +1254,7 @@ export const WrappedModal: React.FC<WrappedModalProps> = ({
                           </div>
                           <div className="p-2.5">
                             <div className="truncate text-xs font-bold text-foreground">
-                              {formatVesselName(ship.vessel_name)}
+                              {formatVesselName(ship.vessel_name, ship.mmsi)}
                             </div>
                             <div className={`font-mono text-sm font-extrabold mt-0.5 ${accent}`}>
                               {ship.ship_length} metres
@@ -1066,33 +1270,41 @@ export const WrappedModal: React.FC<WrappedModalProps> = ({
               /* ============================================================
                  🐌 THE SLOWPOKE AWARD & 🏎️ CALL ME COLIN
                  ============================================================ */
-              <div className="relative p-5 space-y-3.5">
+              <div className="relative px-5 pt-4 pb-5">
                 <WrappedCelebrationCanvas
                   triggerKey={`speed-${slideIdx}`}
                   mode="confetti"
                 />
-                {data.awards.slowpoke &&
-                  renderShipHeroBanner(
-                    data.awards.slowpoke.ship,
-                    data.awards.slowpoke.emoji,
-                    data.awards.slowpoke.title,
-                    data.awards.slowpoke.stat_label,
-                    true
-                  )}
-                {data.awards.call_me_colin &&
-                  renderShipHeroBanner(
-                    data.awards.call_me_colin.ship,
-                    data.awards.call_me_colin.emoji,
-                    data.awards.call_me_colin.title,
-                    data.awards.call_me_colin.stat_label,
-                    true
-                  )}
+                <div className="space-y-3.5">
+                  {data.awards.slowpoke &&
+                    renderShipHeroBanner(
+                      data.awards.slowpoke.ship,
+                      data.awards.slowpoke.emoji,
+                      data.awards.slowpoke.title,
+                      data.awards.slowpoke.stat_label,
+                      {
+                        compact: true,
+                        rightAccessory: <SpeedometerGauge level="low" />,
+                      }
+                    )}
+                  {data.awards.call_me_colin &&
+                    renderShipHeroBanner(
+                      data.awards.call_me_colin.ship,
+                      data.awards.call_me_colin.emoji,
+                      data.awards.call_me_colin.title,
+                      data.awards.call_me_colin.stat_label,
+                      {
+                        compact: true,
+                        rightAccessory: <SpeedometerGauge level="high" />,
+                      }
+                    )}
+                </div>
               </div>
             ) : currentSlide.kind === "passport_and_dest" ? (
               /* ============================================================
                  🌍 PASSPORT CONTROL & 🧭 DESTINATION ROULETTE
                  ============================================================ */
-              <div className="p-5 space-y-4">
+              <div className="px-5 pt-4 pb-5 space-y-4">
                 <div className="rounded-2xl border border-border bg-muted/35 p-4 space-y-3">
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-bold uppercase tracking-wider text-sky-400">
@@ -1115,7 +1327,8 @@ export const WrappedModal: React.FC<WrappedModalProps> = ({
                           {fl.country_name}
                         </span>
                         <span className="font-mono text-[10px] text-muted-foreground">
-                          {fl.transit_count}×
+                          {fl.unique_vessels} ship
+                          {fl.unique_vessels !== 1 ? "s" : ""}
                         </span>
                       </div>
                     ))}
@@ -1145,15 +1358,17 @@ export const WrappedModal: React.FC<WrappedModalProps> = ({
                             •{" "}
                             {formatVesselName(
                               data.facts.passport_control.rarest_flag.sample_ship
-                                .vessel_name
+                                .vessel_name,
+                              data.facts.passport_control.rarest_flag.sample_ship
+                                .mmsi
                             )}
                           </div>
                         </div>
                       </div>
                       <Badge variant="outline" className="font-mono text-[10px] shrink-0">
-                        {data.facts.passport_control.rarest_flag.transit_count}{" "}
-                        visit
-                        {data.facts.passport_control.rarest_flag.transit_count !==
+                        {data.facts.passport_control.rarest_flag.unique_vessels}{" "}
+                        ship
+                        {data.facts.passport_control.rarest_flag.unique_vessels !==
                         1
                           ? "s"
                           : ""}
@@ -1169,53 +1384,440 @@ export const WrappedModal: React.FC<WrappedModalProps> = ({
                       🧭 Destination Roulette
                     </span>
                     <span className="font-mono text-[11px] text-muted-foreground">
-                      {data.facts.destination_roulette.unique_destinations} ports
+                      Top 3 of {data.facts.destination_roulette.unique_destinations} ports
                     </span>
                   </div>
-                  <div className="flex items-baseline justify-between">
-                    <div>
-                      <div className="text-[10px] uppercase text-muted-foreground">
-                        #1 Broadcast Destination
+                  {(() => {
+                    const topThree =
+                      data.facts.destination_roulette.top_list &&
+                      data.facts.destination_roulette.top_list.length > 0
+                        ? data.facts.destination_roulette.top_list.slice(0, 3)
+                        : [
+                            {
+                              destination:
+                                data.facts.destination_roulette.top_destination,
+                              count:
+                                data.facts.destination_roulette
+                                  .top_destination_count,
+                            },
+                          ];
+                    const medals = ["🥇", "🥈", "🥉"];
+                    return (
+                      <div className="space-y-1.5">
+                        {topThree.map((dest, idx) => (
+                          <div
+                            key={`${dest.destination}-${idx}`}
+                            className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 ${
+                              idx === 0
+                                ? "border-emerald-500/40 bg-emerald-500/10"
+                                : "border-border/70 bg-background/60"
+                            }`}
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span className="text-base shrink-0">
+                                {medals[idx] || `#${idx + 1}`}
+                              </span>
+                              <span
+                                className={`font-mono truncate ${
+                                  idx === 0
+                                    ? "text-sm sm:text-base font-extrabold text-foreground"
+                                    : "text-xs sm:text-sm font-bold text-foreground/90"
+                                }`}
+                              >
+                                {dest.destination}
+                              </span>
+                            </div>
+                            {dest.count > 0 && (
+                              <Badge
+                                variant={idx === 0 ? "default" : "secondary"}
+                                className={
+                                  idx === 0
+                                    ? "bg-emerald-500/20 text-emerald-400 hover:bg-emerald-500/20 border border-emerald-500/40 font-mono text-[11px] shrink-0"
+                                    : "font-mono text-[11px] shrink-0"
+                                }
+                              >
+                                {dest.count} ship{dest.count !== 1 ? "s" : ""}
+                              </Badge>
+                            )}
+                          </div>
+                        ))}
                       </div>
-                      <div className="font-mono text-xl font-extrabold text-foreground">
-                        ⚓ {data.facts.destination_roulette.top_destination}
-                      </div>
-                    </div>
-                    {data.facts.destination_roulette.top_destination_count > 0 && (
-                      <Badge className="bg-emerald-500/20 text-emerald-400 border border-emerald-500/40 font-mono text-xs">
-                        {data.facts.destination_roulette.top_destination_count}{" "}
-                        voyages
-                      </Badge>
+                    );
+                  })()}
+                </div>
+              </div>
+            ) : currentSlide.kind === "dimension_awards" ? (
+              /* ============================================================
+                 🚧 WIDE LOAD & 🤿 BOTTOM SCRAPER (DEEPEST DRAUGHT)
+                 ============================================================ */
+              <div className="relative px-5 pt-4 pb-5">
+                <WrappedCelebrationCanvas
+                  triggerKey={`dimensions-${slideIdx}`}
+                  mode="confetti"
+                />
+                <div className="space-y-3.5">
+                  {data.awards.wide_load &&
+                    renderShipHeroBanner(
+                      data.awards.wide_load.ship,
+                      data.awards.wide_load.emoji,
+                      data.awards.wide_load.title,
+                      data.awards.wide_load.stat_label,
+                      { compact: true }
                     )}
-                  </div>
+                  {data.awards.deepest_draught &&
+                    renderShipHeroBanner(
+                      data.awards.deepest_draught.ship,
+                      data.awards.deepest_draught.emoji,
+                      data.awards.deepest_draught.title,
+                      data.awards.deepest_draught.stat_label,
+                      { compact: true }
+                    )}
                 </div>
               </div>
             ) : currentSlide.kind === "stealth_awards" ? (
               /* ============================================================
                  🦜 NOSEY BIRD & 👀 THE 3AM CREEP
                  ============================================================ */
-              <div className="relative p-5 space-y-3.5">
+              <div className="relative px-5 pt-4 pb-5">
                 <WrappedCelebrationCanvas
                   triggerKey={`stealth-${slideIdx}`}
                   mode="confetti"
                 />
-                {data.awards.nosey_bird &&
-                  renderShipHeroBanner(
-                    data.awards.nosey_bird.ship,
-                    data.awards.nosey_bird.emoji,
-                    data.awards.nosey_bird.title,
-                    data.awards.nosey_bird.stat_label,
-                    true
-                  )}
-                {data.awards.three_am_creep &&
-                  renderShipHeroBanner(
-                    data.awards.three_am_creep.ship,
-                    data.awards.three_am_creep.emoji,
-                    data.awards.three_am_creep.title,
-                    data.awards.three_am_creep.stat_label,
-                    true
-                  )}
+                <div className="space-y-3.5">
+                  {data.awards.nosey_bird &&
+                    renderShipHeroBanner(
+                      data.awards.nosey_bird.ship,
+                      data.awards.nosey_bird.emoji,
+                      data.awards.nosey_bird.title,
+                      data.awards.nosey_bird.stat_label,
+                      { compact: true }
+                    )}
+                  {data.awards.three_am_creep &&
+                    renderShipHeroBanner(
+                      data.awards.three_am_creep.ship,
+                      data.awards.three_am_creep.emoji,
+                      data.awards.three_am_creep.title,
+                      data.awards.three_am_creep.stat_label,
+                      { compact: true, statLabelHint: "Midnight – 5 AM" }
+                    )}
+                </div>
               </div>
+            ) : currentSlide.kind === "vip_tribute" && data.vip_sightings ? (
+              /* ============================================================
+                 ⭐ VIP SIGHTINGS (GILDED WATCHLIST TRIBUTE — MAX 3 SHIPS)
+                 ============================================================ */
+              (() => {
+                const vipShips = data.vip_sightings.ships.slice(0, 3);
+                const totalSpotted = data.vip_sightings.total_vip_ships_spotted;
+                const isSingle = vipShips.length === 1;
+                const subtitle =
+                  totalSpotted > 3
+                    ? `Top 3 of your ${totalSpotted} watchlisted favourites`
+                    : isSingle
+                    ? "Your watchlisted favourite — always a treat to spot"
+                    : `${vipShips.length} of your watchlisted favourites spotted`;
+
+                const formatClosest = (km: number | null) => {
+                  if (km == null || km <= 0) return "—";
+                  return km < 1
+                    ? `${Math.round(km * 1000)} m`
+                    : `${km.toFixed(2)} km`;
+                };
+
+                return (
+                  <div className="relative px-4 pt-3 pb-4">
+                    {/* Subtle warm gold ambient wash */}
+                    <div
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-x-0 top-0 h-44 bg-gradient-to-b from-amber-500/15 via-yellow-500/5 to-transparent"
+                    />
+                    <WrappedCelebrationCanvas
+                      triggerKey={`vip-${slideIdx}`}
+                      mode="fireworks"
+                    />
+
+                    <div className="relative z-[1] space-y-3">
+                      {/* Compact gilded header */}
+                      <div className="text-center space-y-1">
+                        <div className="inline-flex items-center gap-1.5 rounded-full border border-amber-400/50 bg-gradient-to-r from-amber-500/20 via-yellow-400/20 to-amber-500/20 px-3 py-0.5 text-[10px] font-extrabold uppercase tracking-widest text-amber-500 dark:text-amber-300 shadow-sm">
+                          <span>✨</span>
+                          <span>VIP Sightings</span>
+                          <span>✨</span>
+                        </div>
+                        <p className="text-[11px] text-muted-foreground">
+                          {subtitle}
+                        </p>
+                      </div>
+
+                      {isSingle ? (
+                        (() => {
+                          const vip = vipShips[0];
+                          const imgKey = `vip-hero-${vip.mmsi}`;
+                          const photoSrc = resolvePhotoUrl(vip.photo_url);
+                          const avgSeconds = Math.round(
+                            (vip.duration_seconds || 0) /
+                              Math.max(1, vip.transit_count || 1)
+                          );
+                          const lastSeenLabel =
+                            formatShortMonthDay(vip.end_time || vip.start_time) ||
+                            "—";
+                          const firstSeenLabel = formatShortMonthDay(
+                            vip.start_time
+                          );
+                          const showSeasonSpan =
+                            firstSeenLabel &&
+                            lastSeenLabel !== "—" &&
+                            firstSeenLabel !== lastSeenLabel;
+
+                          const statBoxes = [
+                            {
+                              label: "Sightings",
+                              value: `${vip.transit_count} pass${
+                                vip.transit_count !== 1 ? "es" : ""
+                              }`,
+                              accent: "text-amber-500 dark:text-amber-400",
+                            },
+                            {
+                              label: "Time in View",
+                              value: formatDuration(vip.duration_seconds),
+                              accent: "text-sky-500 dark:text-sky-400",
+                            },
+                            {
+                              label: "Avg Visit",
+                              value: formatDuration(avgSeconds),
+                              accent: "text-emerald-500 dark:text-emerald-400",
+                            },
+                            {
+                              label: "Closest Pass",
+                              value: formatClosest(vip.min_distance_km),
+                              accent: "text-rose-500 dark:text-rose-400",
+                            },
+                            {
+                              label: "Top Speed",
+                              value:
+                                vip.max_sog_knots > 0
+                                  ? `${vip.max_sog_knots.toFixed(1)} kn`
+                                  : "—",
+                              accent: "text-amber-500 dark:text-amber-300",
+                            },
+                            {
+                              label: "Last Seen",
+                              value: lastSeenLabel,
+                              accent: "text-purple-500 dark:text-purple-400",
+                            },
+                          ];
+
+                          return (
+                            <div
+                              onClick={() => handleInspectShip(vip)}
+                              className="group overflow-hidden rounded-2xl border border-amber-400/55 bg-gradient-to-b from-amber-500/10 via-card to-card shadow-[0_0_28px_-8px_rgba(245,158,11,0.45)] cursor-pointer transition-all hover:border-amber-400"
+                            >
+                              {/* Gilded Hero Photo */}
+                              <div className="relative h-40 sm:h-44 w-full flex items-center justify-center overflow-hidden bg-muted/60">
+                                {!failedImages[imgKey] ? (
+                                  <>
+                                    <img
+                                      src={photoSrc}
+                                      alt=""
+                                      aria-hidden="true"
+                                      className="absolute inset-0 h-full w-full object-cover scale-125 blur-xl opacity-80 dark:opacity-70 saturate-150"
+                                    />
+                                    <div className="absolute inset-0 bg-gradient-to-t from-black/45 via-black/10 to-transparent" />
+                                    <img
+                                      src={photoSrc}
+                                      alt={vip.vessel_name}
+                                      className="relative z-[1] h-full w-full object-contain drop-shadow-lg transition-transform duration-300 group-hover:scale-[1.03]"
+                                      onError={() =>
+                                        setFailedImages((prev) => ({
+                                          ...prev,
+                                          [imgKey]: true,
+                                        }))
+                                      }
+                                    />
+                                  </>
+                                ) : (
+                                  <div className="flex flex-col items-center justify-center gap-1.5 text-muted-foreground">
+                                    <Ship className="h-8 w-8 text-amber-400/70" />
+                                    <span className="font-mono text-xs">
+                                      {vip.vessel_name}
+                                    </span>
+                                  </div>
+                                )}
+
+                                {vip.flag_country &&
+                                  vip.flag_country !== "Unknown" && (
+                                    <div className="absolute left-2.5 top-2.5 z-10">
+                                      <Badge
+                                        variant="secondary"
+                                        className="bg-background/90 backdrop-blur-md border border-border/80 text-foreground text-[11px] px-2 py-0.5 flex items-center gap-1 shadow-sm"
+                                      >
+                                        <span>{vip.flag_emoji}</span>
+                                        <span className="truncate max-w-[120px] font-semibold">
+                                          {vip.flag_country}
+                                        </span>
+                                      </Badge>
+                                    </div>
+                                  )}
+
+                                <div className="absolute right-2.5 top-2.5 z-10">
+                                  <Badge className="bg-gradient-to-r from-amber-400 via-yellow-300 to-amber-500 text-slate-950 hover:from-amber-400 hover:to-amber-500 border border-yellow-200/80 font-mono text-[10px] font-extrabold px-2 py-0.5 shadow-md">
+                                    ⭐ WATCHLIST VIP
+                                  </Badge>
+                                </div>
+                              </div>
+
+                              {/* Ship Name & 6-Box Pass Stats */}
+                              <div className="p-3 space-y-2.5 border-t border-amber-400/30">
+                                <div className="flex items-center justify-between gap-2">
+                                  <div className="min-w-0">
+                                    <div className="truncate text-base font-extrabold tracking-tight text-foreground">
+                                      {formatVesselName(
+                                        vip.vessel_name,
+                                        vip.mmsi
+                                      )}
+                                    </div>
+                                    <div className="text-[11px] text-muted-foreground truncate">
+                                      {showSeasonSpan
+                                        ? `Spotted ${firstSeenLabel} – ${lastSeenLabel}`
+                                        : vip.destination
+                                        ? `Bound for ${vip.destination}`
+                                        : "Tap for full ship profile"}
+                                    </div>
+                                  </div>
+                                  <Badge
+                                    variant="secondary"
+                                    className="text-[10px] shrink-0 border border-amber-500/30 bg-amber-500/10 text-amber-600 dark:text-amber-300"
+                                  >
+                                    {formatVesselType(vip.vessel_type)}
+                                  </Badge>
+                                </div>
+
+                                <div className="grid grid-cols-3 gap-1.5">
+                                  {statBoxes.map((box) => (
+                                    <div
+                                      key={box.label}
+                                      className="rounded-xl border border-amber-500/20 bg-muted/45 px-2 py-1.5 text-center min-w-0"
+                                    >
+                                      <div className="text-[9px] font-bold uppercase tracking-wider text-muted-foreground truncate">
+                                        {box.label}
+                                      </div>
+                                      <div
+                                        className={`font-mono text-xs font-extrabold mt-0.5 truncate ${box.accent}`}
+                                      >
+                                        {box.value}
+                                      </div>
+                                    </div>
+                                  ))}
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })()
+                      ) : (
+                        <div className="space-y-2">
+                          {vipShips.map((vip) => {
+                            const passLabel = `${vip.transit_count} pass${
+                              vip.transit_count !== 1 ? "es" : ""
+                            }`;
+                            const imgKey = `vip-${vip.mmsi}`;
+                            const lastSeen =
+                              formatShortMonthDay(
+                                vip.end_time || vip.start_time
+                              ) || "—";
+                            return (
+                              <div
+                                key={vip.mmsi}
+                                onClick={() => handleInspectShip(vip)}
+                                className="rounded-xl border border-amber-400/45 bg-gradient-to-br from-amber-500/10 via-card to-yellow-500/5 p-2.5 space-y-2 shadow-sm cursor-pointer hover:border-amber-400 transition-all min-w-0"
+                              >
+                                <div className="flex items-center gap-2.5 min-w-0">
+                                  <div className="relative h-12 w-[72px] shrink-0 overflow-hidden rounded-lg border border-amber-400/35 bg-muted">
+                                    {!failedImages[imgKey] ? (
+                                      <img
+                                        src={resolvePhotoUrl(vip.photo_url)}
+                                        alt={vip.vessel_name}
+                                        className="h-full w-full object-cover"
+                                        onError={() =>
+                                          setFailedImages((prev) => ({
+                                            ...prev,
+                                            [imgKey]: true,
+                                          }))
+                                        }
+                                      />
+                                    ) : (
+                                      <div className="flex h-full w-full items-center justify-center">
+                                        <Ship className="h-4 w-4 text-amber-400/70" />
+                                      </div>
+                                    )}
+                                    {vip.flag_emoji && (
+                                      <span className="absolute top-0.5 left-0.5 rounded bg-background/85 px-1 py-0.5 text-[9px] leading-none shadow">
+                                        {vip.flag_emoji}
+                                      </span>
+                                    )}
+                                  </div>
+
+                                  <div className="min-w-0 flex-1">
+                                    <div className="truncate text-sm font-extrabold text-foreground">
+                                      {formatVesselName(
+                                        vip.vessel_name,
+                                        vip.mmsi
+                                      )}
+                                    </div>
+                                    <div className="text-[10px] text-muted-foreground truncate">
+                                      {formatVesselType(vip.vessel_type)}
+                                    </div>
+                                  </div>
+
+                                  <Badge className="bg-gradient-to-r from-amber-400 to-yellow-400 text-slate-950 hover:from-amber-400 hover:to-yellow-400 border border-yellow-200/70 font-mono text-[10px] font-extrabold shrink-0">
+                                    {passLabel}
+                                  </Badge>
+                                </div>
+
+                                <div className="grid grid-cols-4 gap-1 text-center">
+                                  <div className="rounded-lg border border-amber-500/20 bg-background/60 px-1.5 py-1 min-w-0">
+                                    <div className="text-[8px] uppercase text-muted-foreground truncate">
+                                      In View
+                                    </div>
+                                    <div className="font-mono text-[10px] font-bold text-sky-400 truncate">
+                                      {formatDuration(vip.duration_seconds)}
+                                    </div>
+                                  </div>
+                                  <div className="rounded-lg border border-amber-500/20 bg-background/60 px-1.5 py-1 min-w-0">
+                                    <div className="text-[8px] uppercase text-muted-foreground truncate">
+                                      Closest
+                                    </div>
+                                    <div className="font-mono text-[10px] font-bold text-rose-400 truncate">
+                                      {formatClosest(vip.min_distance_km)}
+                                    </div>
+                                  </div>
+                                  <div className="rounded-lg border border-amber-500/20 bg-background/60 px-1.5 py-1 min-w-0">
+                                    <div className="text-[8px] uppercase text-muted-foreground truncate">
+                                      Top Spd
+                                    </div>
+                                    <div className="font-mono text-[10px] font-bold text-amber-400 truncate">
+                                      {vip.max_sog_knots > 0
+                                        ? `${vip.max_sog_knots.toFixed(1)} kn`
+                                        : "—"}
+                                    </div>
+                                  </div>
+                                  <div className="rounded-lg border border-amber-500/20 bg-background/60 px-1.5 py-1 min-w-0">
+                                    <div className="text-[8px] uppercase text-muted-foreground truncate">
+                                      Last Seen
+                                    </div>
+                                    <div className="font-mono text-[10px] font-bold text-purple-400 truncate">
+                                      {lastSeen}
+                                    </div>
+                                  </div>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })()
             ) : (
               /* ============================================================
                  FINAL SLIDE: BENTO RECAP & BELOW DECK QUIZ RANK
@@ -1227,16 +1829,19 @@ export const WrappedModal: React.FC<WrappedModalProps> = ({
                   data.awards.couch_potato,
                   data.awards.slowpoke,
                   data.awards.call_me_colin,
+                  data.awards.wide_load,
+                  data.awards.deepest_draught,
                   data.awards.nosey_bird,
                   data.awards.three_am_creep,
                 ].filter((a): a is WrappedSingleAward => Boolean(a));
 
                 return (
-                  <div className="relative p-4 space-y-3.5">
+                  <div className="relative px-4 pt-3.5 pb-4">
                     <WrappedCelebrationCanvas
                       triggerKey={`finale-${slideIdx}-${correctQuizCount}`}
                       mode="fireworks"
                     />
+                    <div className="space-y-3.5">
 
                     {/* Below Deck Quiz Score Rank */}
                     <div
@@ -1310,7 +1915,7 @@ export const WrappedModal: React.FC<WrappedModalProps> = ({
                               <span className="truncate">{aw.title}</span>
                             </div>
                             <div className="truncate text-xs font-bold text-foreground">
-                              {formatVesselName(aw.ship.vessel_name)}
+                              {formatVesselName(aw.ship.vessel_name, aw.ship.mmsi)}
                             </div>
                             <div className="font-mono text-[10px] text-muted-foreground truncate">
                               {aw.stat_label}
@@ -1318,6 +1923,7 @@ export const WrappedModal: React.FC<WrappedModalProps> = ({
                           </div>
                         </div>
                       ))}
+                    </div>
                     </div>
                   </div>
                 );

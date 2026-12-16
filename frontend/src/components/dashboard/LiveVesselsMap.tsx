@@ -23,7 +23,11 @@ import {
 } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { isVesselCurrentlyMoored } from "@/lib/formatters";
+import {
+  formatVesselName,
+  isVesselCurrentlyMoored,
+  isWatchlistedMmsi,
+} from "@/lib/formatters";
 import type { GeofenceInfo, LiveVessel } from "@/types/nore";
 
 interface LiveVesselsMapProps {
@@ -122,10 +126,12 @@ function buildVesselMarkerIcon(vessel: LiveVessel, isDark: boolean): L.DivIcon {
     ? `${Number(vessel.sog).toFixed(1)} kn`
     : "Live";
 
-  const shortName = escapeHtml(
+  const baseShortName =
     vessel.vessel_name.length > 16
       ? `${vessel.vessel_name.slice(0, 15)}…`
-      : vessel.vessel_name
+      : vessel.vessel_name;
+  const shortName = escapeHtml(
+    isWatchlistedMmsi(vessel.mmsi) ? `${baseShortName} ⭐` : baseShortName
   );
 
   const centerGlyph = isMoored
@@ -602,7 +608,7 @@ export const LiveVesselsMap: React.FC<LiveVesselsMapProps> = ({
         courseCoords = [currentPt, [headLat, headLon]];
       }
 
-      const iconKey = `${vessel.mmsi}:${vessel.vessel_name}:${vessel.vessel_type}:${vessel.heading}:${vessel.cog}:${vessel.sog}:${vessel.nav_status_string}:${isDark}:${isMoored}`;
+      const iconKey = `${vessel.mmsi}:${vessel.vessel_name}:${vessel.vessel_type}:${vessel.heading}:${vessel.cog}:${vessel.sog}:${vessel.nav_status_string}:${isDark}:${isMoored}:${isWatchlistedMmsi(vessel.mmsi)}`;
       const existing = vesselLayersRef.current.get(vessel.mmsi);
 
       if (existing) {
@@ -723,7 +729,7 @@ export const LiveVesselsMap: React.FC<LiveVesselsMapProps> = ({
         const marker = L.marker(currentPt, {
           icon: buildVesselMarkerIcon(vessel, isDark),
           keyboard: true,
-          title: `${vessel.vessel_name} (MMSI ${vessel.mmsi})`,
+          title: `${formatVesselName(vessel.vessel_name, vessel.mmsi)} (MMSI ${vessel.mmsi})`,
         });
         marker.on("click", () => onSelectVesselRef.current(vessel));
         marker.addTo(group);

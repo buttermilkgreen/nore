@@ -1017,7 +1017,7 @@ export const DailyReportModal: React.FC<DailyReportModalProps> = ({
                 <div className="flex items-start justify-between gap-2">
                   <div>
                     <h3 className="text-xl font-bold tracking-tight text-foreground">
-                      {formatVesselName(currentShip.vessel_name)}
+                      {formatVesselName(currentShip.vessel_name, currentShip.mmsi)}
                     </h3>
                     <p className="font-mono text-xs text-muted-foreground mt-0.5">
                       MMSI {String(currentShip.mmsi).trim()}

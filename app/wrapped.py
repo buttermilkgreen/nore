@@ -8,6 +8,137 @@ from typing import Any
 
 from .ais_constants import get_flag_for_mmsi
 
+# Local harbour / port-service craft that naturally dominate pass counts
+_LOCAL_HARBOUR_TYPES: frozenset[str] = frozenset({
+    "tug",
+    "pilot vessel",
+    "port tender",
+})
+
+
+def _is_local_harbour_craft(v: dict[str, Any]) -> bool:
+    """Return True if the vessel is a local harbour/escort craft (tug, pilot, port tender)."""
+    vtype = str(v.get("vessel_type") or "").strip().lower()
+    return (
+        vtype in _LOCAL_HARBOUR_TYPES
+        or vtype.startswith("tug")
+        or vtype.startswith("pilot")
+    )
+
+
+def _compute_waters_personality(
+    all_vessels: list[dict[str, Any]], total_transits: int
+) -> dict[str, str]:
+    """Derive a dry, nautical archetype for the user's waters from their unique vessel mix."""
+    if total_transits < 25 or len(all_vessels) < 5:
+        return {
+            "id": "quiet_reach",
+            "emoji": "🌫️",
+            "title": "The Quiet Reach",
+            "tagline": "Unfussed waters, where every passing hull feels like a minor event.",
+        }
+
+    buckets: dict[str, int] = {
+        "cargo": 0,
+        "tanker": 0,
+        "harbour": 0,
+        "passenger": 0,
+        "leisure": 0,
+        "fishing": 0,
+        "fast": 0,
+    }
+    for v in all_vessels:
+        vt = str(v.get("vessel_type") or "").strip().lower()
+        if not vt or vt == "unknown":
+            continue
+        if vt.startswith("cargo"):
+            buckets["cargo"] += 1
+        elif vt.startswith("tanker"):
+            buckets["tanker"] += 1
+        elif (
+            vt in _LOCAL_HARBOUR_TYPES
+            or vt.startswith("tug")
+            or vt.startswith("pilot")
+            or vt.startswith("dredg")
+            or vt.startswith("towing")
+        ):
+            buckets["harbour"] += 1
+        elif vt.startswith("passenger"):
+            buckets["passenger"] += 1
+        elif vt.startswith("sailing") or vt.startswith("pleasure"):
+            buckets["leisure"] += 1
+        elif vt.startswith("fishing"):
+            buckets["fishing"] += 1
+        elif "high speed" in vt or "high-speed" in vt or vt.startswith("hsc"):
+            buckets["fast"] += 1
+
+    total_classified = sum(buckets.values())
+    if total_classified == 0:
+        return {
+            "id": "crossroads",
+            "emoji": "🧭",
+            "title": "The Sea Lane",
+            "tagline": "A bit of everything drifting past, from working steel to Sunday optimists.",
+        }
+
+    top_cat, top_count = max(buckets.items(), key=lambda x: x[1])
+    top_share = top_count / total_classified
+
+    archetypes: dict[str, dict[str, str]] = {
+        "cargo": {
+            "id": "cargo",
+            "emoji": "📦",
+            "title": "The Dispatch Desk",
+            "tagline": "Half the continent's flat-pack furniture quietly passed your window.",
+        },
+        "tanker": {
+            "id": "tanker",
+            "emoji": "🛢️",
+            "title": "Liquid Assets",
+            "tagline": "A stately procession of hulls you'd rather not strike a match near.",
+        },
+        "harbour": {
+            "id": "harbour",
+            "emoji": "⚓",
+            "title": "The Shunting Yard",
+            "tagline": "All muscle, little glamour; the tugs and pilots clearly run the place.",
+        },
+        "passenger": {
+            "id": "passenger",
+            "emoji": "🛳️",
+            "title": "The Promenade",
+            "tagline": "Floating hotels, strict timetables, and strangers waving from Deck 9.",
+        },
+        "leisure": {
+            "id": "leisure",
+            "emoji": "⛵",
+            "title": "Gin & Canvas",
+            "tagline": "A civilised drift of masts, teak, and deeply unhurried afternoons.",
+        },
+        "fishing": {
+            "id": "fishing",
+            "emoji": "🐟",
+            "title": "Salt & Nets",
+            "tagline": "Honest boats keeping punishingly antisocial hours on the tide.",
+        },
+        "fast": {
+            "id": "fast",
+            "emoji": "💨",
+            "title": "The Express Cut",
+            "tagline": "Brief appearances, dramatic wakes, and nowhere to linger.",
+        },
+    }
+
+    if top_share >= 0.36 and top_cat in archetypes:
+        return archetypes[top_cat]
+
+    return {
+        "id": "crossroads",
+        "emoji": "🧭",
+        "title": "The Shipping Forecast",
+        "tagline": "Liners, tugs, tankers, and the odd optimist in a dinghy — all in turn.",
+    }
+
 # Fallback fleet used only when the database has fewer than 6 unique vessels
 # (e.g. a brand-new installation running Simulator Wrapped before seeding)
 _FALLBACK_SHIPS: list[dict[str, Any]] = [
@@ -191,6 +322,8 @@ def _format_ship_card(v: dict[str, Any]) -> dict[str, Any]:
         "imo_number": v.get("imo_number"),
         "call_sign": v.get("call_sign"),
         "ship_length": int(v.get("ship_length") or 0),
+        "ship_width": int(v["ship_width"]) if v.get("ship_width") and int(v["ship_width"]) > 0 else None,
+        "draught": round(float(v["draught"]), 1) if v.get("draught") and float(v["draught"]) > 0 else None,
         "destination": v.get("destination"),
         "transit_count": int(v.get("transit_count") or 1),
         "night_transits": int(v.get("night_transits") or 0),
@@ -221,10 +354,19 @@ async def build_wrapped_report(
     month: int | None = None,
     simulate: bool = False,
     now: datetime | None = None,
+    watchlist_mmsis: set[int] | list[int] | list[str] | None = None,
 ) -> dict[str, Any]:
     """Compile the Nore Wrapped report for a calendar year (or month) with awards, facts, and quiz pool."""
     now_utc = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     target_year = int(year) if year is not None else now_utc.year
+    effective_watchlist: set[int] = set()
+    for m in watchlist_mmsis or []:
+        try:
+            m_int_val = int(m)
+            if m_int_val > 0:
+                effective_watchlist.add(m_int_val)
+        except (TypeError, ValueError):
+            pass
 
     if month is not None and 1 <= int(month) <= 12:
         m_int = int(month)
@@ -240,7 +382,7 @@ async def build_wrapped_report(
         """
         SELECT
             id, mmsi, vessel_name, vessel_type, vessel_class,
-            call_sign, imo_number, ship_length, destination,
+            call_sign, imo_number, ship_length, ship_width, draught, destination,
             start_time, end_time, duration_seconds,
             max_sog_knots, min_distance_km, was_moored,
             moored_duration_seconds
@@ -258,7 +400,7 @@ async def build_wrapped_report(
             """
             SELECT
                 id, mmsi, vessel_name, vessel_type, vessel_class,
-                call_sign, imo_number, ship_length, destination,
+                call_sign, imo_number, ship_length, ship_width, draught, destination,
                 start_time, end_time, duration_seconds,
                 max_sog_knots, min_distance_km, was_moored,
                 moored_duration_seconds
@@ -283,6 +425,8 @@ async def build_wrapped_report(
                     "call_sign": active.get("call_sign"),
                     "imo_number": active.get("imo_number"),
                     "ship_length": active.get("ship_length"),
+                    "ship_width": active.get("ship_width"),
+                    "draught": active.get("draught"),
                     "destination": active.get("destination"),
                     "start_time": first_seen,
                     "end_time": last_seen,
@@ -308,6 +452,7 @@ async def build_wrapped_report(
     day_counts: dict[str, int] = {}
     dow_counts: dict[int, int] = {}
     hour_counts: dict[int, int] = {}
+    all_dest_vessels: dict[str, set[int]] = {}
     destination_counts: dict[str, int] = {}
     total_length_all_transits_m = 0
 
@@ -323,6 +468,8 @@ async def build_wrapped_report(
         if vtype in (None, "", "Unknown"):
             vtype = "Unknown"
         length = int(r["ship_length"]) if r.get("ship_length") is not None else 0
+        width = int(r["ship_width"]) if r.get("ship_width") is not None else 0
+        draught = round(float(r["draught"]), 1) if r.get("draught") is not None else 0.0
         sog = float(r["max_sog_knots"]) if r.get("max_sog_knots") is not None else 0.0
         cpa = float(r["min_distance_km"]) if r.get("min_distance_km") is not None else None
         dur = max(0, int(r.get("duration_seconds") or 0))
@@ -331,7 +478,7 @@ async def build_wrapped_report(
         dest_raw = str(r.get("destination") or "").strip().upper()
 
         if dest_raw and dest_raw not in ("UNKNOWN", "NOT BROADCAST", "NONE", "N/A", "TBA", "FOR ORDERS"):
-            destination_counts[dest_raw] = destination_counts.get(dest_raw, 0) + 1
+            all_dest_vessels.setdefault(dest_raw, set()).add(mmsi)
 
         is_night = False
         st_str = str(r.get("start_time") or "")
@@ -359,6 +506,8 @@ async def build_wrapped_report(
                 "call_sign": r.get("call_sign"),
                 "imo_number": r.get("imo_number"),
                 "ship_length": length,
+                "ship_width": width,
+                "draught": draught,
                 "destination": dest_raw or None,
                 "start_time": st_str,
                 "end_time": et_str,
@@ -384,6 +533,10 @@ async def build_wrapped_report(
                 entry["destination"] = dest_raw
             if length > int(entry.get("ship_length") or 0):
                 entry["ship_length"] = length
+            if width > int(entry.get("ship_width") or 0):
+                entry["ship_width"] = width
+            if draught > float(entry.get("draught") or 0.0):
+                entry["draught"] = draught
             entry["duration_seconds"] += dur
             entry["moored_duration_seconds"] += moored_dur
             if was_moored:
@@ -405,6 +558,20 @@ async def build_wrapped_report(
         mmsi = int(r["mmsi"])
         v_len = int(r.get("ship_length") or by_mmsi.get(mmsi, {}).get("ship_length") or 0)
         total_length_all_transits_m += v_len
+
+    # Count unique vessels per destination, preferring visiting ships over local harbour craft
+    visiting_dest_counts: dict[str, int] = {}
+    all_unique_dest_counts: dict[str, int] = {}
+    for dest_name, dest_mmsis in all_dest_vessels.items():
+        all_unique_dest_counts[dest_name] = len(dest_mmsis)
+        visiting_n = sum(
+            1
+            for m in dest_mmsis
+            if m in by_mmsi and not _is_local_harbour_craft(by_mmsi[m])
+        )
+        if visiting_n > 0:
+            visiting_dest_counts[dest_name] = visiting_n
+    destination_counts = visiting_dest_counts or all_unique_dest_counts
 
     # Peak concurrency query
     peak_cur = await conn.execute(
@@ -476,6 +643,13 @@ async def build_wrapped_report(
             sim_vessels[3]["max_sog_knots"] = round(rng.uniform(32.5, 41.2), 1)  # Call me Colin
             sim_vessels[4]["min_distance_km"] = round(rng.uniform(0.08, 0.24), 2)  # Nosey Bird
             sim_vessels[5]["night_transits"] = rng.randint(28, 64)  # 3AM Creep
+        if len(sim_vessels) >= 8:
+            sim_vessels[6]["ship_width"] = max(
+                int(sim_vessels[6].get("ship_width") or 0), rng.randint(52, 66)
+            )  # Wide Load
+            sim_vessels[7]["draught"] = max(
+                float(sim_vessels[7].get("draught") or 0.0), round(rng.uniform(14.8, 17.5), 1)
+            )  # Bottom Scraper (Deepest Draught)
 
         by_mmsi = {int(v["mmsi"]): v for v in sim_vessels}
         sim_total_transits = sum(int(v["transit_count"]) for v in sim_vessels)
@@ -564,28 +738,93 @@ async def build_wrapped_report(
     coverage_pct = round(min(100.0, (covered_seconds / timeframe_span_Seconds) * 100.0), 1)
 
     # =========================================================================
-    # COMPUTE THE 7 FUNNY AWARDS
+    # COMPUTE THE 9 FUNNY AWARDS
+    # - One award per ship (no sweeping) with graceful fallback on small fleets
+    # - Hardest Worker stays open to all (local tugs earn their glory!)
+    # - Frequency/proximity awards prefer visiting ships over local harbour craft
     # =========================================================================
-    # 1. 💪🏼 Hardest Worker (Most passes)
-    hardest_worker_v = (
-        max(named_vessels, key=lambda x: (int(x.get("transit_count") or 0), int(x.get("duration_seconds") or 0)))
-        if named_vessels
-        else None
+    claimed_mmsis: set[int] = set()
+
+    def _pick_award_winner(
+        candidates: list[dict[str, Any]],
+        key_fn: Any,
+        *,
+        pick_min: bool = False,
+        prefer_visiting: bool = False,
+    ) -> dict[str, Any] | None:
+        if not candidates:
+            return None
+        selector = min if pick_min else max
+        tiers: list[list[dict[str, Any]]] = []
+        if prefer_visiting:
+            tiers.append(
+                [
+                    v
+                    for v in candidates
+                    if not _is_local_harbour_craft(v)
+                    and int(v["mmsi"]) not in claimed_mmsis
+                ]
+            )
+        tiers.append([v for v in candidates if int(v["mmsi"]) not in claimed_mmsis])
+        if prefer_visiting:
+            tiers.append([v for v in candidates if not _is_local_harbour_craft(v)])
+        tiers.append(candidates)
+
+        for pool in tiers:
+            if pool:
+                winner = selector(pool, key=key_fn)
+                claimed_mmsis.add(int(winner["mmsi"]))
+                return winner
+        return None
+
+    # 1. 💪🏼 Hardest Worker (Most passes — open to all, including legendary local tugs)
+    hardest_worker_v = _pick_award_winner(
+        named_vessels,
+        lambda x: (int(x.get("transit_count") or 0), int(x.get("duration_seconds") or 0)),
+        prefer_visiting=False,
     )
 
-    # 2. 🛋️ Couch Potato (Most cumulative time moored, fallback to total duration)
+    # 2. 🚧 Wide Load (Widest beam)
+    width_candidates = [v for v in named_vessels if int(v.get("ship_width") or 0) > 0]
+    wide_load_v = _pick_award_winner(
+        width_candidates,
+        lambda x: (int(x["ship_width"]), int(x.get("ship_length") or 0)),
+        prefer_visiting=False,
+    )
+
+    # 3. 🤿 Bottom Scraper (Deepest draught)
+    draught_candidates = [v for v in named_vessels if float(v.get("draught") or 0.0) > 0.0]
+    deepest_draught_v = _pick_award_winner(
+        draught_candidates,
+        lambda x: (float(x["draught"]), int(x.get("ship_length") or 0)),
+        prefer_visiting=False,
+    )
+
+    # 4. 🏎️ Call me Colin (Fastest vessel clocked tearing through the zone)
+    speed_candidates = [v for v in named_vessels if float(v.get("max_sog_knots") or 0.0) > 0]
+    call_me_colin_v = _pick_award_winner(
+        speed_candidates,
+        lambda x: float(x.get("max_sog_knots") or 0.0),
+        prefer_visiting=False,
+    )
+
+    # 5. 🛋️ Couch Potato (Most cumulative time moored, preferring visiting ships)
     moored_candidates = [v for v in named_vessels if int(v.get("moored_duration_seconds") or 0) > 0]
     couch_potato_v = (
-        max(moored_candidates, key=lambda x: int(x.get("moored_duration_seconds") or 0))
+        _pick_award_winner(
+            moored_candidates,
+            lambda x: int(x.get("moored_duration_seconds") or 0),
+            prefer_visiting=True,
+        )
         if moored_candidates
-        else (
-            max(named_vessels, key=lambda x: int(x.get("duration_seconds") or 0))
-            if named_vessels
-            else None
+        else _pick_award_winner(
+            named_vessels,
+            lambda x: int(x.get("duration_seconds") or 0),
+            prefer_visiting=True,
         )
     )
 
-    # 3. 🐌 The Slowpoke Award (Slowest non-moored underway crawl)
+    # 6. 🐌 The Slowpoke Award (Slowest non-moored underway crawl, preferring visiting ships)
     slow_candidates = [
         v
         for v in named_vessels
@@ -593,42 +832,41 @@ async def build_wrapped_report(
     ]
     if not slow_candidates:
         slow_candidates = [v for v in named_vessels if float(v.get("max_sog_knots") or 0) > 0.3]
-    slowpoke_v = (
-        min(
-            slow_candidates,
-            key=lambda x: float(x.get("min_underway_sog_knots") or x.get("max_sog_knots") or 99.0),
-        )
-        if slow_candidates
-        else None
+    slowpoke_v = _pick_award_winner(
+        slow_candidates,
+        lambda x: float(x.get("min_underway_sog_knots") or x.get("max_sog_knots") or 99.0),
+        pick_min=True,
+        prefer_visiting=True,
     )
 
-    # 4. 🏎️ Call me Colin (Fastest vessel clocked tearing through the zone)
-    speed_candidates = [v for v in named_vessels if float(v.get("max_sog_knots") or 0.0) > 0]
-    call_me_colin_v = (
-        max(speed_candidates, key=lambda x: float(x.get("max_sog_knots") or 0.0))
-        if speed_candidates
-        else None
-    )
-
-    # 5. 🦜 Nosey Bird (Closest passing to home coordinates)
+    # 7. 🦜 Nosey Bird (Closest passing to home coordinates, preferring visiting ships)
     cpa_candidates = [
         v for v in named_vessels if v.get("min_distance_km") is not None and float(v["min_distance_km"]) > 0
     ]
-    nosey_bird_v = (
-        min(cpa_candidates, key=lambda x: float(x["min_distance_km"]))
-        if cpa_candidates
-        else None
+    nosey_bird_v = _pick_award_winner(
+        cpa_candidates,
+        lambda x: float(x["min_distance_km"]),
+        pick_min=True,
+        prefer_visiting=True,
     )
 
-    # 6. 👀 The 3AM Creep (Most frequent late-night visitor 00:00-05:00)
+    # 8. 👀 The 3AM Creep (Most frequent early-hours visitor 00:00-05:00, preferring visiting ships)
     night_candidates = [v for v in named_vessels if int(v.get("night_transits") or 0) > 0]
     three_am_creep_v = (
-        max(night_candidates, key=lambda x: (int(x.get("night_transits") or 0), int(x.get("transit_count") or 0)))
+        _pick_award_winner(
+            night_candidates,
+            lambda x: (int(x.get("night_transits") or 0), int(x.get("transit_count") or 0)),
+            prefer_visiting=True,
+        )
         if night_candidates
-        else hardest_worker_v
+        else _pick_award_winner(
+            named_vessels,
+            lambda x: (int(x.get("transit_count") or 0), int(x.get("duration_seconds") or 0)),
+            prefer_visiting=True,
+        )
     )
 
-    # 7. 🐋 Snail vs Whale (Shortest vessel vs Largest titan)
+    # 9. 🐋 Snail vs Whale (Factual shortest vs longest vessel comparison — open to all)
     sized_candidates = [v for v in named_vessels if int(v.get("ship_length") or 0) > 0]
     shortest_v = (
         min(sized_candidates, key=lambda x: int(x["ship_length"]))
@@ -643,6 +881,7 @@ async def build_wrapped_report(
 
     # =========================================================================
     # PASSPORT CONTROL (FLAGS) & DESTINATION ROULETTE
+    # Ranked by unique ships so local harbour craft don't swamp the leaderboard
     # =========================================================================
     flags_map: dict[str, dict[str, Any]] = {}
     for v in all_vessels:
@@ -658,22 +897,29 @@ async def build_wrapped_report(
                 "transit_count": 0,
                 "unique_vessels": 0,
                 "sample_ship": _format_ship_card(v),
+                "_sample_is_harbour": _is_local_harbour_craft(v),
             }
+        elif flags_map[c_name]["_sample_is_harbour"] and not _is_local_harbour_craft(v):
+            flags_map[c_name]["sample_ship"] = _format_ship_card(v)
+            flags_map[c_name]["_sample_is_harbour"] = False
         flags_map[c_name]["transit_count"] += int(v.get("transit_count") or 1)
         flags_map[c_name]["unique_vessels"] += 1
 
+    for entry in flags_map.values():
+        entry.pop("_sample_is_harbour", None)
+
     sorted_flags = sorted(
         flags_map.values(),
-        key=lambda x: (-x["transit_count"], -x["unique_vessels"]),
+        key=lambda x: (-x["unique_vessels"], -x["transit_count"]),
     )
     top_flags = sorted_flags[:5]
 
-    # Rarest flag: prefer a non-top-1 country with the lowest transit count (ideally 1 visit)
+    # Rarest flag: prefer a non-top-1 country with the lowest unique vessel count (ideally 1 ship)
     rarest_flag = None
     if len(sorted_flags) > 1:
         rarest_flag = sorted(
             sorted_flags[1:],
-            key=lambda x: (x["transit_count"], x["unique_vessels"]),
+            key=lambda x: (x["unique_vessels"], x["transit_count"]),
         )[0]
     elif sorted_flags:
         rarest_flag = sorted_flags[0]
@@ -835,10 +1081,58 @@ async def build_wrapped_report(
                 "id": "quiz_top_destination",
                 "type": "text_options",
                 "emoji": "🧭",
-                "question": "Which destination port was broadcast most often by passing ships?",
+                "question": "Which destination port was broadcast by the most visiting ships?",
                 "options": [{"id": p, "label": f"⚓ {p}"} for p in port_choices],
                 "correct_id": top_dest_name,
-                "reveal_fact": f"{top_dest_name} was the #1 broadcast destination ({top_dest_count} voyages)!",
+                "reveal_fact": f"{top_dest_name} was the #1 broadcast destination ({top_dest_count} ship{'s' if top_dest_count != 1 else ''})!",
+            }
+        )
+
+    # Quiz 7: Wide Load (Widest beam) with ship thumbnails
+    if wide_load_v and int(wide_load_v.get("ship_width") or 0) > 0:
+        opts = _pick_ship_options(wide_load_v, "ship_width")
+        beam_m = int(wide_load_v["ship_width"])
+        quiz_pool.append(
+            {
+                "id": "quiz_wide_load",
+                "type": "ship_options",
+                "emoji": "🚧",
+                "question": "Which absolute unit won the Wide Load award for hogging the most sea?",
+                "options": opts,
+                "correct_id": str(wide_load_v["mmsi"]),
+                "reveal_fact": f"{wide_load_v['vessel_name']} measures a whopping {beam_m}m wide — definitely no overtaking allowed!",
+            }
+        )
+
+    # Quiz 8: Bottom Scraper (Deepest draught) with ship thumbnails
+    if deepest_draught_v and float(deepest_draught_v.get("draught") or 0.0) > 0.0:
+        opts = _pick_ship_options(deepest_draught_v, "draught")
+        draught_m = float(deepest_draught_v["draught"])
+        quiz_pool.append(
+            {
+                "id": "quiz_deepest_draught",
+                "type": "ship_options",
+                "emoji": "🤿",
+                "question": "Which Bottom Scraper dipped deepest beneath the waves (hopefully at high tide)?",
+                "options": opts,
+                "correct_id": str(deepest_draught_v["mmsi"]),
+                "reveal_fact": f"{deepest_draught_v['vessel_name']} sat {draught_m:.1f}m below the waterline — practically tickling the crabs!",
+            }
+        )
+
+    # Quiz 9: Call me Colin (Fastest ship) with ship thumbnails
+    if call_me_colin_v and float(call_me_colin_v.get("max_sog_knots") or 0.0) > 0.0:
+        opts = _pick_ship_options(call_me_colin_v, "max_sog_knots")
+        top_kn = float(call_me_colin_v["max_sog_knots"])
+        quiz_pool.append(
+            {
+                "id": "quiz_call_me_colin",
+                "type": "ship_options",
+                "emoji": "🏎️",
+                "question": "Which speed demon triggered the maritime speed camera for Call me Colin?",
+                "options": opts,
+                "correct_id": str(call_me_colin_v["mmsi"]),
+                "reveal_fact": f"{call_me_colin_v['vessel_name']} tore past at {top_kn:.1f} knots — full throttle!",
             }
         )
 
@@ -847,12 +1141,32 @@ async def build_wrapped_report(
     largest_len = int(largest_v["ship_length"]) if largest_v and largest_v.get("ship_length") else 0
     size_ratio = round(largest_len / shortest_len, 1) if shortest_len > 0 else 1.0
 
+    # VIP / Watchlist Tribute (top 3 most-spotted watchlisted vessels)
+    matched_vips = sorted(
+        [v for v in all_vessels if int(v["mmsi"]) in effective_watchlist],
+        key=lambda x: (int(x.get("transit_count") or 0), int(x.get("duration_seconds") or 0)),
+        reverse=True,
+    )
+    vip_sightings = (
+        {
+            "total_vip_ships_spotted": len(matched_vips),
+            "ships": [_format_ship_card(v) for v in matched_vips[:3]],
+        }
+        if matched_vips
+        else None
+    )
+
+    waters_personality = _compute_waters_personality(all_vessels, sim_total_transits)
+
     return {
         "year": target_year,
         "month": month,
         "period_type": period_type,
         "period_label": period_label,
         "is_simulated": simulate,
+        "waters_personality": waters_personality,
+        "watchlist_mmsis": sorted(effective_watchlist),
+        "vip_sightings": vip_sightings,
         "timeframe": {
             "tracked_days": tracked_days,
             "first_date_label": first_date_label,
@@ -900,7 +1214,7 @@ async def build_wrapped_report(
                 "top_destination_count": top_dest_count,
                 "unique_destinations": len(destination_counts),
                 "top_list": [
-                    {"destination": k, "count": v} for k, v in sorted_destinations[:4]
+                    {"destination": k, "count": v} for k, v in sorted_destinations[:3]
                 ],
             },
         },
@@ -937,7 +1251,7 @@ async def build_wrapped_report(
                     "emoji": "🐌",
                     "title": "The Slowpoke Award",
                     "subtitle": "Slowest underway crawl through the zone",
-                    "stat_label": f"{float(slowpoke_v.get('min_underway_sog_knots') or slowpoke_v.get('max_sog_knots') or 0.0):.1f} kn",
+                    "stat_label": f"Top speed: {float(slowpoke_v.get('min_underway_sog_knots') or slowpoke_v.get('max_sog_knots') or 0.0):.1f} kn",
                     "substat_label": "Absolute zero rush",
                     "ship": _format_ship_card(slowpoke_v),
                 }
@@ -950,7 +1264,7 @@ async def build_wrapped_report(
                     "emoji": "🏎️",
                     "title": "Call me Colin",
                     "subtitle": "Fastest speed clocked tearing past",
-                    "stat_label": f"{float(call_me_colin_v.get('max_sog_knots') or 0.0):.1f} kn",
+                    "stat_label": f"Top speed: {float(call_me_colin_v.get('max_sog_knots') or 0.0):.1f} kn",
                     "substat_label": "Full throttle",
                     "ship": _format_ship_card(call_me_colin_v),
                 }
@@ -964,9 +1278,9 @@ async def build_wrapped_report(
                     "title": "Nosey Bird",
                     "subtitle": "Closest pass to your home coordinates",
                     "stat_label": (
-                        f"{int(round(float(nosey_bird_v['min_distance_km']) * 1000))} m"
+                        f"Closest pass to home: {int(round(float(nosey_bird_v['min_distance_km']) * 1000))} m"
                         if float(nosey_bird_v["min_distance_km"]) < 1.0
-                        else f"{float(nosey_bird_v['min_distance_km']):.2f} km"
+                        else f"Closest pass to home: {float(nosey_bird_v['min_distance_km']):.2f} km"
                     ),
                     "substat_label": "Practically in the living room",
                     "ship": _format_ship_card(nosey_bird_v),
@@ -980,11 +1294,37 @@ async def build_wrapped_report(
                     "emoji": "👀",
                     "title": "The 3AM Creep",
                     "subtitle": "Most midnight to 5 AM passages",
-                    "stat_label": f"{max(1, int(three_am_creep_v.get('night_transits') or 1))} night passes",
+                    "stat_label": f"{max(1, int(three_am_creep_v.get('night_transits') or 1))} early hours pass{'es' if max(1, int(three_am_creep_v.get('night_transits') or 1)) != 1 else ''}",
                     "substat_label": "00:00 – 05:00 shift",
                     "ship": _format_ship_card(three_am_creep_v),
                 }
                 if three_am_creep_v
+                else None
+            ),
+            "wide_load": (
+                {
+                    "id": "wide_load",
+                    "emoji": "🚧",
+                    "title": "Wide Load",
+                    "subtitle": "Widest beam squeezing through your view",
+                    "stat_label": f"Beam: {int(wide_load_v['ship_width'])} m",
+                    "substat_label": "Taking up both lanes",
+                    "ship": _format_ship_card(wide_load_v),
+                }
+                if wide_load_v
+                else None
+            ),
+            "deepest_draught": (
+                {
+                    "id": "deepest_draught",
+                    "emoji": "🤿",
+                    "title": "Bottom Scraper",
+                    "subtitle": "Deepest draught flirting with the seabed",
+                    "stat_label": f"Draught: {float(deepest_draught_v['draught']):.1f} m",
+                    "substat_label": "Hope the tide was in",
+                    "ship": _format_ship_card(deepest_draught_v),
+                }
+                if deepest_draught_v
                 else None
             ),
             "snail_vs_whale": (

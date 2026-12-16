@@ -32,10 +32,37 @@ export function formatVesselType(typeStr?: string | null): string {
   return s;
 }
 
-export function formatVesselName(name?: string | null): string {
-  if (!name) return "Unknown Vessel";
-  const s = String(name).replace(/^[@\s\u00A0\u200B]+|[@\s\u00A0\u200B]+$/g, "").trim();
-  return s || "Unknown Vessel";
+let _watchlistMmsis = new Set<number>();
+
+export function setWatchlistMmsis(
+  mmsis: Array<number | string> | null | undefined
+): void {
+  const next = new Set<number>();
+  for (const m of mmsis || []) {
+    const num = Number(m);
+    if (Number.isFinite(num) && num > 0) {
+      next.add(num);
+    }
+  }
+  _watchlistMmsis = next;
+}
+
+export function isWatchlistedMmsi(mmsi?: number | string | null): boolean {
+  if (mmsi === null || mmsi === undefined || mmsi === "") return false;
+  const num = Number(mmsi);
+  return Number.isFinite(num) && _watchlistMmsis.has(num);
+}
+
+export function formatVesselName(
+  name?: string | null,
+  mmsi?: number | string | null
+): string {
+  const base = name
+    ? String(name)
+        .replace(/^[@\s\u00A0\u200B]+|[@\s\u00A0\u200B]+$/g, "")
+        .trim() || "Unknown Vessel"
+    : "Unknown Vessel";
+  return isWatchlistedMmsi(mmsi) ? `${base} ⭐` : base;
 }
 
 export function formatNavStatus(status?: string | null): string {

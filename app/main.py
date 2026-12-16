@@ -336,6 +336,7 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
         if not settings.enable_wrapped and "wrapped_preview" in counts:
             counts["wrapped_preview"]["available"] = False
             counts["wrapped_preview"]["enabled"] = False
+        counts["watchlist_mmsis"] = [int(m) for m in settings.watchlist_mmsis]
         return counts
 
     @app.get("/api/stats/leaderboards")
@@ -561,9 +562,10 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
             year=effective_year,
             month=month,
             simulate=simulate,
+            watchlist_mmsis={int(m) for m in settings.watchlist_mmsis},
         )
 
-        # Ensure photos exist on disk for every ship referenced in awards or quizzes
+        # Ensure photos exist on disk for every ship referenced in awards, VIP sightings, or quizzes
         referenced_ships: dict[int, dict[str, Any]] = {}
         awards_dict = report.get("awards") or {}
         for aw_val in awards_dict.values():
@@ -571,6 +573,11 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
                 continue
             for k in ("ship", "shortest_ship", "largest_ship"):
                 s_obj = aw_val.get(k)
+                if isinstance(s_obj, dict) and s_obj.get("mmsi"):
+                    referenced_ships[int(s_obj["mmsi"])] = s_obj
+        vip_sightings = report.get("vip_sightings")
+        if isinstance(vip_sightings, dict):
+            for s_obj in vip_sightings.get("ships") or []:
                 if isinstance(s_obj, dict) and s_obj.get("mmsi"):
                     referenced_ships[int(s_obj["mmsi"])] = s_obj
 

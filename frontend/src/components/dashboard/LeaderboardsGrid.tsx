@@ -312,7 +312,7 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
                       <TableCell className="py-2 sm:py-2.5 px-1.5 sm:px-2 text-center">{getRankBadge(i)}</TableCell>
                       <TableCell className="py-2 sm:py-2.5 px-2 sm:px-2.5 min-w-0 max-w-[130px] sm:max-w-[160px] overflow-hidden">
                         <div className="font-medium text-foreground text-xs leading-snug truncate">
-                          {formatVesselName(r.vessel_name)}
+                          {formatVesselName(r.vessel_name, r.mmsi)}
                         </div>
                         <div className="flex items-center gap-1 font-mono text-[10px] text-muted-foreground whitespace-nowrap min-w-0">
                           <span className="shrink-0">MMSI {String(r.mmsi).trim()}</span>
@@ -386,7 +386,7 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
                       <TableCell className="py-2 sm:py-2.5 px-1.5 sm:px-2 text-center">{getRankBadge(i)}</TableCell>
                       <TableCell className="py-2 sm:py-2.5 px-2 sm:px-2.5 min-w-0 max-w-[130px] sm:max-w-[160px] overflow-hidden">
                         <div className="font-medium text-foreground text-xs leading-snug truncate">
-                          {formatVesselName(r.vessel_name)}
+                          {formatVesselName(r.vessel_name, r.mmsi)}
                         </div>
                         <div className="flex items-center gap-1 font-mono text-[10px] text-muted-foreground whitespace-nowrap min-w-0">
                           <span className="shrink-0">MMSI {String(r.mmsi).trim()}</span>
@@ -499,7 +499,7 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
                       <TableCell className="py-2 sm:py-2.5 px-1.5 sm:px-2 text-center">{getRankBadge(i)}</TableCell>
                       <TableCell className="py-2 sm:py-2.5 px-2 sm:px-2.5 min-w-0 max-w-[130px] sm:max-w-[160px] overflow-hidden">
                         <div className="font-medium text-foreground text-xs leading-snug truncate">
-                          {formatVesselName(r.vessel_name)}
+                          {formatVesselName(r.vessel_name, r.mmsi)}
                         </div>
                         <div className="flex items-center gap-1 font-mono text-[10px] text-muted-foreground whitespace-nowrap min-w-0">
                           <span className="shrink-0">MMSI {String(r.mmsi).trim()}</span>
@@ -612,7 +612,7 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
                       <TableCell className="py-2 sm:py-2.5 px-1.5 sm:px-2 text-center">{getRankBadge(i)}</TableCell>
                       <TableCell className="py-2 sm:py-2.5 px-2 sm:px-2.5 min-w-0 max-w-[130px] sm:max-w-[160px] overflow-hidden">
                         <div className="font-medium text-foreground text-xs leading-snug truncate">
-                          {formatVesselName(r.vessel_name)}
+                          {formatVesselName(r.vessel_name, r.mmsi)}
                         </div>
                         <div className="flex items-center gap-1 font-mono text-[10px] text-muted-foreground whitespace-nowrap min-w-0">
                           <span className="shrink-0">MMSI {String(r.mmsi).trim()}</span>
@@ -686,7 +686,7 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
                       <TableCell className="py-2 sm:py-2.5 px-1.5 sm:px-2 text-center">{getRankBadge(i)}</TableCell>
                       <TableCell className="py-2 sm:py-2.5 px-2 sm:px-2.5 min-w-0 max-w-[130px] sm:max-w-[160px] overflow-hidden">
                         <div className="font-medium text-foreground text-xs leading-snug truncate">
-                          {formatVesselName(r.vessel_name)}
+                          {formatVesselName(r.vessel_name, r.mmsi)}
                         </div>
                         <div className="flex items-center gap-1 font-mono text-[10px] text-muted-foreground whitespace-nowrap min-w-0">
                           <span className="shrink-0">MMSI {String(r.mmsi).trim()}</span>
@@ -756,7 +756,7 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
                       <TableCell className="py-2 sm:py-2.5 px-1.5 sm:px-2 text-center">{getRankBadge(i)}</TableCell>
                       <TableCell className="py-2 sm:py-2.5 px-2 sm:px-2.5 min-w-0 max-w-[160px] sm:max-w-[200px] overflow-hidden">
                         <div className="font-medium text-foreground text-xs leading-snug truncate">
-                          {formatVesselName(r.vessel_name)}
+                          {formatVesselName(r.vessel_name, r.mmsi)}
                         </div>
                         <div className="flex items-center gap-1 font-mono text-[10px] text-muted-foreground whitespace-nowrap min-w-0">
                           <span className="shrink-0">MMSI {String(r.mmsi).trim()}</span>

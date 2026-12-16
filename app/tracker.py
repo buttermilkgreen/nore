@@ -403,10 +403,9 @@ class TransitTracker:
             if blacklist and (str_mmsi in blacklist or str(mmsi) in blacklist):
                 return "filtered_out"
 
-            # 2. Watchlist filter
-            watchlist = self.settings.watchlist_mmsis
-            if watchlist and str_mmsi not in watchlist and str(mmsi) not in watchlist:
-                return "filtered_out"
+            # Note: vessel_watchlist is a non-exclusive VIP / favourites list used to
+            # highlight vessels in the UI, promote them in Daily Reports, and feature
+            # them in Nore Wrapped — it does not filter out other ships.
 
             # 2. Class B filter
             vessel_class = msg.get("vessel_class") or "Class A"

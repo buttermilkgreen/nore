@@ -2735,8 +2735,19 @@ class Database:
         month: int | None = None,
         simulate: bool = False,
         now: datetime | None = None,
+        watchlist_mmsis: set[int] | list[int] | list[str] | None = None,
     ) -> dict[str, Any]:
         """Build the Nore Wrapped report for a calendar year (or month), optionally in spoiler-free simulator mode."""
+        effective_watchlist: set[int]
+        if watchlist_mmsis is not None:
+            effective_watchlist = {int(m) for m in watchlist_mmsis}
+        else:
+            ui_cfg = await self.get_ui_settings()
+            effective_watchlist = set()
+            for token in str(ui_cfg.get("vessel_watchlist") or "").split(","):
+                tok = token.strip()
+                if tok.isdigit():
+                    effective_watchlist.add(int(tok))
         return await build_wrapped_report(
             conn=self.conn,
             active_sessions=active_sessions,
@@ -2744,6 +2755,7 @@ class Database:
             month=month,
             simulate=simulate,
             now=now,
+            watchlist_mmsis=effective_watchlist,
         )
 
     async def purge_all(self) -> None:

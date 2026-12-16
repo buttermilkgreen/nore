@@ -493,7 +493,7 @@ export const VesselInspectorDialog: React.FC<VesselInspectorDialogProps> = ({
             <div className="flex items-start justify-between gap-2 text-left">
               <div className="text-left min-w-0">
                 <DialogTitle className="text-lg sm:text-xl font-bold tracking-tight text-left">
-                  {formatVesselName(vessel.vessel_name)}
+                  {formatVesselName(vessel.vessel_name, vessel.mmsi)}
                 </DialogTitle>
                 <DialogDescription className="font-mono text-xs mt-0.5 sm:mt-1 text-left">
                   MMSI {String(vessel.mmsi).trim()}

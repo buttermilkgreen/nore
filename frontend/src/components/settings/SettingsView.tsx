@@ -3297,7 +3297,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   className="font-mono text-xs"
                 />
                 <p className="text-[11px] text-muted-foreground">
-                  Comma-separated MMSIs to highlight on the dashboard.
+                  Comma-separated VIP / favourite MMSIs. Marks ships with a ⭐ star across the app, promotes them in Daily Reports, and features up to 3 in a Nore Wrapped VIP tribute (does not hide other ships).
                 </p>
               </div>
 

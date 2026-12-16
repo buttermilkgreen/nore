@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback } from "react";
 import { toast } from "sonner";
 import { useLiveWebSocket } from "@/hooks/use-live-ws";
 import { apiUrl, adminFetch } from "@/lib/api";
+import { setWatchlistMmsis } from "@/lib/formatters";
 import type {
   LiveSnapshot,
   LiveVessel,
@@ -47,7 +48,12 @@ export function useDashboardData() {
 
       await Promise.all([
         fetchJson<LiveSnapshot>("/api/live", setLive),
-        fetchJson<StatsCounts>("/api/stats/counts", setCounts),
+        fetchJson<StatsCounts>("/api/stats/counts", (nextCounts) => {
+          if (Array.isArray(nextCounts.watchlist_mmsis)) {
+            setWatchlistMmsis(nextCounts.watchlist_mmsis);
+          }
+          setCounts(nextCounts);
+        }),
         fetchJson<LeaderboardsData>("/api/stats/leaderboards", setLeaderboards),
         fetchJson<RecentTransitsResponse>(
           "/api/transits/recent?limit=50",

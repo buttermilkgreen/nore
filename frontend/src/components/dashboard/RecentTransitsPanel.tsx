@@ -212,7 +212,7 @@ export const RecentTransitsPanel: React.FC<RecentTransitsPanelProps> = ({
                       >
                         <TableCell>
                           <div className="font-semibold text-foreground text-xs">
-                            {formatVesselName(t.vessel_name)}
+                            {formatVesselName(t.vessel_name, t.mmsi)}
                           </div>
                           <div className="font-mono text-[10px] text-muted-foreground">
                             MMSI {String(t.mmsi).trim()}
@@ -277,7 +277,7 @@ export const RecentTransitsPanel: React.FC<RecentTransitsPanelProps> = ({
                     <div className="flex items-start justify-between gap-2">
                       <div>
                         <div className="text-xs font-semibold text-foreground">
-                          {formatVesselName(t.vessel_name)}
+                          {formatVesselName(t.vessel_name, t.mmsi)}
                         </div>
                         <div className="font-mono text-[10px] text-muted-foreground">
                           MMSI {String(t.mmsi).trim()} • {t.ship_length ? `${t.ship_length}m` : ""}{t.ship_width ? ` × ${t.ship_width}m` : ""}{t.ship_length || t.ship_width ? " • " : ""}

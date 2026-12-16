@@ -155,6 +155,7 @@ export interface StatsCounts {
   story_preview: StoryPreview;
   story_preview_photo?: string | null;
   wrapped_preview?: WrappedPreview;
+  watchlist_mmsis?: number[];
   breakdown: {
     today: CountPeriodBreakdown;
     this_week: CountPeriodBreakdown;
@@ -558,6 +559,17 @@ export interface WrappedReportResponse {
   period_type: "year" | "month";
   period_label: string;
   is_simulated: boolean;
+  waters_personality?: {
+    id: string;
+    emoji: string;
+    title: string;
+    tagline: string;
+  } | null;
+  watchlist_mmsis?: number[];
+  vip_sightings?: {
+    total_vip_ships_spotted: number;
+    ships: WrappedShipCard[];
+  } | null;
   availability?: WrappedPreview;
   timeframe: {
     tracked_days: number;
@@ -615,6 +627,8 @@ export interface WrappedReportResponse {
     call_me_colin: WrappedSingleAward | null;
     nosey_bird: WrappedSingleAward | null;
     three_am_creep: WrappedSingleAward | null;
+    wide_load: WrappedSingleAward | null;
+    deepest_draught: WrappedSingleAward | null;
     snail_vs_whale: WrappedComparisonAward | null;
   };
   quiz_pool: WrappedQuizQuestion[];

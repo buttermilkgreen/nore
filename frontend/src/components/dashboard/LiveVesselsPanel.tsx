@@ -110,7 +110,7 @@ const VesselThumbnail: React.FC<{ vessel: LiveVessel }> = ({ vessel }) => {
         <img
           key={currentSrc}
           src={currentSrc}
-          alt={formatVesselName(vessel.vessel_name)}
+          alt={formatVesselName(vessel.vessel_name, vessel.mmsi)}
           className={
             isLoaded
               ? "h-full w-full object-cover"
@@ -290,7 +290,7 @@ export const LiveVesselsPanel: React.FC<LiveVesselsPanelProps> = ({
                             <VesselThumbnail vessel={v} />
                             <div className="min-w-0 flex-1">
                               <div className="font-semibold text-foreground truncate">
-                                {formatVesselName(v.vessel_name)}
+                                {formatVesselName(v.vessel_name, v.mmsi)}
                               </div>
                               <div className="font-mono text-xs text-muted-foreground truncate">
                                 MMSI {String(v.mmsi).trim()}
@@ -416,7 +416,7 @@ export const LiveVesselsPanel: React.FC<LiveVesselsPanelProps> = ({
                     <div className="flex-1 min-w-0 space-y-1">
                       <div className="flex items-center justify-between gap-2 min-w-0">
                         <div className="text-sm font-semibold text-foreground truncate">
-                          {formatVesselName(v.vessel_name)}
+                          {formatVesselName(v.vessel_name, v.mmsi)}
                         </div>
                         <div className="shrink-0">
                           <NavStatusBadge
