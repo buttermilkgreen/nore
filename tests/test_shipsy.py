@@ -4648,7 +4648,7 @@ class UnconfiguredIngestAndGeofenceTests(unittest.IsolatedAsyncioTestCase):
                     # Verify restored data is queryable immediately
                     recent_res = await client.get("/api/transits/recent")
                     self.assertEqual(recent_res.status_code, 200)
-                    items = recent_res.json().get("items", [])
+                    items = recent_res.json().get("transits", [])
                     self.assertEqual(len(items), 1)
                     self.assertEqual(items[0]["vessel_name"], "NORE EXPLORER")
 
