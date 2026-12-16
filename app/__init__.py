@@ -1,2 +1,2 @@
 """Nore — AIS Vessel Tracker & Analytics."""
-__version__ = "0.0.11"
+__version__ = "1.0.0"
