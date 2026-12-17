@@ -5027,15 +5027,33 @@ class TestMcpAndAgentSupport(unittest.IsolatedAsyncioTestCase):
                     self.assertTrue(body["read_only"])
                     self.assertEqual(body["recent_activity"]["total_transits"], 2)
 
-                    # Valid token on Streamable HTTP /mcp -> list tools and call search_vessel
+                    # Valid token on Streamable HTTP /mcp -> initialize, list tools, and call search_vessel
                     if has_mcp_sdk():
                         mcp_headers = {
                             "Authorization": f"Bearer {api_key}",
                             "Accept": "application/json, text/event-stream",
                             "Content-Type": "application/json",
+                            "Host": "nore-mcp.example.com",
                         }
-                        r_list = await client.post(
+                        r_init = await client.post(
                             "/mcp",
+                            headers=mcp_headers,
+                            json={
+                                "jsonrpc": "2.0",
+                                "id": 0,
+                                "method": "initialize",
+                                "params": {
+                                    "protocolVersion": "2025-03-26",
+                                    "capabilities": {},
+                                    "clientInfo": {"name": "test-client", "version": "1.0"},
+                                },
+                            },
+                        )
+                        self.assertEqual(r_init.status_code, 200)
+                        self.assertEqual(r_init.json()["result"]["serverInfo"]["name"], "Nore")
+
+                        r_list = await client.post(
+                            "/mcp/",
                             headers=mcp_headers,
                             json={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
                         )

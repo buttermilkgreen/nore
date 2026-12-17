@@ -1,74 +1,25 @@
-# Note: This is in early preview. V1 to be released before the end of 2026. 
+# Nore
 
-# 🚢 Nore — Lightweight AIS Vessel Transit Tracker
+Nore is a self-hosted AIS vessel transit tracker. It connects to [AIS-catcher](https://github.com/jvde-github/AIS-catcher), tracks ships passing through your local area, and logs completed transits to a local SQLite database.
 
-**Nore** is a self-contained Python 3.12 application that ingests real-time AIS streams from **AIS-catcher** (via MQTT, raw UDP/TCP JSON streams, or HTTP POST), filters vessels against a configurable geographic geofence (radial distance or bounding box), manages active vessel transit sessions in memory to eliminate database thrashing, and flushes completed transits to a persistent SQLite database (`/data/ais_records.db`).
+It includes a live map and dashboard, vessel statistics and leaderboards, daily summaries, tide data, vessel photos, Home Assistant support, and an optional read-only MCP endpoint.
 
-It includes a responsive dark-mode web dashboard, REST/WebSocket APIs, and built-in compatibility with the Home Assistant `ais_ship_tracker` custom integration.
+## What it does
 
-For detailed technical design, data flows, and subsystem specifications, see [ARCHITECTURE.md](ARCHITECTURE.md).
+- **Automatic AIS-catcher setup**: Finds AIS-catcher or Home Assistant's MQTT broker on your local network during setup. Manual connection options are also available in Settings if you need them.
+- **Geofencing and transit tracking**: Track ships within a set radius or bounding box. Active vessels are kept in memory and written to SQLite once they leave or go quiet, keeping disk writes low on Raspberry Pi and SD card setups.
+- **Live map and dashboard**: See ships currently in your area alongside daily, weekly, monthly, and all-time counts, customisable leaderboards, recent passings, and daily summaries. Works in both light and dark themes.
+- **Vessel photos and tides**: Fetches vessel photos automatically where available and displays local tide times and water levels.
+- **Home Assistant support**: Exposes `/api/ha/state` and `/ws/live` for the `ais_ship_tracker` integration, and the dashboard can be embedded as a webpage card.
+- **Optional read-only MCP and agent API**: Lets AI tools or scripts query your transit history over a read-only connection, disabled by default.
 
----
+## Quick start
 
-## ✨ Features
+Nore is published as a multi-architecture Docker image (`linux/amd64` and `linux/arm64`) on GitHub Container Registry. You do not need to set any environment variables to get started.
 
-- **Zero-Friction Multi-Transport Ingestion (`INGEST_MODE=AUTO`)**:
-  - **MQTT**: Subscribes to AIS-catcher JSON topics (`ais/#, aiscatcher/#`). When `MQTT_HOST=auto`, Nore automatically probes your local network for Home Assistant's Mosquitto broker (`homeassistant.local`, `homeassistant`, `mosquitto`).
-  - **Standalone UDP / TCP / HTTP (No Home Assistant or MQTT Broker Required)**: Listens simultaneously on UDP `:5001`, TCP `:5001`, and `POST /api/ingest` (`:8050`) so standalone AIS-catcher users can point AIS-catcher directly at Nore.
-- **Geofencing & Closest Point of Approach (CPA)**:
-  - Filter incoming pings using either a **Centre-Coordinate Radius** (`HOME_LAT`, `HOME_LON`, `RADIUS_KM`) or a **Bounding Box** (`LAT_MIN`, `LAT_MAX`, `LON_MIN`, `LON_MAX`).
-  - Automatically calculates Haversine distance (`min_distance_km`) to your home coordinates on every ping.
-- **In-Memory Stateful Transit Tracker**:
-  - Tracks `first_seen`, `last_seen`, `max_sog` (knots), `min_distance_km` (CPA), `moored_seconds` (accumulated whenever `sog < 0.5` knots), and peak simultaneous vessels in the zone.
-  - Correlates asynchronous AIS Type 5 / Type 24 static broadcasts (`shipname`, `shiptype`, `destination`, `callsign`, `imo`, `length`) with position reports in memory.
-  - Flushes a single completed transit row to SQLite (`/data/ais_records.db` in WAL mode) once a vessel exits the geofence or goes silent for `SESSION_TIMEOUT_MINUTES` (default: 15 minutes).
-- **Dark-Mode Dashboard & FastAPI Backend**:
-  - `GET /` — Real-time dark-mode web UI (Currently in View, Today/Week/Month/All-Time counters, and Leaderboards).
-  - `GET /api/live` — Active vessels currently inside the geofence.
-  - `GET /api/stats/counts` — Transit and unique vessel totals for Today, This Week, This Month, and All-Time.
-  - `GET /api/stats/leaderboards` — Most Frequent Vessels, Fastest Transits, Longest Moored Vessels, Longest Ships, Closest CPA, and Peak Simultaneous Concurrency.
-  - `GET /api/ha/state` & `WS /ws/live` — Companion endpoints for Home Assistant integration.
+### Docker Compose
 
----
-
-## 📦 1. Building & Pushing the Image (GHCR or Docker Hub)
-
-### Option A: GitHub Container Registry (`ghcr.io`)
-
-1. **Authenticate with GitHub Packages:**
-   ```bash
-   echo $CR_PAT | docker login ghcr.io -u buttermilkgreen --password-stdin
-   ```
-
-2. **Build and push (single-arch or multi-arch for Raspberry Pi / x86_64):**
-   ```bash
-   # Standard local architecture build & push
-   docker build -t ghcr.io/buttermilkgreen/nore:latest .
-   docker push ghcr.io/buttermilkgreen/nore:latest
-
-   # Or multi-arch (linux/amd64 + linux/arm64 for Raspberry Pi / Home Server)
-   docker buildx create --use --name nore-builder || true
-   docker buildx build \
-     --platform linux/amd64,linux/arm64 \
-     -t ghcr.io/buttermilkgreen/nore:latest \
-     --push .
-   ```
-
-### Option B: Docker Hub
-
-```bash
-docker login
-docker build -t YOUR_DOCKERHUB_USER/nore:latest .
-docker push YOUR_DOCKERHUB_USER/nore:latest
-```
-
----
-
-## 🐳 2. Deploying via Portainer (Compose Stack)
-
-1. Open **Portainer** and navigate to **Stacks** → **+ Add stack**.
-2. Name the stack `nore`.
-3. Under **Build method**, select **Web editor** (or **Repository** if pulling directly from GitHub) and paste the following Compose configuration:
+Download [docker-compose.yml](docker-compose.yml) (or use the minimal version below) and start the container:
 
 ```yaml
 services:
@@ -77,145 +28,103 @@ services:
     container_name: nore
     restart: unless-stopped
     ports:
-      - "${PORT:-8050}:8000"
+      - "8050:8000"
       - "5001:5001/udp"
       - "5001:5001/tcp"
     volumes:
       - nore_data:/data
-    environment:
-      INGEST_MODE: ${INGEST_MODE:-AUTO}
-      MQTT_HOST: ${MQTT_HOST:-auto}
-      MQTT_PORT: ${MQTT_PORT:-1883}
-      MQTT_USERNAME: ${MQTT_USERNAME:-}
-      MQTT_PASSWORD: ${MQTT_PASSWORD:-}
-      MQTT_TOPIC: ${MQTT_TOPIC:-ais/#, aiscatcher/#}
-      STREAM_PORT: ${STREAM_PORT:-5001}
-      GEOFENCE_MODE: ${GEOFENCE_MODE:-RADIUS}
-      HOME_LAT: ${HOME_LAT:-51.0500}
-      HOME_LON: ${HOME_LON:-1.5000}
-      RADIUS_KM: ${RADIUS_KM:-15.0}
-      LAT_MIN: ${LAT_MIN:-}
-      LAT_MAX: ${LAT_MAX:-}
-      LON_MIN: ${LON_MIN:-}
-      LON_MAX: ${LON_MAX:-}
-      SESSION_TIMEOUT_MINUTES: ${SESSION_TIMEOUT_MINUTES:-15}
-      MOORED_SOG_THRESHOLD_KNOTS: ${MOORED_SOG_THRESHOLD_KNOTS:-0.5}
-      INCLUDE_CLASS_B: ${INCLUDE_CLASS_B:-true}
-      DB_PATH: /data/ais_records.db
 
 volumes:
   nore_data:
+    name: nore_data
 ```
-
-4. Scroll down to **Environment variables** in Portainer (or click **Load variables from .env file** using `.env.example`) and set your coordinates:
-   - **For Radial Geofence:** Set `GEOFENCE_MODE=RADIUS`, `HOME_LAT`, `HOME_LON`, and `RADIUS_KM`.
-   - **For Bounding Box Geofence:** Set `GEOFENCE_MODE=BBOX`, `LAT_MIN`, `LAT_MAX`, `LON_MIN`, `LON_MAX` (plus optional `HOME_LAT`/`HOME_LON` for closest-approach distance calculation).
-5. Click **Deploy the stack**.
-6. Open `http://<YOUR_SERVER_IP>:8050` to view the live Nore dashboard!
-
-> **Running with Docker Compose CLI:** End-users can download `docker-compose.yml` and run `docker compose up -d` to pull the prebuilt image without cloning the repo. To build locally from source instead, run `docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build`.
-
-> **Note on Configuration Precedence**: Environment variables provide initial seed defaults when you first deploy Nore. Once you adjust and save settings in the Web UI, those settings are stored persistently in SQLite and take precedence across container restarts. You can revert back to your environment variable defaults at any time using the **Reset to Defaults** button in the Settings view.
-
----
-
-## 📡 3. Configuring AIS-catcher to Feed Nore
-
-Nore works both **with Home Assistant (Mosquitto MQTT)** and **completely standalone (direct UDP, TCP, or HTTP from AIS-catcher)**.
-
-### Method A: Standalone AIS-catcher via UDP (Simplest — No MQTT Broker Needed)
-Point AIS-catcher directly at your Nore server IP on UDP port `5001` with JSON output enabled:
 
 ```bash
-AIS-catcher -u <NORE_HOST_IP> 5001 -o 5
+docker compose up -d
 ```
-*(In `AIS-catcher` config file or Docker arguments, add `-u <NORE_HOST_IP> 5001` — Nore's default `INGEST_MODE=AUTO` or `INGEST_MODE=UDP` listens on UDP 5001 out of the box).*
 
-### Method B: Standalone AIS-catcher via TCP
-Push newline-delimited JSON over TCP to Nore port `5001`:
+Open `http://<YOUR_SERVER_IP>:8050` in your browser and follow the setup wizard to connect your AIS source, pick your location, and set your timezone.
+
+If you use **Portainer**, create a new stack, paste the compose file into the web editor, and deploy.
+
+For most setups, Nore will discover AIS-catcher or Home Assistant's MQTT broker automatically. If your receiver is on another network or you prefer to push data directly (over UDP, TCP, HTTP, or MQTT), all connection options and addresses are shown in **Settings → AIS Data Source**.
+
+Environment variables (see [.env.example](.env.example)) are entirely optional and only act as initial defaults. Once you save settings in the web UI, those values are stored in SQLite and persist across restarts.
+
+## Settings
+
+Everything can be configured from the web interface at `/settings` and applies straight away without restarting.
+
+### Connection & Area
+
+- **AIS Data Source**: Choose how Nore receives ship data (Home Assistant Mosquitto, another MQTT broker, or a direct AIS-catcher connection), scan your local network to detect it automatically, test the connection, and set a stale-feed alert interval.
+- **Location & Geofence**: Search for a place or enter your home coordinates, then choose the area you want to track (radial distance, bounding box, automatic, or no filter).
+- **MCP**: Generate or manage an API key to turn on the read-only MCP server and agent summary endpoint.
+
+### Display
+
+- **Dashboard Layout**: Reorder, show, or hide leaderboard cards and tables on the main dashboard.
+- **Ship Cards**: Show whether ships are passing to your left or right based on the compass direction your window or viewpoint faces.
+- **Daily Summary**: Set how many ships appear in daily recaps, how slots are ranked, and whether to include story awards, the fastest ship, or watchlisted ships.
+
+### Tracking & Tides
+
+- **Tracking Rules**: Set how long to wait before finishing a transit after a ship goes silent, the speed below which a ship counts as moored, and how long it must stay slow before being marked moored.
+- **Ship Filters**: Toggle smaller Class B vessels on or off, add favourite MMSIs to your watchlist (highlighted with a star and featured in summaries), or add MMSIs to an ignore list so they are never logged.
+- **Tides**: Turn the dashboard tide card on or off, choose a tide provider (auto-detect, UKHO, NOAA, Open-Meteo, or WorldTides) and nearest station, and pick your preferred datum and units (metres or feet).
+
+### System
+
+- **System**: View the current version, release notes, database size, and cached photo library stats; merge split visits caused by restarts or signal drops; set your timezone; back up or restore your database; restart Nore; or reset settings to defaults.
+- **Simulator** *(optional)*: Only shown when `ENABLE_DEBUG=true` is set, for testing the dashboard with simulated vessels.
+
+## Home Assistant
+
+Nore provides `/api/ha/state` and `/ws/live` with attribute parity for the `ais_ship_tracker` custom integration, along with live counts and leaderboards. You can also embed the dashboard in a Home Assistant view using a Webpage (`iframe`) card pointing to `http://<NORE_HOST_IP>:8050`.
+
+## Read-only MCP and agent API
+
+Nore includes a read-only Streamable HTTP MCP server at `/mcp` and a JSON summary endpoint at `/api/v1/agent/summary`. Both use a read-only SQLite connection and stay disabled until you set an API key in **Settings → MCP** (or via `NORE_MCP_API_KEY`).
+
+Example MCP client configuration:
+
+```json
+{
+  "mcpServers": {
+    "nore": {
+      "url": "https://your-nore-domain.example/mcp",
+      "headers": {
+        "Authorization": "Bearer nore_your_long_random_secret_here"
+      }
+    }
+  }
+}
+```
+
+Available MCP tools:
+
+- `get_transits(start_date, end_date, limit=100)` — Transits within an ISO 8601 date or datetime window.
+- `get_period_summary(start_date, end_date, top_n=3)` — Totals and top fastest, longest, widest, and closest vessels for a period.
+- `search_vessel(query, limit=20)` — Search vessel history by name, MMSI, or call sign.
+- `get_recent_activity(hours=24)` — Short summary of recent sightings and vessel types.
+
+For non-MCP scripts, you can query the summary endpoint directly:
 
 ```bash
-AIS-catcher -P <NORE_HOST_IP> 5001
+curl -H "Authorization: Bearer nore_your_long_random_secret_here" \
+  "https://your-nore-domain.example/api/v1/agent/summary?hours=24&top_n=3"
 ```
 
-### Method C: Standalone AIS-catcher via HTTP POST
-Send JSON payloads directly to Nore's web port (`8050`):
+## Building from source
+
+To build and run locally from a clone of this repository:
 
 ```bash
-AIS-catcher -H http://<NORE_HOST_IP>:8050/api/ingest
+docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build
 ```
 
-### Method D: Via MQTT (Home Assistant Mosquitto or Standalone Broker)
-If AIS-catcher is already publishing to your Home Assistant Mosquitto broker (or any MQTT broker):
+## Further reading
 
-```bash
-AIS-catcher -M mqtt://<MOSQUITTO_IP>:1883 -O topic=ais/rx
-```
-In Nore:
-- Leave `INGEST_MODE=AUTO` (or set `INGEST_MODE=MQTT`).
-- Leave `MQTT_HOST=auto` (to auto-detect `homeassistant.local:1883`) or set `MQTT_HOST=<MOSQUITTO_IP>`.
-- Set `MQTT_USERNAME` and `MQTT_PASSWORD` if your Mosquitto broker requires authentication.
-- Default subscribed topics are `ais/#, aiscatcher/#`.
-
----
-
-## 🏠 4. Home Assistant Integration
-
-Nore exposes `/api/ha/state` and `/ws/live` with 100% attribute parity (`name`, `mmsi`, `spotted_time`, `latitude`, `longitude`, `sog`, `cog`, `heading`, `nav_status_string`, `vessel_class`, `icon`, `destination`, `eta`, `ship_length`, `imo_number`, `call_sign`, `vessel_type`) for the `ais_ship_tracker` integration, plus live `counts` and `leaderboards`.
-
-You can also embed Nore's dark-mode dashboard directly into any Home Assistant Lovelace view using a **Webpage (`iframe`) Card** pointing to `http://<NORE_HOST_IP>:8050`.
-
----
-
-## ⚙️ 5. Web-Based Settings & Live Configuration
-
-You can configure Nore directly from the web interface at **`http://<NORE_HOST_IP>:8050/settings`** without needing to manually edit the `.env` file or recreate containers:
-
-* **Geofence Mode & Boundary Coordinates**:
-  * Switch between **Bounding Box (`BBOX`)**, **Radial (`RADIUS`)**, **Automatic (`AUTO`)**, and **None (`NONE`)**.
-  * Adjust bounding box coordinates: **Lat Min (South)**, **Lat Max (North)**, **Lon Min (West)**, and **Lon Max (East)** in decimal degrees.
-  * Adjust **Home Reference Point** (`HOME_LAT`, `HOME_LON`) and **Radius (km)** for Closest Point of Approach (CPA) calculations.
-* **Vessel Filtering & Transit Rules**:
-  * **Moored Speed Threshold**: Adjust speed (in knots, default `0.5 kn`) below which vessels accumulate moored duration.
-  * **Class B Vessel Ingestion**: Toggle between tracking all vessels (Commercial Class A + Pleasure / Recreational Class B) or filtering out Class B small craft.
-  * **Inactivity Session Timeout**: Number of minutes without an AIS ping before concluding and archiving the transit to SQLite (default `15 min`).
-  * **Exclusive Watchlist**: Filter down to specific 9-digit MMSIs.
-* **Instant Live Application & Persistence**:
-  * Clicking **💾 Save Configuration** persists settings to SQLite (`/data/ais_records.db`), syncs values to `.env`, and **applies them live in-memory immediately** without downtime.
-  * An explicit **🔄 Restart Server** button is provided if you wish to trigger a full process/container reboot. Active vessel sessions are safely flushed to SQLite before restart, and the web interface automatically reconnects once the server is back online.
-
----
-
-## 🤖 6. Built-In Read-Only MCP & Agent API
-
-Nore includes a built-in, stateless **Streamable HTTP MCP** server at `/mcp` and a lightweight REST summary endpoint at `/api/v1/agent/summary`. Both use a dedicated read-only SQLite connection (`?mode=ro`) and are **disabled by default** (`503`) until an API key is configured.
-
-### Enable MCP Access
-1. Set `NORE_MCP_API_KEY` in `.env` or `docker-compose.yml` (or generate/save one in **Settings → Connection & Area → MCP**):
-   ```env
-   NORE_MCP_API_KEY=nore_your_long_random_secret_here
-   ```
-2. Restart or save settings, then connect your MCP client over HTTPS (e.g., behind a reverse proxy or tunnel):
-   ```json
-   {
-     "mcpServers": {
-       "nore": {
-         "url": "https://your-nore-domain.example/mcp",
-         "headers": {
-           "Authorization": "Bearer nore_your_long_random_secret_here"
-         }
-       }
-     }
-   }
-   ```
-3. Non-MCP scripts can fetch the JSON summary directly:
-   ```bash
-   curl -H "Authorization: Bearer nore_your_long_random_secret_here" \
-     "https://your-nore-domain.example/api/v1/agent/summary?hours=24&top_n=3"
-   ```
-
-### Available MCP Tools
-* `get_transits(start_date, end_date, limit=100)` — Vessel transits overlapping an ISO 8601 date/datetime window.
-* `get_period_summary(start_date, end_date, top_n=3)` — Total transits, unique vessels, and top fastest, longest, widest, and closest vessels.
-* `search_vessel(query, limit=20)` — Search vessel history and recent transits by name, MMSI, or call sign.
-* `get_recent_activity(hours=24)` — Concise digest of recent vessel sightings and type breakdowns.
+- [ARCHITECTURE.md](ARCHITECTURE.md) — System design, data flow, and API details
+- [SECURITY_GUIDE.md](SECURITY_GUIDE.md) — Notes on exposing Nore and setting access tokens
+- [CHANGELOG.md](CHANGELOG.md) — Release history

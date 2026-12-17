@@ -43,6 +43,7 @@ from .ingestor import (
 )
 from .photos import PhotoManager
 from .mcp_server import (
+    create_mcp_http_app,
     create_mcp_server,
     query_period_summary_sync,
     query_recent_activity_sync,
@@ -2087,6 +2088,12 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
                 content={"detail": "MCP SDK is not installed in this Python environment."},
             )
 
+        # Starlette Mount("/mcp", ...) only matches "/mcp/" (not "/mcp").
+        # Normalize "/mcp" -> "/mcp/" in-place so clients posting to /mcp
+        # succeed directly without a 307 redirect or 405 from spa_fallback.
+        if path == "/mcp":
+            request.scope["path"] = "/mcp/"
+
         return await call_next(request)
 
     @app.get("/api/v1/agent/summary")
@@ -2114,7 +2121,7 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
         }
 
     if mcp_server is not None:
-        app.mount("/mcp", mcp_server.streamable_http_app())
+        app.mount("/mcp", create_mcp_http_app(mcp_server))
 
     _PUBLIC_ROOT_FILES: dict[str, str] = {
         "favicon.svg": "image/svg+xml",

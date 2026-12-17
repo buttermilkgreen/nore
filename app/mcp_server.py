@@ -11,11 +11,13 @@ from typing import Any, Iterator
 from .ais_constants import get_flag_for_mmsi, normalize_vessel_type
 
 try:
-    from mcp.server.fastmcp import FastMCP
+    from mcp.server.mcpserver import MCPServer
+    from mcp.server.transport_security import TransportSecuritySettings
 
     _HAS_MCP = True
 except ImportError:  # pragma: no cover - fallback when mcp SDK is not installed
-    FastMCP = None  # type: ignore[assignment,misc]
+    MCPServer = None  # type: ignore[assignment,misc]
+    TransportSecuritySettings = None  # type: ignore[assignment,misc]
     _HAS_MCP = False
 
 
@@ -361,16 +363,11 @@ def query_recent_activity_sync(
 
 
 def create_mcp_server(db_path: str | Path) -> Any:
-    """Create and configure the read-only FastMCP server for Nore."""
-    if not _HAS_MCP or FastMCP is None:
+    """Create and configure the read-only MCPServer for Nore."""
+    if not _HAS_MCP or MCPServer is None:
         return None
 
-    mcp = FastMCP(
-        "Nore",
-        stateless_http=True,
-        json_response=True,
-        streamable_http_path="/",
-    )
+    mcp = MCPServer("Nore")
 
     @mcp.tool()
     async def get_transits(start_date: str, end_date: str, limit: int = 100) -> dict[str, Any]:
@@ -432,3 +429,26 @@ def create_mcp_server(db_path: str | Path) -> Any:
         return await asyncio.to_thread(query_recent_activity_sync, db_path, hours)
 
     return mcp
+
+
+def create_mcp_http_app(mcp_server: Any) -> Any:
+    """Build the stateless Streamable HTTP ASGI app for mounting at /mcp.
+
+    DNS rebinding protection is disabled because /mcp is already gated by
+    Bearer token authentication and is commonly accessed through reverse
+    proxies or Cloudflare Tunnels with custom hostnames.
+    """
+    if mcp_server is None:
+        return None
+
+    transport_security = (
+        TransportSecuritySettings(enable_dns_rebinding_protection=False)
+        if TransportSecuritySettings is not None
+        else None
+    )
+    return mcp_server.streamable_http_app(
+        streamable_http_path="/",
+        json_response=True,
+        stateless_http=True,
+        transport_security=transport_security,
+    )
