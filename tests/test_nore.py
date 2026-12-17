@@ -5078,6 +5078,17 @@ class TestMcpAndAgentSupport(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(r_call.status_code, 200)
                         self.assertIn("SEVERN SPIRIT", json.dumps(r_call.json()))
 
+                        # Verify in-memory MCP activity telemetry is exposed in /api/settings
+                        r_settings = await client.get("/api/settings")
+                        self.assertEqual(r_settings.status_code, 200)
+                        mcp_activity = r_settings.json()["system"]["mcp_activity"]
+                        self.assertEqual(mcp_activity["unauthorized_count"], 2)
+                        self.assertEqual(mcp_activity["request_count"], 4)
+                        self.assertEqual(mcp_activity["last_client"], "test-client")
+                        self.assertEqual(mcp_activity["last_tool"], "search_vessel")
+                        self.assertIsNotNone(mcp_activity["last_request_at"])
+                        self.assertIsNotNone(mcp_activity["last_unauthorized_at"])
+
 
 if __name__ == "__main__":
     unittest.main()

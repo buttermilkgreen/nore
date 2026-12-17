@@ -43,6 +43,7 @@ from .ingestor import (
 )
 from .photos import PhotoManager
 from .mcp_server import (
+    McpActivityTracker,
     create_mcp_http_app,
     create_mcp_server,
     query_period_summary_sync,
@@ -89,7 +90,8 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
     tide_manager = TideManager()
     tracker = TransitTracker(settings, database, geofence, photo_manager=photo_manager)
     ingestor = IngestionManager(settings, tracker)
-    mcp_server = create_mcp_server(database.db_path)
+    mcp_activity = McpActivityTracker()
+    mcp_server = create_mcp_server(database.db_path, activity=mcp_activity)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -1024,6 +1026,7 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
             "has_ukho_api_key": bool(settings.ukho_api_key),
             "has_worldtides_api_key": bool(settings.worldtides_api_key),
             "has_nore_mcp_api_key": bool(settings.nore_mcp_api_key),
+            "mcp_activity": mcp_activity.snapshot(),
         }
 
     @app.get("/api/auth/status")
@@ -2076,6 +2079,7 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
             provided_token.encode("utf-8"),
             expected_key.encode("utf-8"),
         ):
+            mcp_activity.record_unauthorized()
             return JSONResponse(
                 status_code=401,
                 content={"detail": "Valid Bearer token required for MCP/agent access."},
@@ -2087,6 +2091,8 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
                 status_code=503,
                 content={"detail": "MCP SDK is not installed in this Python environment."},
             )
+
+        mcp_activity.record_request(user_agent=request.headers.get("user-agent"))
 
         # Starlette Mount("/mcp", ...) only matches "/mcp/" (not "/mcp").
         # Normalize "/mcp" -> "/mcp/" in-place so clients posting to /mcp
@@ -2121,7 +2127,7 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
         }
 
     if mcp_server is not None:
-        app.mount("/mcp", create_mcp_http_app(mcp_server))
+        app.mount("/mcp", create_mcp_http_app(mcp_server, activity=mcp_activity))
 
     _PUBLIC_ROOT_FILES: dict[str, str] = {
         "favicon.svg": "image/svg+xml",

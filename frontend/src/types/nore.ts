@@ -790,6 +790,14 @@ export interface SettingsResponse {
     has_ukho_api_key?: boolean;
     has_worldtides_api_key?: boolean;
     has_nore_mcp_api_key?: boolean;
+    mcp_activity?: {
+      request_count: number;
+      unauthorized_count: number;
+      last_request_at: string | null;
+      last_unauthorized_at: string | null;
+      last_client: string | null;
+      last_tool: string | null;
+    };
   };
 }
 

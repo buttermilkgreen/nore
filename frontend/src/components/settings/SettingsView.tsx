@@ -552,7 +552,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     const nextWorldtidesApiKey = cfg.worldtides_api_key !== undefined ? cfg.worldtides_api_key || "" : worldtidesApiKey;
     if (cfg.worldtides_api_key !== undefined) setWorldtidesApiKey(nextWorldtidesApiKey);
     const nextNoreMcpApiKey = cfg.nore_mcp_api_key !== undefined ? cfg.nore_mcp_api_key || "" : noreMcpApiKey;
-    if (cfg.nore_mcp_api_key !== undefined) setNoreMcpApiKey(nextNoreMcpApiKey);
+    if (cfg.nore_mcp_api_key !== undefined) {
+      setNoreMcpApiKey(nextNoreMcpApiKey);
+      if (nextNoreMcpApiKey === "••••••••") setShowMcpKey(false);
+    }
     if (cfg.has_nore_mcp_api_key !== undefined) setHasNoreMcpApiKey(Boolean(cfg.has_nore_mcp_api_key));
 
     const nextDailyShipCount = ui.daily_report_ship_count !== undefined ? ui.daily_report_ship_count : dailyShipCount;
@@ -2689,21 +2692,23 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <div className="relative flex-1 min-w-0">
                     <Input
                       id="nore-mcp-api-key"
-                      type={showMcpKey ? "text" : "password"}
+                      type={noreMcpApiKey !== "••••••••" && showMcpKey ? "text" : "password"}
                       value={noreMcpApiKey}
                       onChange={(e) => setNoreMcpApiKey(e.target.value)}
                       placeholder="Leave blank to disable /mcp and /api/v1/agent/*"
-                      className="font-mono text-xs pr-9"
+                      className={`font-mono text-xs ${noreMcpApiKey && noreMcpApiKey !== "••••••••" ? "pr-9" : ""}`}
                       autoComplete="off"
                     />
-                    <button
-                      type="button"
-                      onClick={() => setShowMcpKey((v) => !v)}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-                      aria-label={showMcpKey ? "Hide MCP API key" : "Show MCP API key"}
-                    >
-                      {showMcpKey ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-                    </button>
+                    {noreMcpApiKey && noreMcpApiKey !== "••••••••" && (
+                      <button
+                        type="button"
+                        onClick={() => setShowMcpKey((v) => !v)}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                        aria-label={showMcpKey ? "Hide MCP API key" : "Show MCP API key"}
+                      >
+                        {showMcpKey ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                      </button>
+                    )}
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
                     <Button
@@ -2730,6 +2735,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         onClick={() => {
                           setNoreMcpApiKey("");
                           setHasNoreMcpApiKey(false);
+                          setShowMcpKey(false);
                         }}
                       >
                         Clear
@@ -2738,44 +2744,172 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </div>
                 </div>
                 <p className="text-[11px] text-muted-foreground">
-                  Click <strong>Save Settings</strong> after changing the key. Unset or blank keys keep all MCP and agent endpoints disabled (503).
+                  {noreMcpApiKey === "••••••••" ? (
+                    <>Saved keys stay hidden for security. Click <strong>Generate Key</strong> to rotate it or <strong>Clear</strong> to disable.</>
+                  ) : (
+                    <>Click <strong>Save Settings</strong> after changing the key. Unset or blank keys keep all MCP and agent endpoints disabled (503).</>
+                  )}
                 </p>
               </div>
 
-              <div className="rounded-lg border border-border/70 bg-card p-3 space-y-2 min-w-0 max-w-full overflow-hidden">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-medium text-foreground">Connection Endpoints</span>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    className="h-7 px-2 text-xs gap-1"
-                    onClick={() => {
-                      const mcpUrl = `${window.location.origin}/mcp`;
-                      navigator.clipboard?.writeText(mcpUrl);
-                      toast.success("Copied MCP URL to clipboard");
-                    }}
-                  >
-                    <Copy className="h-3 w-3" />
-                    <span>Copy MCP URL</span>
-                  </Button>
-                </div>
-                <div className="space-y-1 text-[11px] font-mono text-muted-foreground break-all">
-                  <div>
-                    <span className="text-foreground">MCP (Streamable HTTP):</span>{" "}
-                    {typeof window !== "undefined" ? `${window.location.origin}/mcp` : "/mcp"}
+              {(() => {
+                const mcpActivity = settingsData?.system?.mcp_activity;
+                const isMcpEnabled = hasNoreMcpApiKey || noreMcpApiKey.trim().length > 0;
+                const hasAnyActivity =
+                  Boolean(mcpActivity) &&
+                  ((mcpActivity?.request_count ?? 0) > 0 || (mcpActivity?.unauthorized_count ?? 0) > 0);
+                if (!isMcpEnabled && !hasAnyActivity) return null;
+
+                return (
+                  <div className="rounded-lg border border-border/70 bg-card p-3 space-y-2 min-w-0 max-w-full overflow-hidden">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <span className="text-xs font-medium text-foreground">Activity (since restart)</span>
+                      <div className="flex items-center gap-1.5">
+                        {(mcpActivity?.unauthorized_count ?? 0) > 0 && (
+                          <Badge
+                            variant="outline"
+                            className="text-[10px] font-medium border-amber-500/40 text-amber-600 dark:text-amber-400 bg-amber-500/10"
+                          >
+                            {mcpActivity?.unauthorized_count} rejected (401)
+                          </Badge>
+                        )}
+                        <span
+                          className="text-[11px] text-muted-foreground"
+                          title={mcpActivity?.last_request_at || undefined}
+                        >
+                          {mcpActivity?.last_request_at
+                            ? `Last seen ${formatRelativeTime(mcpActivity.last_request_at)}`
+                            : "No requests yet"}
+                        </span>
+                      </div>
+                    </div>
+
+                    {(mcpActivity?.request_count ?? 0) > 0 ? (
+                      <div className="grid grid-cols-3 gap-2 pt-1 text-[11px]">
+                        <div className="rounded-md bg-muted/40 px-2.5 py-1.5 min-w-0">
+                          <div className="text-[10px] text-muted-foreground">Requests</div>
+                          <div className="font-mono font-medium text-foreground truncate">
+                            {mcpActivity?.request_count ?? 0}
+                          </div>
+                        </div>
+                        <div className="rounded-md bg-muted/40 px-2.5 py-1.5 min-w-0">
+                          <div className="text-[10px] text-muted-foreground">Last Client</div>
+                          <div
+                            className="font-mono font-medium text-foreground truncate"
+                            title={mcpActivity?.last_client || undefined}
+                          >
+                            {mcpActivity?.last_client || "—"}
+                          </div>
+                        </div>
+                        <div className="rounded-md bg-muted/40 px-2.5 py-1.5 min-w-0">
+                          <div className="text-[10px] text-muted-foreground">Last Tool</div>
+                          <div
+                            className="font-mono font-medium text-foreground truncate"
+                            title={mcpActivity?.last_tool || undefined}
+                          >
+                            {mcpActivity?.last_tool || "—"}
+                          </div>
+                        </div>
+                      </div>
+                    ) : (
+                      <p className="text-[11px] text-muted-foreground">
+                        No authenticated MCP or agent requests recorded since startup.
+                      </p>
+                    )}
                   </div>
-                  <div>
-                    <span className="text-foreground">REST Summary:</span>{" "}
-                    {typeof window !== "undefined"
-                      ? `${window.location.origin}/api/v1/agent/summary`
-                      : "/api/v1/agent/summary"}
+                );
+              })()}
+
+              {(() => {
+                const origin = typeof window !== "undefined" ? window.location.origin : "";
+                const host = typeof window !== "undefined" ? window.location.hostname : "";
+                const isLocalHost =
+                  !host ||
+                  host === "localhost" ||
+                  host === "::1" ||
+                  host.endsWith(".local") ||
+                  host.startsWith("127.") ||
+                  host.startsWith("10.") ||
+                  host.startsWith("192.168.") ||
+                  /^172\.(1[6-9]|2\d|3[0-1])\./.test(host) ||
+                  !host.includes(".");
+                const mcpUrl = origin ? `${origin}/mcp` : "/mcp";
+                const summaryUrl = origin ? `${origin}/api/v1/agent/summary` : "/api/v1/agent/summary";
+                const rawKey = noreMcpApiKey && noreMcpApiKey !== "••••••••" ? noreMcpApiKey.trim() : "";
+
+                return (
+                  <div className="rounded-lg border border-border/70 bg-card p-3 space-y-2.5 min-w-0 max-w-full overflow-hidden">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <span className="text-xs font-medium text-foreground">Connection Endpoints</span>
+                      <div className="flex items-center gap-1 flex-wrap">
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          className="h-7 px-2 text-xs gap-1"
+                          onClick={() => {
+                            navigator.clipboard?.writeText(mcpUrl);
+                            toast.success("Copied MCP URL to clipboard");
+                          }}
+                        >
+                          <Copy className="h-3 w-3" />
+                          <span>Copy URL</span>
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="h-7 px-2 text-xs gap-1"
+                          onClick={() => {
+                            const configSnippet = JSON.stringify(
+                              {
+                                mcpServers: {
+                                  nore: {
+                                    url: isLocalHost ? "https://your-nore-domain.example/mcp" : mcpUrl,
+                                    headers: {
+                                      Authorization: `Bearer ${rawKey || "<NORE_MCP_API_KEY>"}`,
+                                    },
+                                  },
+                                },
+                              },
+                              null,
+                              2,
+                            );
+                            navigator.clipboard?.writeText(configSnippet);
+                            toast.success(
+                              rawKey
+                                ? "Copied MCP client config with your new key"
+                                : "Copied MCP client config snippet",
+                            );
+                          }}
+                        >
+                          <Copy className="h-3 w-3" />
+                          <span>Copy Client Config</span>
+                        </Button>
+                      </div>
+                    </div>
+                    <div className="space-y-1 text-[11px] font-mono text-muted-foreground break-all">
+                      <div>
+                        <span className="text-foreground">MCP (Streamable HTTP):</span> {mcpUrl}
+                      </div>
+                      <div>
+                        <span className="text-foreground">REST Summary:</span> {summaryUrl}
+                      </div>
+                      <div>
+                        <span className="text-foreground">Header:</span> Authorization: Bearer &lt;NORE_MCP_API_KEY&gt;
+                      </div>
+                    </div>
+                    {isLocalHost && (
+                      <div className="flex items-start gap-1.5 rounded-md bg-muted/40 px-2.5 py-2 text-[11px] text-muted-foreground">
+                        <Info className="h-3.5 w-3.5 text-sky-400 shrink-0 mt-0.5" />
+                        <span>
+                          Local address detected — cloud AI clients (such as Muse or Claude) require a public HTTPS URL via a Cloudflare Tunnel or reverse proxy forwarding <code className="font-mono text-foreground">/mcp</code>.
+                        </span>
+                      </div>
+                    )}
                   </div>
-                  <div>
-                    <span className="text-foreground">Header:</span> Authorization: Bearer &lt;NORE_MCP_API_KEY&gt;
-                  </div>
-                </div>
-              </div>
+                );
+              })()}
             </AccordionContent>
           </AccordionItem>
           </div>

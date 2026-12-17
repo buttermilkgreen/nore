@@ -4,8 +4,10 @@ from __future__ import annotations
 import asyncio
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+import json
 from pathlib import Path
 import sqlite3
+import threading
 from typing import Any, Iterator
 
 from .ais_constants import get_flag_for_mmsi, normalize_vessel_type
@@ -24,6 +26,71 @@ except ImportError:  # pragma: no cover - fallback when mcp SDK is not installed
 def has_mcp_sdk() -> bool:
     """Return True if the official Python MCP SDK is available."""
     return _HAS_MCP
+
+
+class McpActivityTracker:
+    """Lightweight in-memory telemetry for authenticated and rejected MCP/agent requests."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._request_count: int = 0
+        self._unauthorized_count: int = 0
+        self._last_request_at: str | None = None
+        self._last_unauthorized_at: str | None = None
+        self._last_client: str | None = None
+        self._last_tool: str | None = None
+
+    @staticmethod
+    def _now_iso() -> str:
+        return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    @staticmethod
+    def _clean_user_agent(user_agent: str | None) -> str | None:
+        raw = str(user_agent or "").strip()
+        if not raw:
+            return None
+        first_token = raw.split(" ", 1)[0].strip()
+        return (first_token or raw)[:60]
+
+    def record_request(self, user_agent: str | None = None) -> None:
+        now = self._now_iso()
+        ua = self._clean_user_agent(user_agent)
+        with self._lock:
+            self._request_count += 1
+            self._last_request_at = now
+            if not self._last_client and ua:
+                self._last_client = ua
+
+    def record_unauthorized(self) -> None:
+        now = self._now_iso()
+        with self._lock:
+            self._unauthorized_count += 1
+            self._last_unauthorized_at = now
+
+    def record_client(self, client_name: str) -> None:
+        cleaned = str(client_name or "").strip()[:80]
+        if not cleaned:
+            return
+        with self._lock:
+            self._last_client = cleaned
+
+    def record_tool(self, tool_name: str) -> None:
+        cleaned = str(tool_name or "").strip()[:80]
+        if not cleaned:
+            return
+        with self._lock:
+            self._last_tool = cleaned
+
+    def snapshot(self) -> dict[str, Any]:
+        with self._lock:
+            return {
+                "request_count": self._request_count,
+                "unauthorized_count": self._unauthorized_count,
+                "last_request_at": self._last_request_at,
+                "last_unauthorized_at": self._last_unauthorized_at,
+                "last_client": self._last_client,
+                "last_tool": self._last_tool,
+            }
 
 
 def _normalize_iso_bound(value: str, is_end: bool = False) -> str:
@@ -362,7 +429,7 @@ def query_recent_activity_sync(
     }
 
 
-def create_mcp_server(db_path: str | Path) -> Any:
+def create_mcp_server(db_path: str | Path, activity: McpActivityTracker | None = None) -> Any:
     """Create and configure the read-only MCPServer for Nore."""
     if not _HAS_MCP or MCPServer is None:
         return None
@@ -382,6 +449,8 @@ def create_mcp_server(db_path: str | Path) -> Any:
             Dictionary with UTC bounds and transits including speeds (knots), dimensions (metres),
             closest point of approach distance (km), and duration (seconds).
         """
+        if activity is not None:
+            activity.record_tool("get_transits")
         return await asyncio.to_thread(query_transits_sync, db_path, start_date, end_date, limit)
 
     @mcp.tool()
@@ -399,6 +468,8 @@ def create_mcp_server(db_path: str | Path) -> Any:
             Dictionary with total_transits, unique_vessels, and top N leaderboards with explicit units
             (knots for speed, metres for length/width, km for closest approach).
         """
+        if activity is not None:
+            activity.record_tool("get_period_summary")
         return await asyncio.to_thread(query_period_summary_sync, db_path, start_date, end_date, top_n)
 
     @mcp.tool()
@@ -413,6 +484,8 @@ def create_mcp_server(db_path: str | Path) -> Any:
             Dictionary with matched vessel summaries (lengths/widths in metres, transit counts)
             and their most recent transits.
         """
+        if activity is not None:
+            activity.record_tool("search_vessel")
         return await asyncio.to_thread(query_search_vessel_sync, db_path, query, limit)
 
     @mcp.tool()
@@ -426,12 +499,14 @@ def create_mcp_server(db_path: str | Path) -> Any:
             Dictionary with transit/vessel counts, active transit count, vessel type breakdown,
             and up to 50 recent transits with explicit units (knots, metres, km).
         """
+        if activity is not None:
+            activity.record_tool("get_recent_activity")
         return await asyncio.to_thread(query_recent_activity_sync, db_path, hours)
 
     return mcp
 
 
-def create_mcp_http_app(mcp_server: Any) -> Any:
+def create_mcp_http_app(mcp_server: Any, activity: McpActivityTracker | None = None) -> Any:
     """Build the stateless Streamable HTTP ASGI app for mounting at /mcp.
 
     DNS rebinding protection is disabled because /mcp is already gated by
@@ -446,9 +521,53 @@ def create_mcp_http_app(mcp_server: Any) -> Any:
         if TransportSecuritySettings is not None
         else None
     )
-    return mcp_server.streamable_http_app(
+    asgi_app = mcp_server.streamable_http_app(
         streamable_http_path="/",
         json_response=True,
         stateless_http=True,
         transport_security=transport_security,
     )
+
+    if activity is None:
+        return asgi_app
+
+    async def _observing_asgi_app(scope: dict[str, Any], receive: Any, send: Any) -> None:
+        if scope.get("type") == "http" and scope.get("method") == "POST":
+            chunks: list[bytes] = []
+            while True:
+                message = await receive()
+                if message.get("type") == "http.request":
+                    chunks.append(message.get("body", b""))
+                    if not message.get("more_body", False):
+                        break
+                else:
+                    break
+            raw_body = b"".join(chunks)
+            try:
+                payload = json.loads(raw_body.decode("utf-8"))
+                if isinstance(payload, dict) and payload.get("method") == "initialize":
+                    params = payload.get("params")
+                    if isinstance(params, dict):
+                        client_info = params.get("clientInfo")
+                        if isinstance(client_info, dict):
+                            client_name = str(client_info.get("name") or "").strip()
+                            if client_name:
+                                activity.record_client(client_name)
+            except Exception:
+                pass
+
+            replayed = False
+
+            async def _replay_receive() -> dict[str, Any]:
+                nonlocal replayed
+                if not replayed:
+                    replayed = True
+                    return {"type": "http.request", "body": raw_body, "more_body": False}
+                return await receive()
+
+            await asgi_app(scope, _replay_receive, send)
+            return
+
+        await asgi_app(scope, receive, send)
+
+    return _observing_asgi_app
