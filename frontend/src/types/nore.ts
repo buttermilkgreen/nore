@@ -37,6 +37,8 @@ export interface LiveVessel {
   cpa_sog?: number | null;
   entry_cog?: number | null;
   exit_cog?: number | null;
+  tide_height_m?: number | null;
+  tide_state?: string | null;
   total_transits?: number;
   photo_urls?: string[];
   track?: [number, number][];
@@ -393,6 +395,8 @@ export interface CompletedTransit {
   is_live?: boolean;
   heading?: number | null;
   cog?: number | null;
+  tide_height_m?: number | null;
+  tide_state?: string | null;
 }
 
 export interface RecentTransitsResponse {

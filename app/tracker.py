@@ -77,6 +77,8 @@ class TransitSession:
     cpa_sog: float | None = None
     entry_cog: float | None = None
     exit_cog: float | None = None
+    tide_height_m: float | None = None
+    tide_state: str | None = None
     total_transits: int = 1
     track: list[list[float]] = field(default_factory=list)
     db_id: int | None = None
@@ -134,6 +136,8 @@ class TransitSession:
             "cpa_sog": self.cpa_sog,
             "entry_cog": self.entry_cog,
             "exit_cog": self.exit_cog,
+            "tide_height_m": self.tide_height_m,
+            "tide_state": self.tide_state,
             "was_moored": self.was_moored,
             "moored_seconds": int(round(live_moored)),
             "ping_count": self.ping_count,
@@ -229,6 +233,8 @@ class TransitSession:
             "cpa_sog": self.cpa_sog,
             "entry_cog": self.entry_cog,
             "exit_cog": self.exit_cog,
+            "tide_height_m": self.tide_height_m,
+            "tide_state": self.tide_state,
             "was_moored": self.was_moored,
             "moored_duration_seconds": int(round(self.moored_seconds)),
             "ping_count": self.ping_count,
@@ -236,6 +242,8 @@ class TransitSession:
             "track_json": track_payload,
             "heading": self.heading,
             "cog": round(self.cog, 1) if self.cog is not None else None,
+            "tide_height_m": self.tide_height_m,
+            "tide_state": self.tide_state,
         }
 
 
@@ -248,12 +256,14 @@ class TransitTracker:
         database: Database,
         geofence: Geofence,
         photo_manager: Any = None,
+        tide_manager: Any = None,
     ) -> None:
         """Initialize the stateful transit tracker."""
         self.settings = settings
         self.db = database
         self.geofence = geofence
         self.photo_manager = photo_manager
+        self.tide_manager = tide_manager
         if self.photo_manager is not None and hasattr(self.photo_manager, "register_on_photos_resolved"):
             self.photo_manager.register_on_photos_resolved(self._on_photos_resolved)
 
@@ -852,8 +862,44 @@ class TransitTracker:
             self._current_hour_peak = current_count
             await self.db.record_concurrency_peak(current_count, now_utc)
 
+    async def _resolve_tide_for_session(self, session: TransitSession) -> None:
+        """Populate tide_height_m and tide_state on the session when tides are enabled."""
+        if (
+            not self.settings.tides_enabled
+            or self.tide_manager is None
+            or not self.settings.has_home_location
+        ):
+            session.tide_height_m = None
+            session.tide_state = None
+            return
+
+        target_dt = session.cpa_time or session.last_seen
+        home_lat, home_lon = self.settings.effective_home_coords
+        try:
+            tide_info = await self.tide_manager.get_tide_at(
+                target_dt=target_dt,
+                lat=home_lat,
+                lon=home_lon,
+                tz_name=self.settings.timezone or "Europe/London",
+                tides_enabled=self.settings.tides_enabled,
+                provider=self.settings.tide_provider,
+                station_id=self.settings.tide_station_id,
+                station_name=self.settings.tide_station_name,
+                time_offset_min=self.settings.tide_time_offset_min,
+                datum=self.settings.tide_datum,
+                unit=self.settings.tide_unit,
+                ukho_api_key=self.settings.ukho_api_key,
+                worldtides_api_key=self.settings.worldtides_api_key,
+            )
+            if tide_info:
+                session.tide_height_m = tide_info.get("tide_height_m")
+                session.tide_state = tide_info.get("tide_state")
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.debug("Tide lookup skipped for MMSI %s: %s", session.mmsi, err)
+
     async def _flush_session(self, session: TransitSession, reason: str) -> int:
         """Persist a completed transit session to SQLite."""
+        await self._resolve_tide_for_session(session)
         is_active = 1 if reason == "shutdown" else 0
         row = session.to_db_row(is_active=is_active)
         if session.db_id is not None:

@@ -59,7 +59,9 @@ CREATE TABLE IF NOT EXISTS transits (
     is_active INTEGER NOT NULL DEFAULT 0,
     track_json TEXT,
     heading REAL,
-    cog REAL
+    cog REAL,
+    tide_height_m REAL,
+    tide_state TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_transits_mmsi ON transits(mmsi);
@@ -193,6 +195,8 @@ class Database:
             "ALTER TABLE transits ADD COLUMN cpa_sog REAL;",
             "ALTER TABLE transits ADD COLUMN entry_cog REAL;",
             "ALTER TABLE transits ADD COLUMN exit_cog REAL;",
+            "ALTER TABLE transits ADD COLUMN tide_height_m REAL;",
+            "ALTER TABLE transits ADD COLUMN tide_state TEXT;",
         ):
             try:
                 await self._conn.execute(col_sql)
@@ -306,8 +310,10 @@ class Database:
                     is_active,
                     track_json,
                     heading,
-                    cog
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    cog,
+                    tide_height_m,
+                    tide_state
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     int(transit["mmsi"]),
@@ -353,6 +359,10 @@ class Database:
                     transit.get("track_json"),
                     float(transit["heading"]) if transit.get("heading") is not None else None,
                     float(transit["cog"]) if transit.get("cog") is not None else None,
+                    round(float(transit["tide_height_m"]), 2)
+                    if transit.get("tide_height_m") is not None
+                    else None,
+                    transit.get("tide_state"),
                 ),
             )
             await self.conn.commit()
@@ -420,6 +430,12 @@ class Database:
         draught_val = round(float(transit["draught"]), 1) if transit.get("draught") is not None else None
         eta_val = transit.get("eta")
         nav_status_val = transit.get("nav_status_string")
+        tide_height_val = (
+            round(float(transit["tide_height_m"]), 2)
+            if transit.get("tide_height_m") is not None
+            else None
+        )
+        tide_state_val = transit.get("tide_state")
 
         async with self._write_lock:
             await self.conn.execute(
@@ -455,7 +471,9 @@ class Database:
                     is_active = COALESCE(?, is_active),
                     track_json = COALESCE(?, track_json),
                     heading = COALESCE(?, heading),
-                    cog = COALESCE(?, cog)
+                    cog = COALESCE(?, cog),
+                    tide_height_m = COALESCE(?, tide_height_m),
+                    tide_state = COALESCE(?, tide_state)
                 WHERE id = ?
                 """,
                 (
@@ -494,6 +512,8 @@ class Database:
                     track_json_val,
                     heading_val,
                     cog_val,
+                    tide_height_val,
+                    tide_state_val,
                     int(row_id),
                 ),
             )
@@ -1556,6 +1576,8 @@ class Database:
                 moored_duration_seconds,
                 heading,
                 cog,
+                tide_height_m,
+                tide_state,
                 (SELECT COUNT(*) FROM transits t2 WHERE t2.mmsi = transits.mmsi) AS total_transits
             FROM transits
             ORDER BY start_time DESC, id DESC
@@ -1600,6 +1622,8 @@ class Database:
                 moored_duration_seconds,
                 heading,
                 cog,
+                tide_height_m,
+                tide_state,
                 (SELECT COUNT(*) FROM transits t2 WHERE t2.mmsi = transits.mmsi) AS total_transits
             FROM transits
             WHERE mmsi = ?

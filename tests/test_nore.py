@@ -5090,6 +5090,143 @@ class TestMcpAndAgentSupport(unittest.IsolatedAsyncioTestCase):
                         self.assertIsNotNone(mcp_activity["last_unauthorized_at"])
 
 
+class PerShipTideTrackingTests(unittest.IsolatedAsyncioTestCase):
+    """Verify per-transit tide height & rising/falling tracking and disabled-mode gating."""
+
+    async def test_get_tide_at_and_tracker_integration(self) -> None:
+        import os
+        from app.tides import TideManager
+        from app.tracker import TransitTracker
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = os.path.join(tmpdir, "nore_tide_test.db")
+            db = Database(db_path)
+            await db.connect()
+            try:
+                settings = Settings(
+                    home_lat=51.4545,
+                    home_lon=-2.5879,
+                    geofence_radius_km=5.0,
+                    tides_enabled=True,
+                )
+                geofence = Geofence(settings)
+                tide_manager = TideManager()
+
+                # Populate prediction cache with deterministic rising & falling events
+                t0 = datetime(2026, 12, 17, 10, 0, tzinfo=timezone.utc)
+                t1 = datetime(2026, 12, 17, 16, 0, tzinfo=timezone.utc)
+                t2 = datetime(2026, 12, 17, 22, 0, tzinfo=timezone.utc)
+                cache_key = f"{settings.home_lat:.3f}:{settings.home_lon:.3f}:AUTO:auto:CHART_DATUM"
+                tide_manager._prediction_cache[cache_key] = {
+                    "expires_at": float("inf"),
+                    "data": {
+                        "station_id": "test-station",
+                        "station_name": "Test Port",
+                        "source": "harmonic_model",
+                        "events": [
+                            {"type": "L", "dt_utc": t0, "height_m": 1.0},
+                            {"type": "H", "dt_utc": t1, "height_m": 5.0},
+                            {"type": "L", "dt_utc": t2, "height_m": 1.0},
+                        ],
+                        "series": [],
+                    },
+                }
+
+                # Rising mid-tide check
+                rising_info = await tide_manager.get_tide_at(
+                    target_dt=datetime(2026, 12, 17, 13, 0, tzinfo=timezone.utc),
+                    lat=settings.home_lat,
+                    lon=settings.home_lon,
+                    tides_enabled=True,
+                    allow_network=False,
+                )
+                self.assertIsNotNone(rising_info)
+                assert rising_info is not None
+                self.assertAlmostEqual(rising_info["tide_height_m"], 3.0, places=1)
+                self.assertEqual(rising_info["tide_state"], "rising")
+
+                # Falling mid-tide check
+                falling_info = await tide_manager.get_tide_at(
+                    target_dt=datetime(2026, 12, 17, 19, 0, tzinfo=timezone.utc),
+                    lat=settings.home_lat,
+                    lon=settings.home_lon,
+                    tides_enabled=True,
+                    allow_network=False,
+                )
+                self.assertIsNotNone(falling_info)
+                assert falling_info is not None
+                self.assertAlmostEqual(falling_info["tide_height_m"], 3.0, places=1)
+                self.assertEqual(falling_info["tide_state"], "falling")
+
+                # Disabled check
+                disabled_info = await tide_manager.get_tide_at(
+                    target_dt=datetime(2026, 12, 17, 13, 0, tzinfo=timezone.utc),
+                    lat=settings.home_lat,
+                    lon=settings.home_lon,
+                    tides_enabled=False,
+                    allow_network=False,
+                )
+                self.assertIsNone(disabled_info)
+
+                # Tracker integration: tides_enabled=True records tide on flush
+                tracker = TransitTracker(settings, db, geofence, tide_manager=tide_manager)
+                await tracker.process_normalized_message(
+                    {
+                        "mmsi": 235000111,
+                        "vessel_name": "TIDE TESTER",
+                        "vessel_type": "Cargo",
+                        "vessel_class": "Class A",
+                        "latitude": 51.4550,
+                        "longitude": -2.5880,
+                        "sog": 8.0,
+                        "cog": 90.0,
+                        "heading": 90.0,
+                        "nav_status_string": "Under way using engine",
+                        "timestamp": datetime(2026, 12, 17, 13, 0, tzinfo=timezone.utc),
+                    }
+                )
+                session = tracker.active_transits[235000111]
+                await tracker._flush_session(session, reason="timeout")
+
+                recent = await db.get_recent_transits(limit=5)
+                self.assertEqual(len(recent), 1)
+                self.assertAlmostEqual(recent[0]["tide_height_m"], 3.0, places=1)
+                self.assertEqual(recent[0]["tide_state"], "rising")
+
+                latest = await db.get_latest_transit_by_mmsi(235000111)
+                self.assertIsNotNone(latest)
+                assert latest is not None
+                self.assertEqual(latest["tide_state"], "rising")
+
+                # Tracker integration: tides_enabled=False leaves tide fields None
+                settings.tides_enabled = False
+                await tracker.process_normalized_message(
+                    {
+                        "mmsi": 235000222,
+                        "vessel_name": "NO TIDE VESSEL",
+                        "vessel_type": "Tanker",
+                        "vessel_class": "Class A",
+                        "latitude": 51.4550,
+                        "longitude": -2.5880,
+                        "sog": 7.5,
+                        "cog": 180.0,
+                        "heading": 180.0,
+                        "nav_status_string": "Under way using engine",
+                        "timestamp": datetime(2026, 12, 17, 19, 0, tzinfo=timezone.utc),
+                    }
+                )
+                session2 = tracker.active_transits[235000222]
+                await tracker._flush_session(session2, reason="timeout")
+
+                latest2 = await db.get_latest_transit_by_mmsi(235000222)
+                self.assertIsNotNone(latest2)
+                assert latest2 is not None
+                self.assertIsNone(latest2["tide_height_m"])
+                self.assertIsNone(latest2["tide_state"])
+            finally:
+                await db.close()
+
+
 if __name__ == "__main__":
     unittest.main()
 

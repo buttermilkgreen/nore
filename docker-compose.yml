@@ -1,6 +1,6 @@
 services:
   nore:
-    image: ghcr.io/buttermilkgreen/nore:latest
+    image: ${NORE_IMAGE:-ghcr.io/buttermilkgreen/nore:latest}
     container_name: nore
     restart: unless-stopped
     ports:

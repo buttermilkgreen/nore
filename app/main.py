@@ -88,7 +88,13 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
     geofence = Geofence(settings)
     photo_manager = PhotoManager(database, photos_dir=photos_dir)
     tide_manager = TideManager()
-    tracker = TransitTracker(settings, database, geofence, photo_manager=photo_manager)
+    tracker = TransitTracker(
+        settings,
+        database,
+        geofence,
+        photo_manager=photo_manager,
+        tide_manager=tide_manager,
+    )
     ingestor = IngestionManager(settings, tracker)
     mcp_activity = McpActivityTracker()
     mcp_server = create_mcp_server(database.db_path, activity=mcp_activity)

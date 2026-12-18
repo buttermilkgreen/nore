@@ -54,6 +54,8 @@ export interface LeaderboardsGridProps {
   recentTransits?: RecentTransitsResponse | null;
   layout?: DashboardTableConfig[];
   onSelectVessel?: (vessel: LiveVessel) => void;
+  tidesEnabled?: boolean;
+  tideUnit?: string;
 }
 
 export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
@@ -61,6 +63,8 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
   recentTransits,
   layout,
   onSelectVessel,
+  tidesEnabled = true,
+  tideUnit = "m",
 }) => {
   const [activeLayout, setActiveLayout] = useState<DashboardTableConfig[]>(() => {
     return layout || loadInitialDashboardLayout();
@@ -962,7 +966,12 @@ export const LeaderboardsGrid: React.FC<LeaderboardsGridProps> = ({
 
   const renderCardRecentTransits = () => (
     <div key="recent_transits" className="col-span-1 md:col-span-2 xl:col-span-3 w-full min-w-0 max-w-full">
-      <RecentTransitsPanel recentTransits={recentTransits || null} onSelectVessel={onSelectVessel} />
+      <RecentTransitsPanel
+        recentTransits={recentTransits || null}
+        onSelectVessel={onSelectVessel}
+        tidesEnabled={tidesEnabled}
+        tideUnit={tideUnit}
+      />
     </div>
   );
 

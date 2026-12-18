@@ -39,6 +39,7 @@ import {
   hasMooredStatusMismatch,
   isVesselCurrentlyMoored,
   parseHeading,
+  formatTidePassage,
 } from "@/lib/formatters";
 import { apiUrl, adminFetch, resolvePhotoUrl } from "@/lib/api";
 import { cn } from "@/lib/utils";
@@ -50,6 +51,7 @@ interface VesselInspectorDialogProps {
   onOpenChange: (open: boolean) => void;
   className?: string;
   overlayClassName?: string;
+  tideUnit?: string;
 }
 
 export const VesselInspectorDialog: React.FC<VesselInspectorDialogProps> = ({
@@ -58,6 +60,7 @@ export const VesselInspectorDialog: React.FC<VesselInspectorDialogProps> = ({
   onOpenChange,
   className,
   overlayClassName,
+  tideUnit = "m",
 }) => {
   const [activePhotoIdx, setActivePhotoIdx] = useState(0);
   const [failedPhotos, setFailedPhotos] = useState<Record<number, boolean>>({});
@@ -111,6 +114,8 @@ export const VesselInspectorDialog: React.FC<VesselInspectorDialogProps> = ({
         draught: rawVessel.draught ?? enrichedDetails.draught ?? null,
         call_sign: rawVessel.call_sign ?? enrichedDetails.call_sign ?? null,
         destination: rawVessel.destination ?? enrichedDetails.destination ?? null,
+        tide_height_m: rawVessel.tide_height_m ?? enrichedDetails.tide_height_m ?? null,
+        tide_state: rawVessel.tide_state ?? enrichedDetails.tide_state ?? null,
       }
     : rawVessel;
 
@@ -601,6 +606,38 @@ export const VesselInspectorDialog: React.FC<VesselInspectorDialogProps> = ({
                   : "—"}
               </div>
             </div>
+
+            {/* Tide at Passage */}
+            {(() => {
+              const tideInfo = formatTidePassage(
+                vessel.tide_height_m,
+                vessel.tide_state,
+                tideUnit
+              );
+              if (!tideInfo) return null;
+              return (
+                <div className="rounded-lg border border-border bg-muted/40 p-2.5 min-w-0">
+                  <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase text-muted-foreground">
+                    <Waves className="h-3 w-3 text-sky-600 dark:text-sky-400" />
+                    Tide
+                  </div>
+                  <div className="mt-1 font-mono text-sm font-bold text-foreground truncate">
+                    {tideInfo.heightLabel}
+                  </div>
+                  {tideInfo.stateLabel && (
+                    <div
+                      className={`font-mono text-[10px] mt-0.5 truncate ${
+                        tideInfo.stateLabel === "Rising"
+                          ? "text-sky-500 dark:text-sky-400"
+                          : "text-amber-500 dark:text-amber-400"
+                      }`}
+                    >
+                      {tideInfo.arrow} {tideInfo.stateLabel}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
 
             {/* 5. Heading */}
             <div className="rounded-lg border border-border bg-muted/40 p-2.5 min-w-0">

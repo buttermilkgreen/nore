@@ -21,6 +21,7 @@ import { VesselInspectorDialog } from "@/components/dashboard/VesselInspectorDia
 import {
   formatDuration,
   formatShortTime,
+  formatTidePassage,
   formatVesselName,
   formatVesselType,
   parseHeading,
@@ -31,11 +32,15 @@ import type { CompletedTransit, LiveVessel, RecentTransitsResponse } from "@/typ
 interface RecentTransitsPanelProps {
   recentTransits: RecentTransitsResponse | null;
   onSelectVessel?: (vessel: LiveVessel) => void;
+  tidesEnabled?: boolean;
+  tideUnit?: string;
 }
 
 export const RecentTransitsPanel: React.FC<RecentTransitsPanelProps> = ({
   recentTransits,
   onSelectVessel,
+  tidesEnabled = true,
+  tideUnit = "m",
 }) => {
   const [internalSelectedVessel, setInternalSelectedVessel] = useState<LiveVessel | null>(null);
   const [currentPage, setCurrentPage] = useState(1);
@@ -67,6 +72,7 @@ export const RecentTransitsPanel: React.FC<RecentTransitsPanelProps> = ({
       "Distance (km)",
       "Was Moored",
       "Moored Sec",
+      ...(tidesEnabled ? ["Tide Height (m)", "Tide State"] : []),
     ];
     const rows = transits.map((t) => [
       t.id,
@@ -81,6 +87,7 @@ export const RecentTransitsPanel: React.FC<RecentTransitsPanelProps> = ({
       t.min_distance_km ?? "",
       t.was_moored ? 1 : 0,
       t.moored_duration_seconds,
+      ...(tidesEnabled ? [t.tide_height_m ?? "", t.tide_state ?? ""] : []),
     ]);
     const csvContent =
       "data:text/csv;charset=utf-8," +
@@ -129,6 +136,8 @@ export const RecentTransitsPanel: React.FC<RecentTransitsPanelProps> = ({
       draught: t.draught,
       total_transits: t.total_transits || 1,
       is_live: Boolean(t.is_live),
+      tide_height_m: t.tide_height_m ?? null,
+      tide_state: t.tide_state ?? null,
       photo_urls:
         t.photo_urls && t.photo_urls.length > 0
           ? t.photo_urls.map(resolvePhotoUrl)
@@ -200,6 +209,7 @@ export const RecentTransitsPanel: React.FC<RecentTransitsPanelProps> = ({
                       <TableHead>Duration</TableHead>
                       <TableHead>Max SOG</TableHead>
                       <TableHead>Distance</TableHead>
+                      {tidesEnabled && <TableHead>Tide</TableHead>}
                       <TableHead>Moored</TableHead>
                     </TableRow>
                   </TableHeader>
@@ -249,6 +259,36 @@ export const RecentTransitsPanel: React.FC<RecentTransitsPanelProps> = ({
                             ? `${Number(t.min_distance_km).toFixed(2)} km`
                             : "—"}
                         </TableCell>
+                        {tidesEnabled && (
+                          <TableCell className="font-mono text-xs text-muted-foreground whitespace-nowrap">
+                            {(() => {
+                              const tideInfo = formatTidePassage(
+                                t.tide_height_m,
+                                t.tide_state,
+                                tideUnit
+                              );
+                              if (!tideInfo) return "—";
+                              return (
+                                <span className="inline-flex items-center gap-1">
+                                  <span className="text-foreground font-medium">
+                                    {tideInfo.heightLabel}
+                                  </span>
+                                  {tideInfo.stateLabel && (
+                                    <span
+                                      className={
+                                        tideInfo.stateLabel === "Rising"
+                                          ? "text-sky-500 dark:text-sky-400"
+                                          : "text-amber-500 dark:text-amber-400"
+                                      }
+                                    >
+                                      {tideInfo.arrow} {tideInfo.stateLabel}
+                                    </span>
+                                  )}
+                                </span>
+                              );
+                            })()}
+                          </TableCell>
+                        )}
                         <TableCell>
                           {t.was_moored ? (
                             <span className="font-mono text-xs font-medium text-amber-500">
@@ -370,6 +410,39 @@ export const RecentTransitsPanel: React.FC<RecentTransitsPanelProps> = ({
                             : "—"}
                         </div>
                       </div>
+                      {tidesEnabled && (
+                        <div>
+                          <div className="text-[9px] uppercase text-muted-foreground">
+                            Tide
+                          </div>
+                          <div className="font-semibold text-foreground truncate">
+                            {(() => {
+                              const tideInfo = formatTidePassage(
+                                t.tide_height_m,
+                                t.tide_state,
+                                tideUnit
+                              );
+                              if (!tideInfo) return "—";
+                              return (
+                                <span>
+                                  {tideInfo.heightLabel}{" "}
+                                  {tideInfo.stateLabel && (
+                                    <span
+                                      className={
+                                        tideInfo.stateLabel === "Rising"
+                                          ? "text-sky-500 dark:text-sky-400"
+                                          : "text-amber-500 dark:text-amber-400"
+                                      }
+                                    >
+                                      {tideInfo.arrow} {tideInfo.stateLabel}
+                                    </span>
+                                  )}
+                                </span>
+                              );
+                            })()}
+                          </div>
+                        </div>
+                      )}
                     </div>
 
                     <div className="flex items-center justify-between font-mono text-[10px] text-muted-foreground pt-0.5">
@@ -441,6 +514,7 @@ export const RecentTransitsPanel: React.FC<RecentTransitsPanelProps> = ({
         <VesselInspectorDialog
           vessel={internalSelectedVessel}
           open={Boolean(internalSelectedVessel)}
+          tideUnit={tideUnit}
           onOpenChange={(open) => {
             if (!open) setInternalSelectedVessel(null);
           }}

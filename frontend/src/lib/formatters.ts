@@ -760,3 +760,31 @@ export function formatHeading(
   return parsed ? parsed.label : "—";
 }
 
+export function formatTidePassage(
+  heightM?: number | null,
+  state?: string | null,
+  unit: string = "m"
+): { heightLabel: string; stateLabel: string; arrow: string } | null {
+  if (heightM === null || heightM === undefined || Number.isNaN(Number(heightM))) {
+    return null;
+  }
+  const isFeet = unit.toLowerCase() === "ft" || unit.toLowerCase() === "feet";
+  const val = isFeet ? Number(heightM) * 3.28084 : Number(heightM);
+  const unitSuffix = isFeet ? "ft" : "m";
+  const heightLabel = `${val.toFixed(isFeet ? 1 : 2)} ${unitSuffix}`;
+  const normalizedState = (state || "").toLowerCase();
+  const stateLabel =
+    normalizedState === "rising"
+      ? "Rising"
+      : normalizedState === "falling"
+      ? "Falling"
+      : "";
+  const arrow =
+    normalizedState === "rising"
+      ? "↑"
+      : normalizedState === "falling"
+      ? "↓"
+      : "";
+  return { heightLabel, stateLabel, arrow };
+}
+

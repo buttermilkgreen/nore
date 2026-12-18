@@ -462,6 +462,8 @@ export function App() {
               recentTransits={recentTransits}
               layout={dashboardLayout}
               onSelectVessel={handleOpenVessel}
+              tidesEnabled={tides?.enabled !== false}
+              tideUnit={tides?.unit}
             />
           </>
         ) : (
@@ -485,6 +487,7 @@ export function App() {
       <VesselInspectorDialog
         vessel={inspectedVessel}
         open={Boolean(inspectedVessel)}
+        tideUnit={tides?.unit}
         onOpenChange={(open) => {
           if (!open) handleCloseVessel();
         }}

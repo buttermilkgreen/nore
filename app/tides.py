@@ -1265,3 +1265,85 @@ class TideManager:
             "extrema": [e for e in day_extrema if e is not None],
             "curve": curve,
         }
+
+    async def get_tide_at(
+        self,
+        target_dt: datetime,
+        lat: float | None,
+        lon: float | None,
+        tz_name: str = "Europe/London",
+        allow_network: bool = True,
+        tides_enabled: bool = True,
+        provider: str = "AUTO",
+        station_id: str | None = None,
+        station_name: str | None = None,
+        time_offset_min: int = 0,
+        datum: str = "CHART_DATUM",
+        unit: str = "METRES",
+        ukho_api_key: str | None = None,
+        worldtides_api_key: str | None = None,
+    ) -> dict[str, Any] | None:
+        """Return interpolated tide height (m) and rising/falling state at a specific UTC timestamp."""
+        if not tides_enabled or lat is None or lon is None:
+            return None
+
+        if target_dt.tzinfo is None:
+            target_utc = target_dt.replace(tzinfo=timezone.utc)
+        else:
+            target_utc = target_dt.astimezone(timezone.utc)
+
+        # Ensure prediction cache is populated
+        await self.get_tide_data(
+            lat=lat,
+            lon=lon,
+            tz_name=tz_name,
+            allow_network=allow_network,
+            tides_enabled=True,
+            provider=provider,
+            station_id=station_id,
+            station_name=station_name,
+            time_offset_min=time_offset_min,
+            datum=datum,
+            unit=unit,
+            ukho_api_key=ukho_api_key,
+            worldtides_api_key=worldtides_api_key,
+        )
+
+        prov_key = (provider or "AUTO").upper()
+        datum_key = (datum or "CHART_DATUM").upper()
+        clean_sid = (
+            str(station_id).strip()
+            if station_id and str(station_id).strip().lower() not in ("", "none", "null")
+            else None
+        )
+        cache_key = f"{lat:.3f}:{lon:.3f}:{prov_key}:{clean_sid or 'auto'}:{datum_key}"
+        cached = self._prediction_cache.get(cache_key)
+        if not cached or not cached.get("data"):
+            return None
+
+        raw = cached["data"]
+        raw_series: list[dict[str, Any]] = list(raw.get("series") or [])
+        events: list[dict[str, Any]] = list(raw.get("events") or [])
+
+        # Equivalent to shifting series/events forward by time_offset_min
+        eval_utc = target_utc - timedelta(minutes=int(time_offset_min or 0))
+        window_start = eval_utc - timedelta(minutes=5)
+        window_end = eval_utc + timedelta(minutes=5)
+
+        if raw_series and raw_series[0]["dt_utc"] <= window_start and raw_series[-1]["dt_utc"] >= window_end:
+            pts = _resample_series(raw_series, window_start, window_end, step_minutes=5)
+        else:
+            pts = _cosine_interpolate(events, window_start, window_end, step_minutes=5)
+
+        if len(pts) < 3:
+            return None
+
+        prev_h = float(pts[0]["height_m"])
+        curr_h = float(pts[1]["height_m"])
+        next_h = float(pts[2]["height_m"])
+        state = "rising" if next_h >= prev_h else "falling"
+
+        return {
+            "tide_height_m": round(curr_h, 2),
+            "tide_state": state,
+        }
