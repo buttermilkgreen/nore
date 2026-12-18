@@ -11,14 +11,9 @@ RUN npm run build
 # Stage 2: Final Lightweight Python Runtime
 FROM python:3.12-slim
 
-ARG NORE_COMMIT_SHA=""
-ARG NORE_BUILD_CHANNEL=""
-
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
-    NORE_COMMIT_SHA=${NORE_COMMIT_SHA} \
-    NORE_BUILD_CHANNEL=${NORE_BUILD_CHANNEL} \
     DB_PATH=/data/ais_records.db \
     HOST=0.0.0.0 \
     PORT=8000 \
@@ -40,6 +35,13 @@ RUN pip install --upgrade pip \
 COPY --chown=nore:nore app ./app
 COPY --chown=nore:nore CHANGELOG.md ./CHANGELOG.md
 COPY --from=frontend-builder --chown=nore:nore /build/dist ./frontend/dist
+
+# Bake build metadata into a file (not ENV) so container managers like Portainer
+# cannot pin stale commit SHAs or build channels across container updates.
+ARG NORE_COMMIT_SHA=""
+ARG NORE_BUILD_CHANNEL=""
+RUN python -c 'import json, sys; open("/app/build_info.json", "w", encoding="utf-8").write(json.dumps({"commit_sha": sys.argv[1].strip()[:7], "build_channel": sys.argv[2].strip()}))' "${NORE_COMMIT_SHA}" "${NORE_BUILD_CHANNEL}" \
+    && chown nore:nore /app/build_info.json
 
 USER nore
 

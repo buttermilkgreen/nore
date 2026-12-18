@@ -5227,6 +5227,42 @@ class PerShipTideTrackingTests(unittest.IsolatedAsyncioTestCase):
                 await db.close()
 
 
+class BuildMetadataTests(unittest.TestCase):
+    def test_build_info_file_takes_precedence_over_stale_env_vars(self) -> None:
+        from unittest.mock import patch
+        from app.main import _get_build_metadata
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            info_path = Path(tmpdir) / "build_info.json"
+            info_path.write_text(
+                json.dumps({"build_channel": "edge", "commit_sha": "81fa49e9999"}),
+                encoding="utf-8",
+            )
+            with patch.dict(
+                os.environ,
+                {"NORE_BUILD_CHANNEL": "release", "NORE_COMMIT_SHA": "8a623f01111"},
+                clear=False,
+            ):
+                channel, sha = _get_build_metadata(build_info_paths=[info_path])
+                self.assertEqual(channel, "edge")
+                self.assertEqual(sha, "81fa49e")
+
+    def test_build_metadata_falls_back_to_env_when_file_missing(self) -> None:
+        from unittest.mock import patch
+        from app.main import _get_build_metadata
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            missing_path = Path(tmpdir) / "build_info.json"
+            with patch.dict(
+                os.environ,
+                {"NORE_BUILD_CHANNEL": "edge", "NORE_COMMIT_SHA": "abcdef123456"},
+                clear=False,
+            ):
+                channel, sha = _get_build_metadata(build_info_paths=[missing_path])
+                self.assertEqual(channel, "edge")
+                self.assertEqual(sha, "abcdef1")
+
+
 if __name__ == "__main__":
     unittest.main()
 

@@ -58,6 +58,36 @@ TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
 FRONTEND_DIST_DIR = Path(__file__).resolve().parent.parent / "frontend" / "dist"
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 
+
+def _get_build_metadata(build_info_paths: list[Path] | None = None) -> tuple[str, str]:
+    """Return (build_channel, commit_sha) from image-baked build_info.json, falling back to env vars.
+
+    Reading build_info.json first prevents container managers like Portainer (which copy old image
+    ENV variables into container-level overrides on Duplicate/Edit) from pinning stale build metadata.
+    """
+    candidates = build_info_paths or [
+        Path(__file__).resolve().parent.parent / "build_info.json",
+        Path("/app/build_info.json"),
+    ]
+    for path in candidates:
+        if path.is_file():
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    channel = str(data.get("build_channel") or "").strip()
+                    sha = str(data.get("commit_sha") or "").strip()[:7]
+                    if channel or sha:
+                        return channel, sha
+            except Exception:
+                pass
+    build_channel = (
+        os.environ.get("NORE_BUILD_CHANNEL") or os.environ.get("SHIPSY_BUILD_CHANNEL") or ""
+    ).strip()
+    commit_sha = (
+        os.environ.get("NORE_COMMIT_SHA") or os.environ.get("SHIPSY_COMMIT_SHA") or ""
+    ).strip()[:7]
+    return build_channel, commit_sha
+
 # Curated realistic vessel fleet for the Debug Simulator (with varied lengths & IMOs for Daily Report testing)
 _SAMPLE_FLEET: list[dict[str, Any]] = [
     {"mmsi": 235081100, "imo": "9460887", "name": "SEVERN SPIRIT", "shiptype": 60, "type": "Passenger Ship", "length": 213, "width": 30, "draught": 7.2, "callsign": "2HSS4", "dest": "BRISTOL", "sog": 14.2},
@@ -982,12 +1012,7 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
         }
 
     def _build_settings_system_payload() -> dict[str, Any]:
-        commit_sha = (
-            os.environ.get("NORE_COMMIT_SHA") or os.environ.get("SHIPSY_COMMIT_SHA") or ""
-        ).strip()[:7]
-        build_channel = (
-            os.environ.get("NORE_BUILD_CHANNEL") or os.environ.get("SHIPSY_BUILD_CHANNEL") or ""
-        ).strip()
+        build_channel, commit_sha = _get_build_metadata()
         return {
             "version": __version__,
             "build_channel": build_channel,
@@ -1959,16 +1984,13 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
     async def get_health() -> Response:
         """Healthcheck endpoint for Docker and Portainer, verifying SQLite responsiveness."""
         db_ok = await database.ping()
+        build_channel, commit_sha = _get_build_metadata()
         payload = {
             "status": "ok" if db_ok else "degraded",
             "database": "ok" if db_ok else "error",
             "version": __version__,
-            "build_channel": (
-                os.environ.get("NORE_BUILD_CHANNEL") or os.environ.get("SHIPSY_BUILD_CHANNEL") or ""
-            ).strip(),
-            "commit_sha": (
-                os.environ.get("NORE_COMMIT_SHA") or os.environ.get("SHIPSY_COMMIT_SHA") or ""
-            ).strip()[:7],
+            "build_channel": build_channel,
+            "commit_sha": commit_sha,
             "ingestor_status": tracker.ingestor_status,
             "active_vessels": len(tracker.active_transits),
             "total_messages_received": tracker.total_messages_received,

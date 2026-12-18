@@ -30,6 +30,7 @@ reference/
 # Frontend build & dependencies
 frontend/node_modules/
 frontend/dist/
+build_info.json
 
 # macOS
 .DS_Store

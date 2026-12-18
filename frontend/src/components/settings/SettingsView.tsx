@@ -47,6 +47,7 @@ import {
   Copy,
   Eye,
   EyeOff,
+  ExternalLink,
 } from "lucide-react";
 import { ReleaseNotesDialog } from "./ReleaseNotesDialog";
 import { DashboardLayoutSettings } from "./DashboardLayoutSettings";
@@ -3992,11 +3993,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     </div>
                     {settingsData?.system?.build_channel === "edge" &&
                       settingsData?.system?.commit_sha && (
-                        <div className="mt-1 inline-flex items-center gap-1 rounded border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-600 dark:text-amber-400">
+                        <a
+                          href={`https://github.com/buttermilkgreen/nore/commit/${encodeURIComponent(settingsData.system.commit_sha)}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          title="View commit on GitHub"
+                          className="mt-1 inline-flex items-center gap-1 rounded border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-600 dark:text-amber-400 hover:bg-amber-500/20 hover:border-amber-500/50 transition-colors"
+                        >
                           <span>edge</span>
                           <span>·</span>
                           <span>{settingsData.system.commit_sha}</span>
-                        </div>
+                          <ExternalLink className="h-2.5 w-2.5 opacity-75" />
+                        </a>
                       )}
                   </div>
                   <div>
