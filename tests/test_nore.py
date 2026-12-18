@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timedelta, timezone
 import json
+import os
 from pathlib import Path
 import sqlite3
 import tempfile
@@ -5229,7 +5230,6 @@ class PerShipTideTrackingTests(unittest.IsolatedAsyncioTestCase):
 
 class BuildMetadataTests(unittest.TestCase):
     def test_build_info_file_takes_precedence_over_stale_env_vars(self) -> None:
-        from unittest.mock import patch
         from app.main import _get_build_metadata
 
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -5248,7 +5248,6 @@ class BuildMetadataTests(unittest.TestCase):
                 self.assertEqual(sha, "81fa49e")
 
     def test_build_metadata_falls_back_to_env_when_file_missing(self) -> None:
-        from unittest.mock import patch
         from app.main import _get_build_metadata
 
         with tempfile.TemporaryDirectory() as tmpdir:
