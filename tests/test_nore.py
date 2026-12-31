@@ -5357,7 +5357,7 @@ class GeminiVesselInsightsTests(unittest.IsolatedAsyncioTestCase):
                         "no_info": False,
                         "sources": [{"title": "Fleet", "url": "https://example.com/arco-dart"}],
                     },
-                    model="gemini-2.5-flash",
+                    model="gemini-3.5-flash-lite",
                 )
                 self.assertEqual(saved["mmsi"], 235002690)
                 loaded = await db.get_vessel_insight(235002690)
@@ -5369,7 +5369,7 @@ class GeminiVesselInsightsTests(unittest.IsolatedAsyncioTestCase):
                 await db.record_insight_usage(
                     mmsi=235002690,
                     event_type="api_call",
-                    model="gemini-2.5-flash",
+                    model="gemini-3.5-flash-lite",
                     prompt_tokens=200,
                     output_tokens=100,
                     total_tokens=300,
@@ -5378,7 +5378,7 @@ class GeminiVesselInsightsTests(unittest.IsolatedAsyncioTestCase):
                 await db.record_insight_usage(
                     mmsi=235002690,
                     event_type="cache_hit",
-                    model="gemini-2.5-flash",
+                    model="gemini-3.5-flash-lite",
                 )
                 stats = await db.get_insight_usage_stats()
                 self.assertEqual(stats["cached_vessels"], 1)
@@ -5452,7 +5452,7 @@ class GeminiVesselInsightsTests(unittest.IsolatedAsyncioTestCase):
                         json={
                             "gemini_insights_enabled": True,
                             "gemini_api_key": "AIzaSyTestKey123456",
-                            "gemini_model": "gemini-2.5-flash",
+                            "gemini_model": "gemini-3.5-flash-lite",
                         },
                     )
                     self.assertEqual(save_res.status_code, 200)
@@ -5470,7 +5470,7 @@ class GeminiVesselInsightsTests(unittest.IsolatedAsyncioTestCase):
                     # 4. Mock Gemini call and trigger on-demand POST
                     call_count = 0
 
-                    async def _fake_fetch(vessel, api_key, model="gemini-2.5-flash"):
+                    async def _fake_fetch(vessel, api_key, model="gemini-3.5-flash-lite"):
                         nonlocal call_count
                         call_count += 1
                         return {

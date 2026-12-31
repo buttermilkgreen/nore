@@ -19,11 +19,15 @@ from .ais_constants import get_flag_for_mmsi
 
 _LOGGER = logging.getLogger("nore.insights")
 
-DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 ALLOWED_GEMINI_MODELS = (
-    "gemini-2.5-flash",
-    "gemini-2.5-flash-lite",
+    "gemini-3.5-flash-lite",
+    "gemini-3.8-flash",
 )
+_DEPRECATED_MODEL_MAP: dict[str, str] = {
+    "gemini-2.5-flash": "gemini-3.5-flash-lite",
+    "gemini-2.5-flash-lite": "gemini-3.5-flash-lite",
+}
 
 _GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
 
@@ -232,9 +236,19 @@ def _sanitize_model_name(model: str | None) -> str:
     raw = str(model or DEFAULT_GEMINI_MODEL).strip()
     if raw.startswith("models/"):
         raw = raw[len("models/"):]
+    if raw in _DEPRECATED_MODEL_MAP:
+        raw = _DEPRECATED_MODEL_MAP[raw]
     if not raw or not re.match(r"^[a-zA-Z0-9._-]+$", raw):
         return DEFAULT_GEMINI_MODEL
     return raw
+
+
+def _thinking_config_for_model(model: str) -> dict[str, Any]:
+    """Return the lowest-cost valid thinkingConfig for a Gemini 3.x model."""
+    lower = model.lower()
+    if "flash-lite" in lower:
+        return {"thinkingLevel": "minimal"}
+    return {"thinkingLevel": "low"}
 
 
 def _http_error_to_insight_error(err: urllib.error.HTTPError) -> InsightError:
@@ -299,7 +313,7 @@ class InsightManager:
             "generationConfig": {
                 "temperature": 0.2,
                 "maxOutputTokens": 550,
-                "thinkingConfig": {"thinkingBudget": 0},
+                "thinkingConfig": _thinking_config_for_model(safe_model),
             },
         }
 

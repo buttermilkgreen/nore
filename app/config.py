@@ -379,7 +379,9 @@ class _SettingsMixin:
                 val = str(v).strip() if v is not None and str(v).strip() not in ("", "none", "null") else None
                 setattr(self, k_lower, val)
             elif k_lower == "gemini_model":
-                val = str(v or "gemini-2.5-flash").strip() or "gemini-2.5-flash"
+                val = str(v or "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
+                if val in ("gemini-2.5-flash", "gemini-2.5-flash-lite"):
+                    val = "gemini-3.5-flash-lite"
                 setattr(self, k_lower, val)
             elif k_lower == "nore_mcp_api_key":
                 val = str(v).strip() if v is not None and str(v).strip() not in ("", "none", "null") else None
@@ -554,7 +556,7 @@ if _HAS_PYDANTIC_SETTINGS:
         worldtides_api_key: str | None = Field(default=None, validation_alias="WORLDTIDES_API_KEY")
         gemini_insights_enabled: bool = Field(default=True, validation_alias="GEMINI_INSIGHTS_ENABLED")
         gemini_api_key: str | None = Field(default=None, validation_alias="GEMINI_API_KEY")
-        gemini_model: str = Field(default="gemini-2.5-flash", validation_alias="GEMINI_MODEL")
+        gemini_model: str = Field(default="gemini-3.5-flash-lite", validation_alias="GEMINI_MODEL")
 
         db_path: str = Field(default="/data/ais_records.db", validation_alias="DB_PATH")
         host: str = Field(default="0.0.0.0", validation_alias="HOST")
@@ -706,7 +708,7 @@ else:
             )
             raw_gemini_key = _get("gemini_api_key", "GEMINI_API_KEY", None)
             self.gemini_api_key = str(raw_gemini_key).strip() or None if raw_gemini_key else None
-            self.gemini_model = str(_get("gemini_model", "GEMINI_MODEL", "gemini-2.5-flash") or "gemini-2.5-flash").strip()
+            self.gemini_model = str(_get("gemini_model", "GEMINI_MODEL", "gemini-3.5-flash-lite") or "gemini-3.5-flash-lite").strip()
             self.db_path = str(_get("db_path", "DB_PATH", "/data/ais_records.db"))
             self.host = str(_get("host", "HOST", "0.0.0.0"))
             self.port = int(_get("port", "PORT", 8000))

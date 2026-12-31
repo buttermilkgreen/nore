@@ -1315,7 +1315,7 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
         raw_key = str(payload.get("gemini_api_key") or "").strip()
         if not raw_key or raw_key == _MASKED_SECRET:
             raw_key = (settings.gemini_api_key or "").strip()
-        model = str(payload.get("gemini_model") or settings.gemini_model or "gemini-2.5-flash").strip()
+        model = str(payload.get("gemini_model") or settings.gemini_model or "gemini-3.5-flash-lite").strip()
         try:
             result = await insight_manager.test_api_key(raw_key, model=model)
             return {
@@ -1419,48 +1419,6 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
             "gemini_usage": await database.get_insight_usage_stats(),
         }
 
-    @app.post("/api/settings/test-gemini", dependencies=[Depends(_require_admin)])
-    async def test_gemini_api_key_endpoint(request: Request) -> dict[str, Any]:
-        """Validate a Gemini API key against the free model metadata endpoint (0 tokens)."""
-        try:
-            payload = await request.json()
-        except Exception:  # noqa: BLE001
-            payload = {}
-        raw_key = str(payload.get("gemini_api_key") or "").strip()
-        if not raw_key or raw_key == _MASKED_SECRET:
-            raw_key = (settings.gemini_api_key or "").strip()
-        model = str(payload.get("gemini_model") or settings.gemini_model or "gemini-2.5-flash").strip()
-        try:
-            result = await insight_manager.test_api_key(raw_key, model=model)
-            return {
-                "status": "ok",
-                "message": f"Connected to Gemini ({result.get('display_name') or model}).",
-                **result,
-            }
-        except InsightError as err:
-            raise HTTPException(status_code=err.status_code, detail=err.message) from err
-
-    @app.delete("/api/insights/purge", dependencies=[Depends(_require_admin)])
-    async def purge_vessel_insights_api() -> dict[str, Any]:
-        """Clear all cached Gemini vessel insights from SQLite."""
-        deleted = await database.purge_vessel_insights()
-        return {
-            "status": "ok",
-            "deleted": deleted,
-            "message": f"Cleared {deleted} cached vessel insight(s).",
-            "gemini_usage": await database.get_insight_usage_stats(),
-        }
-
-    @app.post("/api/insights/usage/reset", dependencies=[Depends(_require_admin)])
-    async def reset_insight_usage_api() -> dict[str, Any]:
-        """Reset Gemini insight usage counters while keeping cached vessel insights."""
-        await database.reset_insight_usage_stats()
-        return {
-            "status": "ok",
-            "message": "Reset Gemini usage counters.",
-            "gemini_usage": await database.get_insight_usage_stats(),
-        }
-
     async def _perform_system_purge() -> dict[str, Any]:
         """Purge all active ship sessions, database transit records, and cached photos."""
         await tracker.purge_all_memory()
@@ -1488,48 +1446,6 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
             "config": _build_settings_config_payload(),
             "system": _build_settings_system_payload(),
             "photo_library": await photo_manager.get_library_stats_async(),
-            "gemini_usage": await database.get_insight_usage_stats(),
-        }
-
-    @app.post("/api/settings/test-gemini", dependencies=[Depends(_require_admin)])
-    async def test_gemini_api_key_endpoint(request: Request) -> dict[str, Any]:
-        """Validate a Gemini API key against the free model metadata endpoint (0 tokens)."""
-        try:
-            payload = await request.json()
-        except Exception:  # noqa: BLE001
-            payload = {}
-        raw_key = str(payload.get("gemini_api_key") or "").strip()
-        if not raw_key or raw_key == _MASKED_SECRET:
-            raw_key = (settings.gemini_api_key or "").strip()
-        model = str(payload.get("gemini_model") or settings.gemini_model or "gemini-2.5-flash").strip()
-        try:
-            result = await insight_manager.test_api_key(raw_key, model=model)
-            return {
-                "status": "ok",
-                "message": f"Connected to Gemini ({result.get('display_name') or model}).",
-                **result,
-            }
-        except InsightError as err:
-            raise HTTPException(status_code=err.status_code, detail=err.message) from err
-
-    @app.delete("/api/insights/purge", dependencies=[Depends(_require_admin)])
-    async def purge_vessel_insights_api() -> dict[str, Any]:
-        """Clear all cached Gemini vessel insights from SQLite."""
-        deleted = await database.purge_vessel_insights()
-        return {
-            "status": "ok",
-            "deleted": deleted,
-            "message": f"Cleared {deleted} cached vessel insight(s).",
-            "gemini_usage": await database.get_insight_usage_stats(),
-        }
-
-    @app.post("/api/insights/usage/reset", dependencies=[Depends(_require_admin)])
-    async def reset_insight_usage_api() -> dict[str, Any]:
-        """Reset Gemini insight usage counters while keeping cached vessel insights."""
-        await database.reset_insight_usage_stats()
-        return {
-            "status": "ok",
-            "message": "Reset Gemini usage counters.",
             "gemini_usage": await database.get_insight_usage_stats(),
         }
 

@@ -256,7 +256,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [geminiInsightsEnabled, setGeminiInsightsEnabled] = useState(true);
   const [geminiApiKey, setGeminiApiKey] = useState("");
   const [hasGeminiApiKey, setHasGeminiApiKey] = useState(false);
-  const [geminiModel, setGeminiModel] = useState("gemini-2.5-flash");
+  const [geminiModel, setGeminiModel] = useState("gemini-3.5-flash-lite");
   const [showGeminiKey, setShowGeminiKey] = useState(false);
   const [testingGeminiKey, setTestingGeminiKey] = useState(false);
   const [geminiTestResult, setGeminiTestResult] = useState<{
@@ -3161,11 +3161,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       <SelectValue placeholder="Select model" />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="gemini-2.5-flash">
-                        gemini-2.5-flash (Recommended)
+                      <SelectItem value="gemini-3.5-flash-lite">
+                        gemini-3.5-flash-lite (Recommended — Fast &amp; Low Cost)
                       </SelectItem>
-                      <SelectItem value="gemini-2.5-flash-lite">
-                        gemini-2.5-flash-lite (Lighter / Lower Cost)
+                      <SelectItem value="gemini-3.8-flash">
+                        gemini-3.8-flash (Higher Detail)
                       </SelectItem>
                     </SelectContent>
                   </Select>
