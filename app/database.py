@@ -91,6 +91,30 @@ CREATE TABLE IF NOT EXISTS vessel_photos (
     created_at TEXT NOT NULL,
     PRIMARY KEY (mmsi, photo_index)
 );
+
+CREATE TABLE IF NOT EXISTS vessel_insights (
+    mmsi INTEGER PRIMARY KEY,
+    vessel_name TEXT,
+    imo_number TEXT,
+    insights_json TEXT NOT NULL,
+    model TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS vessel_insight_usage (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    timestamp TEXT NOT NULL,
+    mmsi INTEGER NOT NULL,
+    event_type TEXT NOT NULL,
+    model TEXT,
+    prompt_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    total_tokens INTEGER NOT NULL DEFAULT 0,
+    grounded INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_vessel_insight_usage_ts ON vessel_insight_usage(timestamp);
 """
 
 
@@ -2872,5 +2896,196 @@ class Database:
                 raise
             await self.connect()
         _LOGGER.info("💾 Restored SQLite database from backup (%s).", target)
+
+    # ------------------------------------------------------------------
+    # Gemini Vessel Insights Cache & Usage Tracking
+    # ------------------------------------------------------------------
+
+    async def get_vessel_insight(self, mmsi: int) -> dict[str, Any] | None:
+        """Fetch a cached Gemini insight record for an MMSI, if present."""
+        cursor = await self.conn.execute(
+            """
+            SELECT mmsi, vessel_name, imo_number, insights_json, model, created_at, updated_at
+            FROM vessel_insights
+            WHERE mmsi = ?;
+            """,
+            (int(mmsi),),
+        )
+        row = await cursor.fetchone()
+        if not row:
+            return None
+        try:
+            payload = json.loads(row["insights_json"])
+        except (TypeError, ValueError):
+            payload = {}
+        return {
+            "mmsi": int(row["mmsi"]),
+            "vessel_name": row["vessel_name"],
+            "imo_number": row["imo_number"],
+            "bullets": payload.get("bullets") or [],
+            "no_info": bool(payload.get("no_info", False)),
+            "sources": payload.get("sources") or [],
+            "model": row["model"],
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+
+    async def save_vessel_insight(
+        self,
+        mmsi: int,
+        vessel_name: str | None,
+        imo_number: str | None,
+        insights: dict[str, Any],
+        model: str,
+    ) -> dict[str, Any]:
+        """Insert or update a cached Gemini insight record for an MMSI."""
+        now_iso = datetime.now(timezone.utc).isoformat()
+        stored_payload = {
+            "bullets": insights.get("bullets") or [],
+            "no_info": bool(insights.get("no_info", False)),
+            "sources": insights.get("sources") or [],
+        }
+        insights_json = json.dumps(stored_payload, ensure_ascii=False)
+        async with self._write_lock:
+            await self.conn.execute(
+                """
+                INSERT INTO vessel_insights (mmsi, vessel_name, imo_number, insights_json, model, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(mmsi) DO UPDATE SET
+                    vessel_name = excluded.vessel_name,
+                    imo_number = excluded.imo_number,
+                    insights_json = excluded.insights_json,
+                    model = excluded.model,
+                    updated_at = excluded.updated_at;
+                """,
+                (int(mmsi), vessel_name, imo_number, insights_json, model, now_iso, now_iso),
+            )
+            await self.conn.commit()
+        return {
+            "mmsi": int(mmsi),
+            "vessel_name": vessel_name,
+            "imo_number": imo_number,
+            "bullets": stored_payload["bullets"],
+            "no_info": stored_payload["no_info"],
+            "sources": stored_payload["sources"],
+            "model": model,
+            "created_at": now_iso,
+            "updated_at": now_iso,
+        }
+
+    async def delete_vessel_insight(self, mmsi: int) -> bool:
+        """Delete cached Gemini insight for a single MMSI."""
+        async with self._write_lock:
+            cursor = await self.conn.execute(
+                "DELETE FROM vessel_insights WHERE mmsi = ?;",
+                (int(mmsi),),
+            )
+            await self.conn.commit()
+            return bool(getattr(cursor, "rowcount", 0))
+
+    async def purge_vessel_insights(self) -> int:
+        """Delete all cached Gemini vessel insights."""
+        async with self._write_lock:
+            count_cur = await self.conn.execute("SELECT COUNT(*) FROM vessel_insights;")
+            row = await count_cur.fetchone()
+            deleted = int(row[0]) if row else 0
+            await self.conn.execute("DELETE FROM vessel_insights;")
+            await self.conn.commit()
+        return deleted
+
+    async def record_insight_usage(
+        self,
+        mmsi: int,
+        event_type: str,
+        model: str | None = None,
+        prompt_tokens: int = 0,
+        output_tokens: int = 0,
+        total_tokens: int = 0,
+        grounded: bool = False,
+    ) -> None:
+        """Log a Gemini insight API call or cache hit for usage tracking."""
+        now_iso = datetime.now(timezone.utc).isoformat()
+        async with self._write_lock:
+            await self.conn.execute(
+                """
+                INSERT INTO vessel_insight_usage (
+                    timestamp, mmsi, event_type, model,
+                    prompt_tokens, output_tokens, total_tokens, grounded
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+                """,
+                (
+                    now_iso,
+                    int(mmsi),
+                    str(event_type),
+                    model,
+                    max(0, int(prompt_tokens or 0)),
+                    max(0, int(output_tokens or 0)),
+                    max(0, int(total_tokens or 0)),
+                    1 if grounded else 0,
+                ),
+            )
+            await self.conn.commit()
+
+    async def get_insight_usage_stats(self) -> dict[str, Any]:
+        """Return aggregated Gemini insight lookup, cache hit, and token usage statistics."""
+        now_utc = datetime.now(timezone.utc)
+        today_start = now_utc.replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
+        thirty_days_ago = (now_utc - timedelta(days=30)).isoformat()
+
+        cached_cur = await self.conn.execute("SELECT COUNT(*) FROM vessel_insights;")
+        cached_row = await cached_cur.fetchone()
+        cached_vessels = int(cached_row[0]) if cached_row else 0
+
+        cur = await self.conn.execute(
+            """
+            SELECT
+                SUM(CASE WHEN event_type = 'api_call' AND timestamp >= ? THEN 1 ELSE 0 END) AS lookups_today,
+                SUM(CASE WHEN event_type = 'api_call' AND timestamp >= ? THEN 1 ELSE 0 END) AS lookups_30d,
+                SUM(CASE WHEN event_type = 'api_call' THEN 1 ELSE 0 END) AS lookups_total,
+                SUM(CASE WHEN event_type = 'cache_hit' THEN 1 ELSE 0 END) AS cache_hits_total,
+                SUM(CASE WHEN event_type = 'api_call' THEN prompt_tokens ELSE 0 END) AS prompt_tokens_total,
+                SUM(CASE WHEN event_type = 'api_call' THEN output_tokens ELSE 0 END) AS output_tokens_total,
+                SUM(CASE WHEN event_type = 'api_call' THEN total_tokens ELSE 0 END) AS total_tokens_total,
+                SUM(CASE WHEN event_type = 'api_call' AND grounded = 1 THEN 1 ELSE 0 END) AS grounded_calls_total
+            FROM vessel_insight_usage;
+            """,
+            (today_start, thirty_days_ago),
+        )
+        row = await cur.fetchone()
+
+        lookups_today = int((row["lookups_today"] if row else 0) or 0)
+        lookups_30d = int((row["lookups_30d"] if row else 0) or 0)
+        lookups_total = int((row["lookups_total"] if row else 0) or 0)
+        cache_hits_total = int((row["cache_hits_total"] if row else 0) or 0)
+        prompt_tokens_total = int((row["prompt_tokens_total"] if row else 0) or 0)
+        output_tokens_total = int((row["output_tokens_total"] if row else 0) or 0)
+        total_tokens_total = int((row["total_tokens_total"] if row else 0) or 0)
+        grounded_calls_total = int((row["grounded_calls_total"] if row else 0) or 0)
+
+        # Ballpark paid-tier token cost estimate using Gemini 2.5 Flash standard rates
+        # ($0.30 / 1M input tokens, $2.50 / 1M output tokens). Free tier is $0.
+        est_token_cost = (prompt_tokens_total / 1_000_000.0) * 0.30 + (
+            output_tokens_total / 1_000_000.0
+        ) * 2.50
+
+        return {
+            "cached_vessels": cached_vessels,
+            "lookups_today": lookups_today,
+            "lookups_30d": lookups_30d,
+            "lookups_total": lookups_total,
+            "cache_hits_total": cache_hits_total,
+            "prompt_tokens_total": prompt_tokens_total,
+            "output_tokens_total": output_tokens_total,
+            "total_tokens_total": total_tokens_total,
+            "grounded_calls_total": grounded_calls_total,
+            "estimated_cost_usd": round(est_token_cost, 4),
+        }
+
+    async def reset_insight_usage_stats(self) -> None:
+        """Clear Gemini insight usage telemetry counters (preserves cached insights)."""
+        async with self._write_lock:
+            await self.conn.execute("DELETE FROM vessel_insight_usage;")
+            await self.conn.commit()
+
 
 

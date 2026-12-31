@@ -748,9 +748,15 @@ export interface SettingsResponse {
     has_ukho_api_key?: boolean;
     worldtides_api_key?: string | null;
     has_worldtides_api_key?: boolean;
+    gemini_insights_enabled?: boolean;
+    gemini_api_key?: string | null;
+    has_gemini_api_key?: boolean;
+    gemini_model?: string;
+    gemini_insights_available?: boolean;
     nore_mcp_api_key?: string | null;
     has_nore_mcp_api_key?: boolean;
   };
+  gemini_usage?: GeminiUsageStats;
   system: {
     version: string;
     build_channel?: string;
@@ -793,6 +799,10 @@ export interface SettingsResponse {
     tide_unit?: string;
     has_ukho_api_key?: boolean;
     has_worldtides_api_key?: boolean;
+    gemini_insights_enabled?: boolean;
+    has_gemini_api_key?: boolean;
+    gemini_model?: string;
+    gemini_insights_available?: boolean;
     has_nore_mcp_api_key?: boolean;
     mcp_activity?: {
       request_count: number;
@@ -803,6 +813,47 @@ export interface SettingsResponse {
       last_tool: string | null;
     };
   };
+}
+
+export interface GeminiUsageStats {
+  cached_vessels: number;
+  lookups_today: number;
+  lookups_30d: number;
+  lookups_total: number;
+  cache_hits_total: number;
+  prompt_tokens_total: number;
+  output_tokens_total: number;
+  total_tokens_total: number;
+  grounded_calls_total: number;
+  estimated_cost_usd: number;
+}
+
+export interface VesselInsightBullet {
+  title: string;
+  detail: string;
+}
+
+export interface VesselInsightSource {
+  title: string;
+  url: string;
+}
+
+export interface VesselInsight {
+  mmsi: number;
+  vessel_name?: string | null;
+  imo_number?: string | null;
+  bullets: VesselInsightBullet[];
+  no_info: boolean;
+  sources: VesselInsightSource[];
+  model: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface VesselInsightResponse {
+  available: boolean;
+  cached: boolean;
+  insight: VesselInsight | null;
 }
 
 export type WsConnectionStatus = "connecting" | "connected" | "reconnecting" | "disconnected";

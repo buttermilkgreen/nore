@@ -42,6 +42,7 @@ from .ingestor import (
     test_mqtt_connection,
 )
 from .photos import PhotoManager
+from .insights import InsightError, InsightManager
 from .mcp_server import (
     McpActivityTracker,
     create_mcp_http_app,
@@ -118,6 +119,7 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
     geofence = Geofence(settings)
     photo_manager = PhotoManager(database, photos_dir=photos_dir)
     tide_manager = TideManager()
+    insight_manager = InsightManager()
     tracker = TransitTracker(
         settings,
         database,
@@ -211,6 +213,7 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
     app.state.geofence = geofence
     app.state.photos = photo_manager
     app.state.tides = tide_manager
+    app.state.insights = insight_manager
     app.state.tracker = tracker
     app.state.ingestor = ingestor
 
@@ -718,6 +721,87 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
             "photo_urls": photo_manager.get_photo_urls(int(mmsi)),
         }
 
+    @app.get("/api/vessels/{mmsi}/insights")
+    async def get_vessel_insights_cached(mmsi: int) -> dict[str, Any]:
+        """Check whether Gemini insights are available and return any cached insight (never calls Gemini)."""
+        available = bool(settings.gemini_insights_enabled and settings.gemini_api_key)
+        if not available:
+            return {"available": False, "cached": False, "insight": None}
+        cached = await database.get_vessel_insight(mmsi)
+        return {
+            "available": True,
+            "cached": cached is not None,
+            "insight": cached,
+        }
+
+    @app.post("/api/vessels/{mmsi}/insights")
+    async def fetch_or_refresh_vessel_insights(
+        mmsi: int,
+        request: Request,
+        force: bool = Query(default=False),
+    ) -> dict[str, Any]:
+        """Return cached vessel insight (recording a cache hit) or fetch on-demand from Gemini."""
+        if not settings.gemini_insights_enabled or not settings.gemini_api_key:
+            raise HTTPException(
+                status_code=400,
+                detail="Gemini vessel insights are disabled or no API key is configured.",
+            )
+
+        if not force:
+            cached = await database.get_vessel_insight(mmsi)
+            if cached is not None:
+                await database.record_insight_usage(
+                    mmsi=mmsi,
+                    event_type="cache_hit",
+                    model=cached.get("model"),
+                )
+                return {"available": True, "cached": True, "insight": cached}
+
+        if settings.admin_token and not _is_admin_authenticated(request):
+            raise HTTPException(
+                status_code=401,
+                detail="Admin authentication required to generate new vessel insights.",
+            )
+
+        vessel_info: dict[str, Any] | None = None
+        if mmsi in tracker.active_transits:
+            vessel_info = tracker.active_transits[mmsi].to_live_dict()
+        else:
+            transit = await database.get_latest_transit_by_mmsi(mmsi)
+            if transit is not None:
+                vessel_info = transit
+
+        if vessel_info is None:
+            raise HTTPException(status_code=404, detail=f"Vessel with MMSI {mmsi} not found")
+
+        try:
+            result = await insight_manager.fetch_vessel_insight(
+                vessel=vessel_info,
+                api_key=settings.gemini_api_key,
+                model=settings.gemini_model,
+            )
+        except InsightError as err:
+            raise HTTPException(status_code=err.status_code, detail=err.message) from err
+
+        saved = await database.save_vessel_insight(
+            mmsi=mmsi,
+            vessel_name=vessel_info.get("vessel_name"),
+            imo_number=vessel_info.get("imo_number"),
+            insights=result,
+            model=result.get("model") or settings.gemini_model,
+        )
+        usage = result.get("usage") or {}
+        await database.record_insight_usage(
+            mmsi=mmsi,
+            event_type="api_call",
+            model=result.get("model") or settings.gemini_model,
+            prompt_tokens=int(usage.get("prompt_tokens") or 0),
+            output_tokens=int(usage.get("output_tokens") or 0),
+            total_tokens=int(usage.get("total_tokens") or 0),
+            grounded=bool(usage.get("grounded", False)),
+        )
+        return {"available": True, "cached": False, "insight": saved}
+
     async def _lookup_vessel_meta(mmsi: int) -> dict[str, Any]:
         """Look up metadata for an MMSI from active sessions or SQLite history."""
         if mmsi in tracker.active_transits:
@@ -928,6 +1012,9 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
         "tide_unit",
         "ukho_api_key",
         "worldtides_api_key",
+        "gemini_insights_enabled",
+        "gemini_api_key",
+        "gemini_model",
         "nore_mcp_api_key",
     }
 
@@ -947,7 +1034,7 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
     }
 
     _MASKED_SECRET = "••••••••"
-    _SECRET_SYS_KEYS = ("mqtt_password", "ukho_api_key", "worldtides_api_key", "nore_mcp_api_key")
+    _SECRET_SYS_KEYS = ("mqtt_password", "ukho_api_key", "worldtides_api_key", "gemini_api_key", "nore_mcp_api_key")
 
     def _mask_secret(value: str | None) -> str:
         return _MASKED_SECRET if value else ""
@@ -1007,6 +1094,11 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
             "has_ukho_api_key": bool(settings.ukho_api_key),
             "worldtides_api_key": _mask_secret(settings.worldtides_api_key),
             "has_worldtides_api_key": bool(settings.worldtides_api_key),
+            "gemini_insights_enabled": settings.gemini_insights_enabled,
+            "gemini_api_key": _mask_secret(settings.gemini_api_key),
+            "has_gemini_api_key": bool(settings.gemini_api_key),
+            "gemini_model": settings.gemini_model,
+            "gemini_insights_available": bool(settings.gemini_insights_enabled and settings.gemini_api_key),
             "nore_mcp_api_key": _mask_secret(settings.nore_mcp_api_key),
             "has_nore_mcp_api_key": bool(settings.nore_mcp_api_key),
         }
@@ -1056,6 +1148,10 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
             "tide_unit": settings.tide_unit,
             "has_ukho_api_key": bool(settings.ukho_api_key),
             "has_worldtides_api_key": bool(settings.worldtides_api_key),
+            "gemini_insights_enabled": settings.gemini_insights_enabled,
+            "has_gemini_api_key": bool(settings.gemini_api_key),
+            "gemini_model": settings.gemini_model,
+            "gemini_insights_available": bool(settings.gemini_insights_enabled and settings.gemini_api_key),
             "has_nore_mcp_api_key": bool(settings.nore_mcp_api_key),
             "mcp_activity": mcp_activity.snapshot(),
         }
@@ -1079,6 +1175,7 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
                 "timezone": settings.timezone,
                 "enable_debug": settings.enable_debug,
                 "enable_wrapped": settings.enable_wrapped,
+                "gemini_insights_available": bool(settings.gemini_insights_enabled and settings.gemini_api_key),
             },
         }
 
@@ -1094,6 +1191,7 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
             "overridden_keys": overridden_keys,
             "photo_library": await photo_manager.get_library_stats_async(),
             "database": await database.get_database_stats(),
+            "gemini_usage": await database.get_insight_usage_stats(),
             "config": _build_settings_config_payload(),
             "system": _build_settings_system_payload(),
         }
@@ -1204,6 +1302,49 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
             "config": _build_settings_config_payload(),
             "system": _build_settings_system_payload(),
             "photo_library": await photo_manager.get_library_stats_async(),
+            "gemini_usage": await database.get_insight_usage_stats(),
+        }
+
+    @app.post("/api/settings/test-gemini", dependencies=[Depends(_require_admin)])
+    async def test_gemini_api_key_endpoint(request: Request) -> dict[str, Any]:
+        """Validate a Gemini API key against the free model metadata endpoint (0 tokens)."""
+        try:
+            payload = await request.json()
+        except Exception:  # noqa: BLE001
+            payload = {}
+        raw_key = str(payload.get("gemini_api_key") or "").strip()
+        if not raw_key or raw_key == _MASKED_SECRET:
+            raw_key = (settings.gemini_api_key or "").strip()
+        model = str(payload.get("gemini_model") or settings.gemini_model or "gemini-2.5-flash").strip()
+        try:
+            result = await insight_manager.test_api_key(raw_key, model=model)
+            return {
+                "status": "ok",
+                "message": f"Connected to Gemini ({result.get('display_name') or model}).",
+                **result,
+            }
+        except InsightError as err:
+            raise HTTPException(status_code=err.status_code, detail=err.message) from err
+
+    @app.delete("/api/insights/purge", dependencies=[Depends(_require_admin)])
+    async def purge_vessel_insights_api() -> dict[str, Any]:
+        """Clear all cached Gemini vessel insights from SQLite."""
+        deleted = await database.purge_vessel_insights()
+        return {
+            "status": "ok",
+            "deleted": deleted,
+            "message": f"Cleared {deleted} cached vessel insight(s).",
+            "gemini_usage": await database.get_insight_usage_stats(),
+        }
+
+    @app.post("/api/insights/usage/reset", dependencies=[Depends(_require_admin)])
+    async def reset_insight_usage_api() -> dict[str, Any]:
+        """Reset Gemini insight usage counters while keeping cached vessel insights."""
+        await database.reset_insight_usage_stats()
+        return {
+            "status": "ok",
+            "message": "Reset Gemini usage counters.",
+            "gemini_usage": await database.get_insight_usage_stats(),
         }
 
     async def _apply_settings_reset_live(fresh_install: bool = False) -> None:
@@ -1275,6 +1416,49 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
             "config": _build_settings_config_payload(),
             "system": _build_settings_system_payload(),
             "photo_library": await photo_manager.get_library_stats_async(),
+            "gemini_usage": await database.get_insight_usage_stats(),
+        }
+
+    @app.post("/api/settings/test-gemini", dependencies=[Depends(_require_admin)])
+    async def test_gemini_api_key_endpoint(request: Request) -> dict[str, Any]:
+        """Validate a Gemini API key against the free model metadata endpoint (0 tokens)."""
+        try:
+            payload = await request.json()
+        except Exception:  # noqa: BLE001
+            payload = {}
+        raw_key = str(payload.get("gemini_api_key") or "").strip()
+        if not raw_key or raw_key == _MASKED_SECRET:
+            raw_key = (settings.gemini_api_key or "").strip()
+        model = str(payload.get("gemini_model") or settings.gemini_model or "gemini-2.5-flash").strip()
+        try:
+            result = await insight_manager.test_api_key(raw_key, model=model)
+            return {
+                "status": "ok",
+                "message": f"Connected to Gemini ({result.get('display_name') or model}).",
+                **result,
+            }
+        except InsightError as err:
+            raise HTTPException(status_code=err.status_code, detail=err.message) from err
+
+    @app.delete("/api/insights/purge", dependencies=[Depends(_require_admin)])
+    async def purge_vessel_insights_api() -> dict[str, Any]:
+        """Clear all cached Gemini vessel insights from SQLite."""
+        deleted = await database.purge_vessel_insights()
+        return {
+            "status": "ok",
+            "deleted": deleted,
+            "message": f"Cleared {deleted} cached vessel insight(s).",
+            "gemini_usage": await database.get_insight_usage_stats(),
+        }
+
+    @app.post("/api/insights/usage/reset", dependencies=[Depends(_require_admin)])
+    async def reset_insight_usage_api() -> dict[str, Any]:
+        """Reset Gemini insight usage counters while keeping cached vessel insights."""
+        await database.reset_insight_usage_stats()
+        return {
+            "status": "ok",
+            "message": "Reset Gemini usage counters.",
+            "gemini_usage": await database.get_insight_usage_stats(),
         }
 
     async def _perform_system_purge() -> dict[str, Any]:
@@ -1304,6 +1488,49 @@ def create_app(custom_settings: Settings | None = None, photos_dir: str = "/data
             "config": _build_settings_config_payload(),
             "system": _build_settings_system_payload(),
             "photo_library": await photo_manager.get_library_stats_async(),
+            "gemini_usage": await database.get_insight_usage_stats(),
+        }
+
+    @app.post("/api/settings/test-gemini", dependencies=[Depends(_require_admin)])
+    async def test_gemini_api_key_endpoint(request: Request) -> dict[str, Any]:
+        """Validate a Gemini API key against the free model metadata endpoint (0 tokens)."""
+        try:
+            payload = await request.json()
+        except Exception:  # noqa: BLE001
+            payload = {}
+        raw_key = str(payload.get("gemini_api_key") or "").strip()
+        if not raw_key or raw_key == _MASKED_SECRET:
+            raw_key = (settings.gemini_api_key or "").strip()
+        model = str(payload.get("gemini_model") or settings.gemini_model or "gemini-2.5-flash").strip()
+        try:
+            result = await insight_manager.test_api_key(raw_key, model=model)
+            return {
+                "status": "ok",
+                "message": f"Connected to Gemini ({result.get('display_name') or model}).",
+                **result,
+            }
+        except InsightError as err:
+            raise HTTPException(status_code=err.status_code, detail=err.message) from err
+
+    @app.delete("/api/insights/purge", dependencies=[Depends(_require_admin)])
+    async def purge_vessel_insights_api() -> dict[str, Any]:
+        """Clear all cached Gemini vessel insights from SQLite."""
+        deleted = await database.purge_vessel_insights()
+        return {
+            "status": "ok",
+            "deleted": deleted,
+            "message": f"Cleared {deleted} cached vessel insight(s).",
+            "gemini_usage": await database.get_insight_usage_stats(),
+        }
+
+    @app.post("/api/insights/usage/reset", dependencies=[Depends(_require_admin)])
+    async def reset_insight_usage_api() -> dict[str, Any]:
+        """Reset Gemini insight usage counters while keeping cached vessel insights."""
+        await database.reset_insight_usage_stats()
+        return {
+            "status": "ok",
+            "message": "Reset Gemini usage counters.",
+            "gemini_usage": await database.get_insight_usage_stats(),
         }
 
     @app.post("/api/settings/factory-reset", dependencies=[Depends(_require_admin)])

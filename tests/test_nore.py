@@ -5262,6 +5262,285 @@ class BuildMetadataTests(unittest.TestCase):
                 self.assertEqual(sha, "abcdef1")
 
 
+class GeminiVesselInsightsTests(unittest.IsolatedAsyncioTestCase):
+    """Tests for Gemini vessel insights parsing, caching, usage stats, and API endpoints."""
+
+    def test_prompt_and_response_parsing(self) -> None:
+        from app.insights import (
+            build_vessel_prompt,
+            parse_gemini_response,
+            parse_insight_bullets,
+        )
+
+        prompt = build_vessel_prompt({
+            "mmsi": 235002690,
+            "vessel_name": "ARCO DART",
+            "imo_number": "8902735",
+            "call_sign": "MNSL4",
+            "vessel_type": "Dredger",
+            "ship_length": 68,
+            "ship_width": 13,
+        })
+        self.assertIn("ARCO DART", prompt)
+        self.assertIn("8902735", prompt)
+        self.assertIn("do NOT repeat", prompt)
+
+        raw_payload = {
+            "candidates": [
+                {
+                    "content": {
+                        "parts": [
+                            {
+                                "text": (
+                                    "- **Dredging & Self-Discharge:** Draws sand and gravel from seabed areas up to 30 m deep and self-discharges dry aggregate at roughly 700 tonnes per hour.\n"
+                                    "- **Operating Pattern:** Runs short, frequent cycles between Severn Estuary dredging grounds and wharves at Avonmouth, Newport, and Cardiff."
+                                )
+                            }
+                        ]
+                    },
+                    "groundingMetadata": {
+                        "webSearchQueries": ["ARCO DART IMO 8902735"],
+                        "groundingChunks": [
+                            {
+                                "web": {
+                                    "uri": "https://example.com/arco-dart",
+                                    "title": "Hanson Aggregates Fleet",
+                                }
+                            },
+                            {
+                                "web": {
+                                    "uri": "https://example.com/arco-dart",
+                                    "title": "Duplicate",
+                                }
+                            },
+                        ],
+                    },
+                }
+            ],
+            "usageMetadata": {
+                "promptTokenCount": 180,
+                "candidatesTokenCount": 95,
+                "totalTokenCount": 275,
+            },
+        }
+        parsed = parse_gemini_response(raw_payload)
+        self.assertFalse(parsed["no_info"])
+        self.assertEqual(len(parsed["bullets"]), 2)
+        self.assertEqual(parsed["bullets"][0]["title"], "Dredging & Self-Discharge")
+        self.assertEqual(len(parsed["sources"]), 1)
+        self.assertEqual(parsed["usage"]["total_tokens"], 275)
+        self.assertTrue(parsed["usage"]["grounded"])
+
+        bullets_none, is_no_info = parse_insight_bullets("NO_INFO")
+        self.assertEqual(bullets_none, [])
+        self.assertTrue(is_no_info)
+
+    async def test_insights_database_cache_and_usage_roundtrip(self) -> None:
+        """Verify SQLite vessel_insights cache and vessel_insight_usage stats in stdlib environment."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db = Database(str(Path(tmpdir) / "insights_stdlib.db"))
+            await db.connect()
+            try:
+                self.assertIsNone(await db.get_vessel_insight(235002690))
+
+                saved = await db.save_vessel_insight(
+                    mmsi=235002690,
+                    vessel_name="ARCO DART",
+                    imo_number="8902735",
+                    insights={
+                        "bullets": [
+                            {
+                                "title": "Dredging & Self-Discharge",
+                                "detail": "Draws sand and gravel up to 30 m deep and self-discharges at 700 t/h.",
+                            }
+                        ],
+                        "no_info": False,
+                        "sources": [{"title": "Fleet", "url": "https://example.com/arco-dart"}],
+                    },
+                    model="gemini-2.5-flash",
+                )
+                self.assertEqual(saved["mmsi"], 235002690)
+                loaded = await db.get_vessel_insight(235002690)
+                self.assertIsNotNone(loaded)
+                assert loaded is not None
+                self.assertEqual(len(loaded["bullets"]), 1)
+                self.assertEqual(loaded["bullets"][0]["title"], "Dredging & Self-Discharge")
+
+                await db.record_insight_usage(
+                    mmsi=235002690,
+                    event_type="api_call",
+                    model="gemini-2.5-flash",
+                    prompt_tokens=200,
+                    output_tokens=100,
+                    total_tokens=300,
+                    grounded=True,
+                )
+                await db.record_insight_usage(
+                    mmsi=235002690,
+                    event_type="cache_hit",
+                    model="gemini-2.5-flash",
+                )
+                stats = await db.get_insight_usage_stats()
+                self.assertEqual(stats["cached_vessels"], 1)
+                self.assertEqual(stats["lookups_today"], 1)
+                self.assertEqual(stats["lookups_30d"], 1)
+                self.assertEqual(stats["lookups_total"], 1)
+                self.assertEqual(stats["cache_hits_total"], 1)
+                self.assertEqual(stats["prompt_tokens_total"], 200)
+                self.assertEqual(stats["output_tokens_total"], 100)
+                self.assertEqual(stats["total_tokens_total"], 300)
+                self.assertEqual(stats["grounded_calls_total"], 1)
+                self.assertGreater(stats["estimated_cost_usd"], 0)
+
+                deleted = await db.purge_vessel_insights()
+                self.assertEqual(deleted, 1)
+                self.assertIsNone(await db.get_vessel_insight(235002690))
+
+                await db.reset_insight_usage_stats()
+                stats_after = await db.get_insight_usage_stats()
+                self.assertEqual(stats_after["lookups_total"], 0)
+                self.assertEqual(stats_after["cache_hits_total"], 0)
+            finally:
+                await db.close()
+
+    async def test_insights_api_caching_usage_and_disabled_behavior(self) -> None:
+        import httpx
+        from app.main import create_app
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = str(Path(tmpdir) / "insights.db")
+            cfg = Settings(
+                db_path=db_path,
+                ingest_mode="NONE",
+                mqtt_host="disabled",
+            )
+            app = create_app(custom_settings=cfg, photos_dir=str(Path(tmpdir) / "photos"))
+            async with app.router.lifespan_context(app):
+                # Seed a historical transit so vessel 235002690 exists
+                now = datetime.now(timezone.utc)
+                await app.state.db.insert_transit({
+                    "mmsi": 235002690,
+                    "vessel_name": "ARCO DART",
+                    "vessel_type": "Dredger",
+                    "imo_number": "8902735",
+                    "call_sign": "MNSL4",
+                    "ship_length": 68,
+                    "ship_width": 13,
+                    "start_time": (now - timedelta(minutes=20)).isoformat(),
+                    "end_time": (now - timedelta(minutes=5)).isoformat(),
+                    "duration_seconds": 900,
+                    "max_sog_knots": 10.5,
+                    "min_distance_km": 1.2,
+                })
+
+                async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=app),
+                    base_url="http://test",
+                ) as client:
+                    # 1. No API key configured -> unavailable, POST blocked
+                    res_unavail = await client.get("/api/vessels/235002690/insights")
+                    self.assertEqual(res_unavail.status_code, 200)
+                    self.assertFalse(res_unavail.json()["available"])
+                    self.assertEqual(
+                        (await client.post("/api/vessels/235002690/insights")).status_code,
+                        400,
+                    )
+
+                    # 2. Save Gemini API key via /api/settings and verify secret masking
+                    save_res = await client.post(
+                        "/api/settings",
+                        json={
+                            "gemini_insights_enabled": True,
+                            "gemini_api_key": "AIzaSyTestKey123456",
+                            "gemini_model": "gemini-2.5-flash",
+                        },
+                    )
+                    self.assertEqual(save_res.status_code, 200)
+                    cfg_out = save_res.json()["config"]
+                    self.assertEqual(cfg_out["gemini_api_key"], "••••••••")
+                    self.assertTrue(cfg_out["has_gemini_api_key"])
+                    self.assertTrue(cfg_out["gemini_insights_available"])
+
+                    # 3. GET before fetch reports available=True, cached=False (0 API calls)
+                    res_pre = await client.get("/api/vessels/235002690/insights")
+                    self.assertEqual(res_pre.status_code, 200)
+                    self.assertTrue(res_pre.json()["available"])
+                    self.assertFalse(res_pre.json()["cached"])
+
+                    # 4. Mock Gemini call and trigger on-demand POST
+                    call_count = 0
+
+                    async def _fake_fetch(vessel, api_key, model="gemini-2.5-flash"):
+                        nonlocal call_count
+                        call_count += 1
+                        return {
+                            "bullets": [
+                                {
+                                    "title": "Dredging Gear",
+                                    "detail": "Self-discharging aggregate dredger operating in the Severn Estuary.",
+                                }
+                            ],
+                            "no_info": False,
+                            "sources": [{"title": "Fleet Info", "url": "https://example.com/fleet"}],
+                            "model": model,
+                            "usage": {
+                                "prompt_tokens": 200,
+                                "output_tokens": 80,
+                                "total_tokens": 280,
+                                "grounded": True,
+                            },
+                        }
+
+                    with patch.object(app.state.insights, "fetch_vessel_insight", side_effect=_fake_fetch):
+                        post1 = await client.post("/api/vessels/235002690/insights")
+                        self.assertEqual(post1.status_code, 200)
+                        body1 = post1.json()
+                        self.assertFalse(body1["cached"])
+                        self.assertEqual(len(body1["insight"]["bullets"]), 1)
+                        self.assertEqual(call_count, 1)
+
+                        # 5. Second POST serves from SQLite cache (0 extra Gemini calls)
+                        post2 = await client.post("/api/vessels/235002690/insights")
+                        self.assertEqual(post2.status_code, 200)
+                        self.assertTrue(post2.json()["cached"])
+                        self.assertEqual(call_count, 1)
+
+                        # 6. Force refresh calls Gemini again
+                        post3 = await client.post("/api/vessels/235002690/insights?force=true")
+                        self.assertEqual(post3.status_code, 200)
+                        self.assertFalse(post3.json()["cached"])
+                        self.assertEqual(call_count, 2)
+
+                    # 7. Verify usage stats in /api/settings
+                    settings_res = await client.get("/api/settings")
+                    usage = settings_res.json()["gemini_usage"]
+                    self.assertEqual(usage["cached_vessels"], 1)
+                    self.assertEqual(usage["lookups_total"], 2)
+                    self.assertEqual(usage["cache_hits_total"], 1)
+                    self.assertEqual(usage["total_tokens_total"], 560)
+
+                    # 8. Disabling toggle hides availability while keeping key & cache intact
+                    disable_res = await client.post(
+                        "/api/settings",
+                        json={"gemini_insights_enabled": False, "gemini_api_key": "••••••••"},
+                    )
+                    self.assertEqual(disable_res.status_code, 200)
+                    self.assertFalse(disable_res.json()["config"]["gemini_insights_available"])
+                    self.assertTrue(disable_res.json()["config"]["has_gemini_api_key"])
+                    res_disabled = await client.get("/api/vessels/235002690/insights")
+                    self.assertFalse(res_disabled.json()["available"])
+
+                    # 9. Purge cache and reset usage counters
+                    purge_res = await client.delete("/api/insights/purge")
+                    self.assertEqual(purge_res.status_code, 200)
+                    self.assertEqual(purge_res.json()["deleted"], 1)
+                    self.assertEqual(purge_res.json()["gemini_usage"]["cached_vessels"], 0)
+
+                    reset_usage_res = await client.post("/api/insights/usage/reset")
+                    self.assertEqual(reset_usage_res.status_code, 200)
+                    self.assertEqual(reset_usage_res.json()["gemini_usage"]["lookups_total"], 0)
+
+
 if __name__ == "__main__":
     unittest.main()
 

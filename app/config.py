@@ -91,6 +91,9 @@ class _SettingsMixin:
     tide_unit: str
     ukho_api_key: str | None
     worldtides_api_key: str | None
+    gemini_insights_enabled: bool
+    gemini_api_key: str | None
+    gemini_model: str
     admin_token: str | None
     ingest_token: str | None
     nore_mcp_api_key: str | None
@@ -244,6 +247,9 @@ class _SettingsMixin:
         "tide_unit",
         "ukho_api_key",
         "worldtides_api_key",
+        "gemini_insights_enabled",
+        "gemini_api_key",
+        "gemini_model",
         "nore_mcp_api_key",
     )
 
@@ -367,6 +373,14 @@ class _SettingsMixin:
             elif k_lower == "worldtides_api_key":
                 val = str(v).strip() if v is not None and str(v).strip() not in ("", "none", "null") else None
                 setattr(self, k_lower, val)
+            elif k_lower == "gemini_insights_enabled":
+                setattr(self, k_lower, _parse_bool(v, True))
+            elif k_lower == "gemini_api_key":
+                val = str(v).strip() if v is not None and str(v).strip() not in ("", "none", "null") else None
+                setattr(self, k_lower, val)
+            elif k_lower == "gemini_model":
+                val = str(v or "gemini-2.5-flash").strip() or "gemini-2.5-flash"
+                setattr(self, k_lower, val)
             elif k_lower == "nore_mcp_api_key":
                 val = str(v).strip() if v is not None and str(v).strip() not in ("", "none", "null") else None
                 setattr(self, k_lower, val)
@@ -418,6 +432,9 @@ def sync_to_env_file(updates: dict[str, Any], env_path: Path | str = ".env") -> 
         "tide_unit": "TIDE_UNIT",
         "ukho_api_key": "UKHO_API_KEY",
         "worldtides_api_key": "WORLDTIDES_API_KEY",
+        "gemini_insights_enabled": "GEMINI_INSIGHTS_ENABLED",
+        "gemini_api_key": "GEMINI_API_KEY",
+        "gemini_model": "GEMINI_MODEL",
         "nore_mcp_api_key": "NORE_MCP_API_KEY",
     }
 
@@ -535,6 +552,9 @@ if _HAS_PYDANTIC_SETTINGS:
         tide_unit: str = Field(default="METRES", validation_alias="TIDE_UNIT")
         ukho_api_key: str | None = Field(default=None, validation_alias="UKHO_API_KEY")
         worldtides_api_key: str | None = Field(default=None, validation_alias="WORLDTIDES_API_KEY")
+        gemini_insights_enabled: bool = Field(default=True, validation_alias="GEMINI_INSIGHTS_ENABLED")
+        gemini_api_key: str | None = Field(default=None, validation_alias="GEMINI_API_KEY")
+        gemini_model: str = Field(default="gemini-2.5-flash", validation_alias="GEMINI_MODEL")
 
         db_path: str = Field(default="/data/ais_records.db", validation_alias="DB_PATH")
         host: str = Field(default="0.0.0.0", validation_alias="HOST")
@@ -565,6 +585,7 @@ if _HAS_PYDANTIC_SETTINGS:
             "tide_station_name",
             "ukho_api_key",
             "worldtides_api_key",
+            "gemini_api_key",
             "admin_token",
             "ingest_token",
             "nore_mcp_api_key",
@@ -583,10 +604,10 @@ if _HAS_PYDANTIC_SETTINGS:
                 return ""
             return str(v).strip()
 
-        @field_validator("include_class_b", "enable_debug", "enable_wrapped", "tides_enabled", "mqtt_tls", mode="before")
+        @field_validator("include_class_b", "enable_debug", "enable_wrapped", "tides_enabled", "mqtt_tls", "gemini_insights_enabled", mode="before")
         @classmethod
         def _normalize_bools(cls, v: Any, info: Any) -> bool:
-            default = True if info.field_name in ("include_class_b", "tides_enabled", "enable_wrapped") else False
+            default = True if info.field_name in ("include_class_b", "tides_enabled", "enable_wrapped", "gemini_insights_enabled") else False
             return _parse_bool(v, default=default)
 
 else:
@@ -680,6 +701,12 @@ else:
             self.tide_unit = str(_get("tide_unit", "TIDE_UNIT", "METRES")).upper()
             self.ukho_api_key = _get("ukho_api_key", "UKHO_API_KEY", None)
             self.worldtides_api_key = _get("worldtides_api_key", "WORLDTIDES_API_KEY", None)
+            self.gemini_insights_enabled = _parse_bool(
+                _get("gemini_insights_enabled", "GEMINI_INSIGHTS_ENABLED", True), True
+            )
+            raw_gemini_key = _get("gemini_api_key", "GEMINI_API_KEY", None)
+            self.gemini_api_key = str(raw_gemini_key).strip() or None if raw_gemini_key else None
+            self.gemini_model = str(_get("gemini_model", "GEMINI_MODEL", "gemini-2.5-flash") or "gemini-2.5-flash").strip()
             self.db_path = str(_get("db_path", "DB_PATH", "/data/ais_records.db"))
             self.host = str(_get("host", "HOST", "0.0.0.0"))
             self.port = int(_get("port", "PORT", 8000))

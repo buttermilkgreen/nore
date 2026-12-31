@@ -60,6 +60,7 @@ Everything can be configured from the web interface at `/settings` and applies s
 - **AIS Data Source**: Choose how Nore receives ship data (Home Assistant Mosquitto, another MQTT broker, or a direct AIS-catcher connection), scan your local network to detect it automatically, test the connection, and set a stale-feed alert interval.
 - **Location & Geofence**: Search for a place or enter your home coordinates, then choose the area you want to track (radial distance, bounding box, automatic, or no filter).
 - **MCP**: Generate or manage an API key to turn on the read-only MCP server and agent summary endpoint, copy ready-to-use client config snippets, and view live MCP request activity since startup.
+- **Gemini Vessel Insights**: Add an optional Gemini API key to unlock an on-demand **More Info** button on ship cards with concise background details beyond AIS data, test your key without using credits, pick a Gemini model, and view lookup, cache-hit, and token usage stats.
 
 ### Display
 

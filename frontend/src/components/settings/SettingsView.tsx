@@ -253,6 +253,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [tideUnit, setTideUnit] = useState("METRES");
   const [ukhoApiKey, setUkhoApiKey] = useState("");
   const [worldtidesApiKey, setWorldtidesApiKey] = useState("");
+  const [geminiInsightsEnabled, setGeminiInsightsEnabled] = useState(true);
+  const [geminiApiKey, setGeminiApiKey] = useState("");
+  const [hasGeminiApiKey, setHasGeminiApiKey] = useState(false);
+  const [geminiModel, setGeminiModel] = useState("gemini-2.5-flash");
+  const [showGeminiKey, setShowGeminiKey] = useState(false);
+  const [testingGeminiKey, setTestingGeminiKey] = useState(false);
+  const [geminiTestResult, setGeminiTestResult] = useState<{
+    ok: boolean;
+    message: string;
+  } | null>(null);
+  const [geminiUsage, setGeminiUsage] = useState<SettingsResponse["gemini_usage"]>(undefined);
+  const [clearingInsights, setClearingInsights] = useState(false);
+  const [resettingInsightUsage, setResettingInsightUsage] = useState(false);
   const [noreMcpApiKey, setNoreMcpApiKey] = useState("");
   const [hasNoreMcpApiKey, setHasNoreMcpApiKey] = useState(false);
   const [showMcpKey, setShowMcpKey] = useState(false);
@@ -348,6 +361,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         tideUnit,
         ukhoApiKey,
         worldtidesApiKey,
+        geminiInsightsEnabled,
+        geminiApiKey,
+        geminiModel,
         noreMcpApiKey,
       }),
     [
@@ -407,6 +423,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       tideUnit,
       ukhoApiKey,
       worldtidesApiKey,
+      geminiInsightsEnabled,
+      geminiApiKey,
+      geminiModel,
       noreMcpApiKey,
     ]
   );
@@ -552,6 +571,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     if (cfg.ukho_api_key !== undefined) setUkhoApiKey(nextUkhoApiKey);
     const nextWorldtidesApiKey = cfg.worldtides_api_key !== undefined ? cfg.worldtides_api_key || "" : worldtidesApiKey;
     if (cfg.worldtides_api_key !== undefined) setWorldtidesApiKey(nextWorldtidesApiKey);
+    const nextGeminiInsightsEnabled =
+      cfg.gemini_insights_enabled !== undefined ? Boolean(cfg.gemini_insights_enabled) : geminiInsightsEnabled;
+    if (cfg.gemini_insights_enabled !== undefined) setGeminiInsightsEnabled(nextGeminiInsightsEnabled);
+    const nextGeminiApiKey = cfg.gemini_api_key !== undefined ? cfg.gemini_api_key || "" : geminiApiKey;
+    if (cfg.gemini_api_key !== undefined) {
+      setGeminiApiKey(nextGeminiApiKey);
+      if (nextGeminiApiKey === "••••••••") setShowGeminiKey(false);
+    }
+    if (cfg.has_gemini_api_key !== undefined) setHasGeminiApiKey(Boolean(cfg.has_gemini_api_key));
+    const nextGeminiModel = cfg.gemini_model || geminiModel;
+    if (cfg.gemini_model) setGeminiModel(nextGeminiModel);
+    if (data.gemini_usage !== undefined) setGeminiUsage(data.gemini_usage);
     const nextNoreMcpApiKey = cfg.nore_mcp_api_key !== undefined ? cfg.nore_mcp_api_key || "" : noreMcpApiKey;
     if (cfg.nore_mcp_api_key !== undefined) {
       setNoreMcpApiKey(nextNoreMcpApiKey);
@@ -651,6 +682,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         tideUnit: nextTideUnit,
         ukhoApiKey: nextUkhoApiKey,
         worldtidesApiKey: nextWorldtidesApiKey,
+        geminiInsightsEnabled: nextGeminiInsightsEnabled,
+        geminiApiKey: nextGeminiApiKey,
+        geminiModel: nextGeminiModel,
         noreMcpApiKey: nextNoreMcpApiKey,
       })
     );
@@ -1095,6 +1129,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         tide_unit: tideUnit,
         ukho_api_key: ukhoApiKey.trim() || null,
         worldtides_api_key: worldtidesApiKey.trim() || null,
+        gemini_insights_enabled: geminiInsightsEnabled,
+        gemini_api_key: geminiApiKey.trim() || null,
+        gemini_model: geminiModel,
         nore_mcp_api_key: noreMcpApiKey.trim() || null,
       };
 
@@ -1122,6 +1159,77 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       toast.error(String(err));
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleTestGeminiKey = async () => {
+    setTestingGeminiKey(true);
+    setGeminiTestResult(null);
+    try {
+      const res = await adminFetch(apiUrl("/api/settings/test-gemini"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          gemini_api_key: geminiApiKey.trim() || undefined,
+          gemini_model: geminiModel,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        const msg = data.detail || "Gemini API key test failed.";
+        setGeminiTestResult({ ok: false, message: msg });
+        toast.error(msg);
+      } else {
+        const msg = data.message || "Connected to Gemini.";
+        setGeminiTestResult({ ok: true, message: msg });
+        toast.success(msg);
+      }
+    } catch (err) {
+      const msg = String(err);
+      setGeminiTestResult({ ok: false, message: msg });
+      toast.error(msg);
+    } finally {
+      setTestingGeminiKey(false);
+    }
+  };
+
+  const handlePurgeInsights = async () => {
+    setClearingInsights(true);
+    try {
+      const res = await adminFetch(apiUrl("/api/insights/purge"), {
+        method: "DELETE",
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        toast.error(data.detail || "Failed to clear cached insights");
+      } else {
+        if (data.gemini_usage) setGeminiUsage(data.gemini_usage);
+        toast.success(data.message || "Cleared cached vessel insights.");
+      }
+    } catch (err) {
+      toast.error(String(err));
+    } finally {
+      setClearingInsights(false);
+    }
+  };
+
+  const handleResetInsightUsage = async () => {
+    setResettingInsightUsage(true);
+    try {
+      const res = await adminFetch(apiUrl("/api/insights/usage/reset"), {
+        method: "POST",
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        toast.error(data.detail || "Failed to reset usage counters");
+      } else {
+        if (data.gemini_usage) setGeminiUsage(data.gemini_usage);
+        toast.success("Reset Gemini usage counters.");
+      }
+    } catch (err) {
+      toast.error(String(err));
+    } finally {
+      setResettingInsightUsage(false);
     }
   };
 
@@ -2911,6 +3019,259 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </div>
                 );
               })()}
+            </AccordionContent>
+          </AccordionItem>
+
+          {/* ================================================================
+              SECTION: GEMINI VESSEL INSIGHTS
+              ================================================================ */}
+          <AccordionItem value="gemini_insights">
+            <AccordionTrigger>
+              <div className="flex flex-wrap items-center justify-between gap-2 w-full pr-2">
+                <div className="space-y-0.5 text-left">
+                  <div className="flex items-center gap-2 text-sm sm:text-base font-semibold text-foreground">
+                    <Sparkles className="h-4 w-4 text-sky-400 shrink-0" />
+                    <span>Gemini Vessel Insights</span>
+                  </div>
+                </div>
+                {(() => {
+                  const hasKey = Boolean(hasGeminiApiKey || geminiApiKey.trim());
+                  const isActive = geminiInsightsEnabled && hasKey;
+                  return (
+                    <Badge
+                      variant="outline"
+                      className={
+                        isActive
+                          ? "text-[11px] font-medium border-emerald-500/50 text-emerald-600 dark:text-emerald-400 bg-emerald-500/10"
+                          : "text-[11px] font-medium border-border text-muted-foreground bg-muted/40"
+                      }
+                    >
+                      {isActive ? "Enabled" : !geminiInsightsEnabled ? "Disabled" : "No API Key"}
+                    </Badge>
+                  );
+                })()}
+              </div>
+            </AccordionTrigger>
+            <AccordionContent className="px-3 sm:px-6 pt-2 pb-5 border-t border-border/40 bg-background/30 divide-y divide-border/50">
+              {/* Enable / Disable Toggle */}
+              <div className="py-3 flex items-center justify-between gap-4">
+                <div className="space-y-0.5 pr-4">
+                  <Label className="text-sm font-medium text-foreground">
+                    Enable Vessel Insights
+                  </Label>
+                  <p className="text-xs text-muted-foreground">
+                    Show an on-demand &ldquo;More Info&rdquo; button on ship cards to fetch concise non-AIS context via Gemini. Hidden when disabled or no API key is set.
+                  </p>
+                </div>
+                <Switch
+                  checked={geminiInsightsEnabled}
+                  onCheckedChange={setGeminiInsightsEnabled}
+                />
+              </div>
+
+              {/* API Key & Model Configuration */}
+              <div className="py-4 space-y-4">
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <Label htmlFor="gemini-api-key" className="text-sm font-medium text-foreground">
+                      Gemini API Key
+                    </Label>
+                    <a
+                      href="https://aistudio.google.com/apikey"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-xs text-sky-600 dark:text-sky-400 hover:underline"
+                    >
+                      Get key in Google AI Studio
+                      <ExternalLink className="h-3 w-3" />
+                    </a>
+                  </div>
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <div className="relative flex-1 min-w-0">
+                      <Input
+                        id="gemini-api-key"
+                        type={showGeminiKey && geminiApiKey !== "••••••••" ? "text" : "password"}
+                        value={geminiApiKey}
+                        onChange={(e) => {
+                          setGeminiApiKey(e.target.value);
+                          setGeminiTestResult(null);
+                        }}
+                        placeholder="AIza..."
+                        autoComplete="off"
+                        className="pr-10 font-mono text-xs"
+                      />
+                      {geminiApiKey && geminiApiKey !== "••••••••" && (
+                        <button
+                          type="button"
+                          onClick={() => setShowGeminiKey((v) => !v)}
+                          className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                          aria-label={showGeminiKey ? "Hide API key" : "Show API key"}
+                        >
+                          {showGeminiKey ? (
+                            <EyeOff className="h-4 w-4" />
+                          ) : (
+                            <Eye className="h-4 w-4" />
+                          )}
+                        </button>
+                      )}
+                    </div>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={testingGeminiKey || (!geminiApiKey.trim() && !hasGeminiApiKey)}
+                      onClick={handleTestGeminiKey}
+                      className="h-9 sm:w-auto shrink-0"
+                    >
+                      {testingGeminiKey ? (
+                        <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" />
+                      ) : (
+                        <CheckCircle2 className="h-3.5 w-3.5 mr-1.5" />
+                      )}
+                      Test Key
+                    </Button>
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    Strictly on-demand and cached locally in SQLite so repeat views cost zero credits. Testing your key uses a free metadata check (0 tokens).
+                  </p>
+                  {geminiTestResult && (
+                    <div
+                      className={`mt-2 rounded-md border px-3 py-2 text-xs flex items-center gap-2 ${
+                        geminiTestResult.ok
+                          ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                          : "border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300"
+                      }`}
+                    >
+                      {geminiTestResult.ok ? (
+                        <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                      ) : (
+                        <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                      )}
+                      <span>{geminiTestResult.message}</span>
+                    </div>
+                  )}
+                </div>
+
+                <div className="space-y-1.5">
+                  <Label htmlFor="gemini-model" className="text-sm font-medium text-foreground">
+                    Gemini Model
+                  </Label>
+                  <Select value={geminiModel} onValueChange={setGeminiModel}>
+                    <SelectTrigger id="gemini-model" className="w-full sm:max-w-xs">
+                      <SelectValue placeholder="Select model" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="gemini-2.5-flash">
+                        gemini-2.5-flash (Recommended)
+                      </SelectItem>
+                      <SelectItem value="gemini-2.5-flash-lite">
+                        gemini-2.5-flash-lite (Lighter / Lower Cost)
+                      </SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
+
+              {/* 3-Tile Usage Summary & Cache Management */}
+              <div className="py-4 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <Label className="text-sm font-medium text-foreground">
+                    Usage &amp; Cache
+                  </Label>
+                  <span className="text-[11px] text-muted-foreground font-mono">
+                    {geminiUsage?.cached_vessels ?? 0} ship{(geminiUsage?.cached_vessels ?? 0) === 1 ? "" : "s"} cached
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  {/* Tile 1: API Lookups */}
+                  <div className="rounded-lg border border-border bg-muted/40 p-3 min-w-0">
+                    <div className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+                      API Lookups
+                    </div>
+                    <div className="mt-1 font-mono text-base font-bold text-foreground">
+                      {geminiUsage?.lookups_today ?? 0} today
+                    </div>
+                    <div className="mt-0.5 text-[11px] font-mono text-muted-foreground truncate">
+                      {geminiUsage?.lookups_30d ?? 0} (30d) · {geminiUsage?.lookups_total ?? 0} total
+                    </div>
+                  </div>
+
+                  {/* Tile 2: Saved by Cache */}
+                  <div className="rounded-lg border border-border bg-muted/40 p-3 min-w-0">
+                    <div className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+                      Saved by Cache
+                    </div>
+                    <div className="mt-1 font-mono text-base font-bold text-emerald-600 dark:text-emerald-400">
+                      {geminiUsage?.cache_hits_total ?? 0} hit{(geminiUsage?.cache_hits_total ?? 0) === 1 ? "" : "s"}
+                    </div>
+                    <div className="mt-0.5 text-[11px] text-muted-foreground truncate">
+                      Served locally at 0 cost
+                    </div>
+                  </div>
+
+                  {/* Tile 3: Tokens Used */}
+                  <div className="rounded-lg border border-border bg-muted/40 p-3 min-w-0">
+                    <div className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+                      Tokens Used
+                    </div>
+                    <div className="mt-1 font-mono text-base font-bold text-foreground">
+                      {(() => {
+                        const total = geminiUsage?.total_tokens_total ?? 0;
+                        return total >= 1000 ? `${(total / 1000).toFixed(1)}k` : `${total}`;
+                      })()}
+                    </div>
+                    <div
+                      className="mt-0.5 text-[11px] font-mono text-muted-foreground truncate"
+                      title="Rough paid-tier token estimate; Google AI Studio free tier is $0."
+                    >
+                      {(() => {
+                        const p = geminiUsage?.prompt_tokens_total ?? 0;
+                        const o = geminiUsage?.output_tokens_total ?? 0;
+                        const cost = geminiUsage?.estimated_cost_usd ?? 0;
+                        const fmt = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : `${n}`);
+                        return `${fmt(p)} in / ${fmt(o)} out · ~$${cost.toFixed(3)} est.`;
+                      })()}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={clearingInsights || (geminiUsage?.cached_vessels ?? 0) === 0}
+                    onClick={handlePurgeInsights}
+                    className="h-8 text-xs"
+                  >
+                    {clearingInsights ? (
+                      <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" />
+                    ) : (
+                      <Trash2 className="h-3.5 w-3.5 mr-1.5" />
+                    )}
+                    Clear Cached Insights
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    disabled={
+                      resettingInsightUsage ||
+                      ((geminiUsage?.lookups_total ?? 0) === 0 && (geminiUsage?.cache_hits_total ?? 0) === 0)
+                    }
+                    onClick={handleResetInsightUsage}
+                    className="h-8 text-xs text-muted-foreground hover:text-foreground"
+                  >
+                    {resettingInsightUsage ? (
+                      <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" />
+                    ) : (
+                      <RotateCcw className="h-3.5 w-3.5 mr-1.5" />
+                    )}
+                    Reset Usage Stats
+                  </Button>
+                </div>
+              </div>
             </AccordionContent>
           </AccordionItem>
           </div>
