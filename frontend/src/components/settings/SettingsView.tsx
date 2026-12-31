@@ -3979,7 +3979,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <div className="text-[10px] uppercase text-muted-foreground">Version</div>
                     <div className="flex items-center gap-1.5 mt-0.5">
                       <span className="text-sm sm:text-base font-bold text-foreground">
-                        v{settingsData?.system?.version || "1.0.0"}
+                        v{settingsData?.system?.version || "1.0.1"}
                       </span>
                       <button
                         type="button"
@@ -4615,7 +4615,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       <ReleaseNotesDialog
         open={releaseNotesOpen}
         onOpenChange={setReleaseNotesOpen}
-        currentVersion={settingsData?.system?.version || "1.0.0"}
+        currentVersion={settingsData?.system?.version || "1.0.1"}
       />
     </div>
   );
