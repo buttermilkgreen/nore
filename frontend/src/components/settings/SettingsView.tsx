@@ -696,6 +696,31 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     syncFromSettingsData(settingsData);
   }, [settingsData, syncFromSettingsData]);
 
+  // Keep Gemini usage stats fresh whenever Settings mounts or the Gemini section is expanded
+  // (updates only usage counters so unsaved form edits are never overwritten).
+  const isGeminiSectionOpen = openSections.includes("gemini_insights");
+  useEffect(() => {
+    let active = true;
+    const refreshGeminiUsage = async () => {
+      try {
+        const res = await adminFetch(apiUrl("/api/settings"), undefined, {
+          suppressAuthPrompt: true,
+        });
+        if (!res.ok || !active) return;
+        const data = (await res.json()) as SettingsResponse;
+        if (active && data.gemini_usage) {
+          setGeminiUsage(data.gemini_usage);
+        }
+      } catch {
+        // ignore transient network errors
+      }
+    };
+    refreshGeminiUsage();
+    return () => {
+      active = false;
+    };
+  }, [isGeminiSectionOpen]);
+
   const handleDiscardChanges = () => {
     if (!settingsData) return;
     syncFromSettingsData(settingsData);
@@ -3183,54 +3208,56 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </span>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <div className="grid grid-cols-3 gap-2 min-w-0 max-w-full">
                   {/* Tile 1: API Lookups */}
-                  <div className="rounded-lg border border-border bg-muted/40 p-3 min-w-0">
-                    <div className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+                  <div className="rounded-lg border border-border bg-muted/40 p-2 sm:p-3 min-w-0 overflow-hidden">
+                    <div className="text-[9px] sm:text-[10px] font-semibold uppercase tracking-wide text-muted-foreground truncate">
                       API Lookups
                     </div>
-                    <div className="mt-1 font-mono text-base font-bold text-foreground">
+                    <div className="mt-0.5 sm:mt-1 font-mono text-sm sm:text-base font-bold text-foreground truncate">
                       {geminiUsage?.lookups_today ?? 0} today
                     </div>
-                    <div className="mt-0.5 text-[11px] font-mono text-muted-foreground truncate">
-                      {geminiUsage?.lookups_30d ?? 0} (30d) · {geminiUsage?.lookups_total ?? 0} total
+                    <div className="mt-0.5 text-[10px] sm:text-[11px] font-mono text-muted-foreground truncate">
+                      {geminiUsage?.lookups_30d ?? 0} (30d) · {geminiUsage?.lookups_total ?? 0} tot
                     </div>
                   </div>
 
                   {/* Tile 2: Saved by Cache */}
-                  <div className="rounded-lg border border-border bg-muted/40 p-3 min-w-0">
-                    <div className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+                  <div className="rounded-lg border border-border bg-muted/40 p-2 sm:p-3 min-w-0 overflow-hidden">
+                    <div className="text-[9px] sm:text-[10px] font-semibold uppercase tracking-wide text-muted-foreground truncate">
                       Saved by Cache
                     </div>
-                    <div className="mt-1 font-mono text-base font-bold text-emerald-600 dark:text-emerald-400">
+                    <div className="mt-0.5 sm:mt-1 font-mono text-sm sm:text-base font-bold text-emerald-600 dark:text-emerald-400 truncate">
                       {geminiUsage?.cache_hits_total ?? 0} hit{(geminiUsage?.cache_hits_total ?? 0) === 1 ? "" : "s"}
                     </div>
-                    <div className="mt-0.5 text-[11px] text-muted-foreground truncate">
-                      Served locally at 0 cost
+                    <div className="mt-0.5 text-[10px] sm:text-[11px] text-muted-foreground truncate">
+                      Local · $0 cost
                     </div>
                   </div>
 
                   {/* Tile 3: Tokens Used */}
-                  <div className="rounded-lg border border-border bg-muted/40 p-3 min-w-0">
-                    <div className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+                  <div className="rounded-lg border border-border bg-muted/40 p-2 sm:p-3 min-w-0 overflow-hidden">
+                    <div className="text-[9px] sm:text-[10px] font-semibold uppercase tracking-wide text-muted-foreground truncate">
                       Tokens Used
                     </div>
-                    <div className="mt-1 font-mono text-base font-bold text-foreground">
+                    <div className="mt-0.5 sm:mt-1 font-mono text-sm sm:text-base font-bold text-foreground truncate">
                       {(() => {
                         const total = geminiUsage?.total_tokens_total ?? 0;
                         return total >= 1000 ? `${(total / 1000).toFixed(1)}k` : `${total}`;
                       })()}
                     </div>
                     <div
-                      className="mt-0.5 text-[11px] font-mono text-muted-foreground truncate"
-                      title="Rough paid-tier token estimate; Google AI Studio free tier is $0."
-                    >
-                      {(() => {
+                      className="mt-0.5 text-[10px] sm:text-[11px] font-mono text-muted-foreground truncate"
+                      title={(() => {
                         const p = geminiUsage?.prompt_tokens_total ?? 0;
                         const o = geminiUsage?.output_tokens_total ?? 0;
                         const cost = geminiUsage?.estimated_cost_usd ?? 0;
-                        const fmt = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : `${n}`);
-                        return `${fmt(p)} in / ${fmt(o)} out · ~$${cost.toFixed(3)} est.`;
+                        return `${p.toLocaleString()} in / ${o.toLocaleString()} out · ~$${cost.toFixed(3)} est. if paid (free tier is $0)`;
+                      })()}
+                    >
+                      {(() => {
+                        const cost = geminiUsage?.estimated_cost_usd ?? 0;
+                        return `~$${cost.toFixed(3)} est.`;
                       })()}
                     </div>
                   </div>

@@ -610,6 +610,139 @@ export const VesselInspectorDialog: React.FC<VesselInspectorDialogProps> = ({
             </div>
           </DialogHeader>
 
+          {/* On-Demand Gemini Vessel Insights (Strictly hidden when disabled or unconfigured) */}
+          {insightsAvailable && (
+            <div className="rounded-lg border border-border bg-muted/35 min-w-0 max-w-full overflow-hidden">
+              <button
+                type="button"
+                onClick={handleToggleMoreInfo}
+                disabled={insightLoading}
+                className="w-full flex items-center justify-between h-9 px-3 text-xs font-medium text-foreground hover:bg-muted/60 transition-colors focus:outline-none disabled:opacity-50"
+              >
+                <span className="flex items-center gap-1.5">
+                  <Sparkles className="h-3.5 w-3.5 text-sky-500 dark:text-sky-400 shrink-0" />
+                  <span>More Info</span>
+                </span>
+                {insightExpanded ? (
+                  <ChevronUp className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                ) : (
+                  <ChevronDown className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                )}
+              </button>
+
+              {insightExpanded && (
+                <div className="border-t border-border/60 p-3.5 space-y-3 text-left min-w-0 max-w-full overflow-hidden animate-in fade-in-50 duration-150">
+                  {insightLoading ? (
+                    <div className="space-y-2.5">
+                      <Skeleton className="h-3.5 w-3/4" />
+                      <Skeleton className="h-3.5 w-full" />
+                      <Skeleton className="h-3.5 w-5/6" />
+                    </div>
+                  ) : insightError ? (
+                    <div className="flex items-center justify-between gap-2 text-xs text-rose-600 dark:text-rose-400">
+                      <span className="break-words">{insightError}</span>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => fetchVesselInsights(false)}
+                        className="h-7 px-2 text-xs shrink-0"
+                      >
+                        Retry
+                      </Button>
+                    </div>
+                  ) : insightData?.no_info || !insightData?.bullets?.length ? (
+                    <div className="space-y-2">
+                      <p className="text-xs text-muted-foreground">
+                        No additional public information found for this vessel.
+                      </p>
+                      <div className="flex items-center justify-between gap-2 pt-1 border-t border-border/60 text-[11px] text-muted-foreground">
+                        <span>
+                          {insightData?.updated_at
+                            ? `Checked ${formatRelativeTime(insightData.updated_at)}`
+                            : "Checked just now"}
+                        </span>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => fetchVesselInsights(true)}
+                          disabled={insightLoading}
+                          title="Refresh vessel insights from Gemini"
+                          className="h-6 px-2 text-[11px] text-muted-foreground hover:text-foreground"
+                        >
+                          <RefreshCw className="h-3 w-3 mr-1" />
+                          Refresh
+                        </Button>
+                      </div>
+                    </div>
+                  ) : (
+                    <>
+                      <ul className="space-y-2 text-xs leading-relaxed text-foreground">
+                        {insightData.bullets.map((b, idx) => (
+                          <li key={idx} className="flex items-start gap-2 min-w-0">
+                            <span className="text-sky-500 dark:text-sky-400 font-bold leading-relaxed shrink-0">
+                              •
+                            </span>
+                            <span className="min-w-0 break-words">
+                              {b.title ? (
+                                <strong className="font-semibold text-foreground">
+                                  {b.title}:{" "}
+                                </strong>
+                              ) : null}
+                              <span className="text-muted-foreground">
+                                {b.detail}
+                              </span>
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+
+                      <div className="space-y-2 pt-2 border-t border-border/60 text-[11px] text-muted-foreground">
+                        {insightData.sources && insightData.sources.length > 0 && (
+                          <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                            {insightData.sources.slice(0, 3).map((src, i) => (
+                              <a
+                                key={i}
+                                href={src.url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 rounded-full border border-border/80 bg-background/60 px-2 py-0.5 text-[10px] text-muted-foreground hover:text-foreground hover:border-border transition-colors max-w-[150px] truncate"
+                                title={src.title}
+                              >
+                                <span className="truncate">{src.title}</span>
+                                <ExternalLink className="h-2.5 w-2.5 shrink-0" />
+                              </a>
+                            ))}
+                          </div>
+                        )}
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[10px] text-muted-foreground/80">
+                            {insightData.updated_at
+                              ? `Updated ${formatRelativeTime(insightData.updated_at)}`
+                              : ""}
+                          </span>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => fetchVesselInsights(true)}
+                            disabled={insightLoading}
+                            title="Refresh vessel insights from Gemini"
+                            className="h-6 px-2 text-[11px] text-muted-foreground hover:text-foreground shrink-0"
+                          >
+                            <RefreshCw className="h-3 w-3 mr-1" />
+                            Refresh
+                          </Button>
+                        </div>
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Primary Telemetry Grid */}
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
             {/* 1. Current Speed (Live only) */}
@@ -828,139 +961,6 @@ export const VesselInspectorDialog: React.FC<VesselInspectorDialogProps> = ({
               </div>
             )}
           </div>
-
-          {/* On-Demand Gemini Vessel Insights (Strictly hidden when disabled or unconfigured) */}
-          {insightsAvailable && (
-            <div className="pt-1 space-y-2.5 min-w-0 max-w-full">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={handleToggleMoreInfo}
-                disabled={insightLoading}
-                className="w-full justify-between h-9 px-3 text-xs font-medium bg-muted/30 hover:bg-muted/60 border-border"
-              >
-                <span className="flex items-center gap-1.5">
-                  <Sparkles className="h-3.5 w-3.5 text-sky-500 dark:text-sky-400 shrink-0" />
-                  <span>More Info</span>
-                </span>
-                {insightExpanded ? (
-                  <ChevronUp className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-                ) : (
-                  <ChevronDown className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-                )}
-              </Button>
-
-              {insightExpanded && (
-                <div className="rounded-lg border border-border bg-muted/35 p-3.5 space-y-3 text-left min-w-0 max-w-full overflow-hidden animate-in fade-in-50 duration-150">
-                  {insightLoading ? (
-                    <div className="space-y-2.5">
-                      <Skeleton className="h-3.5 w-3/4" />
-                      <Skeleton className="h-3.5 w-full" />
-                      <Skeleton className="h-3.5 w-5/6" />
-                    </div>
-                  ) : insightError ? (
-                    <div className="flex items-center justify-between gap-2 text-xs text-rose-600 dark:text-rose-400">
-                      <span className="break-words">{insightError}</span>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => fetchVesselInsights(false)}
-                        className="h-7 px-2 text-xs shrink-0"
-                      >
-                        Retry
-                      </Button>
-                    </div>
-                  ) : insightData?.no_info || !insightData?.bullets?.length ? (
-                    <div className="space-y-2">
-                      <p className="text-xs text-muted-foreground">
-                        No additional public information found for this vessel.
-                      </p>
-                      <div className="flex items-center justify-between gap-2 pt-1 border-t border-border/60 text-[11px] text-muted-foreground">
-                        <span>
-                          {insightData?.updated_at
-                            ? `Checked ${formatRelativeTime(insightData.updated_at)}`
-                            : "Checked just now"}
-                        </span>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          onClick={() => fetchVesselInsights(true)}
-                          disabled={insightLoading}
-                          title="Refresh vessel insights from Gemini"
-                          className="h-6 px-2 text-[11px] text-muted-foreground hover:text-foreground"
-                        >
-                          <RefreshCw className="h-3 w-3 mr-1" />
-                          Refresh
-                        </Button>
-                      </div>
-                    </div>
-                  ) : (
-                    <>
-                      <ul className="space-y-2 text-xs leading-relaxed text-foreground">
-                        {insightData.bullets.map((b, idx) => (
-                          <li key={idx} className="flex items-start gap-2 min-w-0">
-                            <span className="text-sky-500 dark:text-sky-400 font-bold leading-relaxed shrink-0">
-                              •
-                            </span>
-                            <span className="min-w-0 break-words">
-                              {b.title ? (
-                                <strong className="font-semibold text-foreground">
-                                  {b.title}:{" "}
-                                </strong>
-                              ) : null}
-                              <span className="text-muted-foreground">
-                                {b.detail}
-                              </span>
-                            </span>
-                          </li>
-                        ))}
-                      </ul>
-
-                      <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-border/60 text-[11px] text-muted-foreground">
-                        <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-                          {insightData.sources && insightData.sources.length > 0 ? (
-                            insightData.sources.slice(0, 3).map((src, i) => (
-                              <a
-                                key={i}
-                                href={src.url}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="inline-flex items-center gap-1 rounded-full border border-border/80 bg-background/60 px-2 py-0.5 text-[10px] text-muted-foreground hover:text-foreground hover:border-border transition-colors max-w-[150px] truncate"
-                                title={src.title}
-                              >
-                                <span className="truncate">{src.title}</span>
-                                <ExternalLink className="h-2.5 w-2.5 shrink-0" />
-                              </a>
-                            ))
-                          ) : null}
-                          <span className="text-[10px] text-muted-foreground/80">
-                            {insightData.updated_at
-                              ? `Updated ${formatRelativeTime(insightData.updated_at)}`
-                              : ""}
-                          </span>
-                        </div>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          onClick={() => fetchVesselInsights(true)}
-                          disabled={insightLoading}
-                          title="Refresh vessel insights from Gemini"
-                          className="h-6 px-2 text-[11px] text-muted-foreground hover:text-foreground shrink-0"
-                        >
-                          <RefreshCw className="h-3 w-3 mr-1" />
-                          Refresh
-                        </Button>
-                      </div>
-                    </>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
         </div>
       </DialogContent>
     </Dialog>

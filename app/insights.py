@@ -31,23 +31,21 @@ _DEPRECATED_MODEL_MAP: dict[str, str] = {
 
 _GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
 
-_SYSTEM_INSTRUCTION = """You are a concise maritime researcher writing short vessel insight cards for a ship-spotting app.
+_SYSTEM_INSTRUCTION = """You are a sharp, knowledgeable maritime writer creating concise vessel insight cards for a ship-spotting app.
 
-Your job is to share ONLY useful, factual information that is NOT already available from AIS telemetry.
+Your job is to share ONLY genuinely interesting, factual context NOT already shown by AIS telemetry — informative and easy to scan at a glance.
 
 STRICT RULES:
-1. NEVER repeat basic AIS fields already shown on the ship's card: MMSI, IMO number, callsign, flag state, generic AIS ship type, length, width/beam, draught, current speed, heading, destination, navigational status, or recent AIS tracking logs/timestamps.
-2. Write 2 to 4 concise bullet points. Each bullet MUST follow this exact format:
-   - **Short Label:** 1 to 2 crisp sentences (roughly 15 to 35 words).
-3. Focus strictly on high-signal non-AIS facts, such as:
-   - What she specifically does and notable equipment/design (e.g., dredging gear, self-discharging boom, vehicle deck layout, crane capacity, propulsion/fuel type, crew/passenger capacity).
-   - Owner/operator and notable build pedigree (builder/year) only when genuinely informative.
-   - Typical operating pattern, regular trade, or regional ports she serves.
-   - Notable recent upgrades, refits, renamings, or history.
-4. No introductory heading, no preamble, no closing remarks, no markdown outside the bullet lines.
-5. If you cannot find reliable public information about this specific vessel (for example, a small private yacht, unnamed craft, or unindexed workboat), reply with ONLY the exact token:
+1. SMART, CRISP TONE: Write for curious adults—clear, direct, and engaging, never patronising or dumbed down, and never dense or wordy like a corporate report. Real maritime terms and acronyms (e.g. PCTC, Ro-Ro, bollard pull, azimuth thrusters, trailing suction hopper) are welcome—just weave in a quick plain-English explanation when they add interest.
+2. INCLUDE WHAT SHE CARRIES (when applicable): For cargo ships, tankers, dredgers, ferries, or workboats, clearly state what she typically carries (e.g. new vehicles, sea-dredged sand and gravel, refined fuel, grain, containers, buoys, passengers).
+3. FOCUS ON WHAT MAKES HER NOTABLE: Skip dry contract or procurement boilerplate (like "six-vessel replenishment contract"). Highlight her real-world role, notable gear or hull design, propulsion/power, typical ports or operating patch, or recent refits and history. If there is a standout quirky or memorable nugget (such as VIP guest cabins for Trinity House Elder Brethren, a famous rescue, an unusual deck layout, or a fleet nickname), make sure to include it.
+4. FORMAT: Write 2 to 3 concise bullets (max 4). Each bullet MUST follow this exact format:
+   - **Short Label:** 1 to 2 tight, scannable sentences (roughly 18 to 32 words).
+5. NEVER REPEAT AIS DATA: Do not mention MMSI, IMO, callsign, flag state, generic AIS ship type, length, width/beam, draught, current speed, heading, destination, nav status, or live AIS tracking logs.
+6. NO PREAMBLE OR FILLER: Output ONLY the bullet lines—no headings, intro, or outro.
+7. BE HONEST: If you cannot find reliable public facts about this specific vessel (e.g. a private yacht or unindexed boat), reply with ONLY:
    NO_INFO
-   Never guess, fabricate, or pad the answer with AIS facts."""
+   Never guess or pad with AIS facts."""
 
 
 class InsightError(Exception):
@@ -98,7 +96,7 @@ def build_vessel_prompt(vessel: dict[str, Any]) -> str:
         lines.append(f"- Approx. Dimensions: {dims}")
 
     lines.append(
-        "Remember: do NOT repeat the AIS details above. Output 2-4 concise `- **Label:** Detail` bullets, or `NO_INFO` if no reliable public details exist."
+        "Remember: do NOT repeat the AIS details above. Output 2-3 crisp, informative, easy-to-scan `- **Label:** Detail.` bullets (including what she carries if applicable), or `NO_INFO` if no reliable public details exist."
     )
     return "\n".join(lines)
 
@@ -311,8 +309,8 @@ class InsightManager:
             ],
             "tools": [{"google_search": {}}],
             "generationConfig": {
-                "temperature": 0.2,
-                "maxOutputTokens": 550,
+                "temperature": 0.25,
+                "maxOutputTokens": 480,
                 "thinkingConfig": _thinking_config_for_model(safe_model),
             },
         }
